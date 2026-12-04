@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KMZ Site Outline Polygon Tool — Local KML Boundary Generator</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">⬡</span>
+        <div>
+          <h1>KMZ Outline Polygon Tool</h1>
+          <p class="subtitle">Minimal bounding KML polygon generator for site &amp; government portal queries</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="privacy-badge" title="All KMZ parsing, geometry optimization, and KML export run locally inside your browser. Nothing is uploaded to any server.">
+          <span class="dot-green"></span>
+          100% Local · No Server Upload
+        </div>
+
+        <div class="sample-menu-wrap">
+          <button id="btnSampleMenu" type="button" class="btn btn-secondary">
+            Load Sample ▾
+          </button>
+          <div id="sampleDropdown" class="dropdown-menu hidden" role="menu"></div>
+        </div>
+
+        <label class="btn btn-primary file-btn">
+          Open KMZ / KML
+          <input id="fileInput" type="file" accept=".kmz,.kml" hidden />
+        </label>
+      </div>
+    </header>
+
+    <!-- Main Workbench -->
+    <main class="workbench">
+      <!-- Left Sidebar -->
+      <aside class="sidebar">
+        <!-- Loaded File Summary -->
+        <section id="fileSummaryCard" class="card">
+          <div id="dropZoneMini" class="mini-dropzone" tabindex="0">
+            <div class="mini-drop-title" id="fileNameLabel">No file loaded yet</div>
+            <div class="mini-drop-sub" id="fileMetaLabel">
+              Drop a <code>.kmz</code> or <code>.kml</code> file here, or click Open above
+            </div>
+          </div>
+          <div id="warningsBox" class="warnings-box hidden"></div>
+        </section>
+
+        <!-- Polygon Settings -->
+        <section class="card" id="settingsCard">
+          <div class="card-header">
+            <h2>Bounding Polygon Settings</h2>
+          </div>
+
+          <div class="control-group">
+            <label class="control-label">Shape Fit Mode</label>
+            <div class="segmented" role="group" aria-label="Fit Mode">
+              <button id="modeConcave" type="button" class="seg-btn active" data-mode="concave">
+                Tight Fit (Hugs Lines)
+              </button>
+              <button id="modeConvex" type="button" class="seg-btn" data-mode="convex">
+                Convex Hull
+              </button>
+            </div>
+            <p class="help-text" id="modeHelpText">
+              Traces the shape of corridors, L-shapes, and multi-wing sites for smaller area.
+            </p>
+          </div>
+
+          <div class="control-group">
+            <div class="label-row">
+              <label class="control-label" for="vertexSlider">Target Max Vertices</label>
+              <input
+                id="vertexInput"
+                type="number"
+                min="3"
+                max="100"
+                step="1"
+                value="12"
+                class="num-input"
+              />
+            </div>
+            <input
+              id="vertexSlider"
+              type="range"
+              min="3"
+              max="50"
+              step="1"
+              value="12"
+              class="slider"
+            />
+            <div class="preset-row">
+              <span class="preset-label">Presets:</span>
+              <button type="button" class="chip" data-k="4">4</button>
+              <button type="button" class="chip" data-k="6">6</button>
+              <button type="button" class="chip" data-k="8">8</button>
+              <button type="button" class="chip" data-k="12">12</button>
+              <button type="button" class="chip" data-k="20">20</button>
+              <button type="button" class="chip" data-k="32">32</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <div class="label-row">
+              <label class="control-label" for="bufferSlider">Safety Buffer</label>
+              <div class="buffer-input-wrap">
+                <input
+                  id="bufferInput"
+                  type="number"
+                  min="0"
+                  max="1000"
+                  step="1"
+                  value="15"
+                  class="num-input"
+                />
+                <div class="unit-toggle" role="group" aria-label="Buffer Unit">
+                  <button type="button" id="unitFt" class="unit-btn active" data-unit="imperial">ft</button>
+                  <button type="button" id="unitM" class="unit-btn" data-unit="metric">m</button>
+                </div>
+              </div>
+            </div>
+            <input
+              id="bufferSlider"
+              type="range"
+              min="0"
+              max="200"
+              step="1"
+              value="15"
+              class="slider"
+            />
+            <p class="help-text">
+              Minimum clearance around every line and vertex so nothing touches the boundary.
+            </p>
+          </div>
+
+          <div class="control-group">
+            <label class="control-label" for="outputNameInput">Output KML Layer Name</label>
+            <input
+              id="outputNameInput"
+              type="text"
+              class="text-input"
+              value="Project Site Bounding Polygon"
+              maxlength="120"
+            />
+          </div>
+        </section>
+
+        <!-- KMZ Contents & Filters -->
+        <section class="card" id="contentsCard">
+          <details open>
+            <summary class="card-header clickable">
+              <h2>KMZ Contents &amp; Filters</h2>
+              <span class="badge" id="includedCountBadge">0 / 0</span>
+            </summary>
+
+            <div class="contents-body">
+              <p class="help-text" id="kmzInventoryText">
+                Upload a KMZ/KML to inspect its embedded files, folders, and geometry types.
+              </p>
+
+              <div class="type-toggles" id="typeToggles">
+                <label class="check-pill">
+                  <input type="checkbox" id="chkLines" checked />
+                  <span>Lines (<strong id="cntLines">0</strong>)</span>
+                </label>
+                <label class="check-pill">
+                  <input type="checkbox" id="chkPolygons" checked />
+                  <span>Polygons (<strong id="cntPolygons">0</strong>)</span>
+                </label>
+                <label class="check-pill">
+                  <input type="checkbox" id="chkPoints" />
+                  <span>Points (<strong id="cntPoints">0</strong>)</span>
+                </label>
+                <label class="check-pill">
+                  <input type="checkbox" id="chkOverlays" />
+                  <span>Overlays (<strong id="cntOverlays">0</strong>)</span>
+                </label>
+              </div>
+
+              <label class="check-row" id="hiddenToggleRow">
+                <input type="checkbox" id="chkIgnoreHidden" checked />
+                <span>Hide items marked invisible in Google Earth (<span id="cntHidden">0</span>)</span>
+              </label>
+
+              <div id="folderListWrap" class="folder-list-wrap hidden">
+                <div class="folder-list-header">
+                  <span>Folders</span>
+                  <div class="link-actions">
+                    <button type="button" id="btnFoldersAll" class="link-btn">All</button>
+                    <button type="button" id="btnFoldersNone" class="link-btn">None</button>
+                  </div>
+                </div>
+                <div id="folderList" class="folder-list"></div>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- Verification & Export -->
+        <section class="card export-card" id="exportCard">
+          <div class="card-header">
+            <h2>Verification &amp; Export</h2>
+          </div>
+
+          <div id="verificationBadge" class="verify-pill neutral">
+            Waiting for site geometry…
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-box">
+              <div class="metric-label">Polygon Area</div>
+              <div class="metric-value" id="metricArea">—</div>
+              <div class="metric-sub" id="metricAreaSub"></div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Perimeter</div>
+              <div class="metric-value" id="metricPerimeter">—</div>
+              <div class="metric-sub" id="metricVertices">0 vertices</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Min Clearance</div>
+              <div class="metric-value" id="metricClearance">—</div>
+              <div class="metric-sub" id="metricClearanceSub">guaranteed</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">vs. Convex Hull</div>
+              <div class="metric-value" id="metricSavings">—</div>
+              <div class="metric-sub" id="metricSavingsSub">area reduction</div>
+            </div>
+          </div>
+
+          <div class="export-actions">
+            <button id="btnDownloadKml" type="button" class="btn btn-primary btn-full" disabled>
+              Download KML Polygon
+            </button>
+            <div class="secondary-actions">
+              <button id="btnCopyKml" type="button" class="btn btn-secondary" disabled>
+                Copy KML
+              </button>
+              <button id="btnPreviewKml" type="button" class="btn btn-secondary" disabled>
+                Preview XML
+              </button>
+              <button id="btnDownloadGeoJson" type="button" class="btn btn-secondary" disabled>
+                GeoJSON
+              </button>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Right Map Viewport -->
+      <section class="viewport" id="viewport">
+        <!-- Empty state dropzone -->
+        <div id="emptyState" class="empty-state">
+          <div class="empty-card" id="heroDropZone">
+            <div class="empty-icon" aria-hidden="true">🗺️</div>
+            <h2>Drop your Google Earth <code>.kmz</code> or <code>.kml</code> file</h2>
+            <p>
+              Automatically extracts all project site lines, lets you filter out stray pins or hidden layers,
+              and builds a minimal bounding KML polygon with your chosen vertex count.
+            </p>
+            <div class="empty-buttons">
+              <label class="btn btn-primary">
+                Choose KMZ / KML File
+                <input id="heroFileInput" type="file" accept=".kmz,.kml" hidden />
+              </label>
+              <button id="btnLoadFirstSample" type="button" class="btn btn-secondary">
+                Try Sample Substation Site
+              </button>
+            </div>
+            <div class="empty-note">
+              <strong>Safe for confidential projects:</strong> Zero uploads, zero tracking, runs entirely in your browser tab.
+            </div>
+          </div>
+        </div>
+
+        <!-- Canvas Map -->
+        <canvas id="mapCanvas" aria-label="Interactive Project Site Map"></canvas>
+
+        <!-- Floating Map Controls -->
+        <div class="map-toolbar hidden" id="mapToolbar">
+          <button type="button" id="btnFit" class="tool-btn" title="Zoom to fit project site">Fit</button>
+          <button type="button" id="btnZoomIn" class="tool-btn" title="Zoom in">+</button>
+          <button type="button" id="btnZoomOut" class="tool-btn" title="Zoom out">−</button>
+          <span class="tool-sep"></span>
+          <button type="button" id="btnToggleLabels" class="tool-btn" title="Show vertex numbers 1..k">
+            Vertex #
+          </button>
+          <button type="button" id="btnToggleGhost" class="tool-btn active" title="Show dashed convex hull comparison">
+            Convex Ghost
+          </button>
+          <button type="button" id="btnToggleExcluded" class="tool-btn active" title="Show excluded/filtered features in gray">
+            Excluded
+          </button>
+          <button type="button" id="btnToggleBasemap" class="tool-btn" title="Optional OpenStreetMap background tiles (makes tile requests to openstreetmap.org for visible area only)">
+            Basemap: Off
+          </button>
+        </div>
+
+        <!-- Floating Legend & Cursor Coords -->
+        <div class="map-legend hidden" id="mapLegend">
+          <span><i class="swatch swatch-orange"></i> Included KMZ Geometry</span>
+          <span><i class="swatch swatch-blue"></i> Bounding Polygon</span>
+          <span id="legendGhost"><i class="swatch swatch-ghost"></i> Convex Comparison</span>
+          <span class="coord-readout" id="coordReadout">Lat —, Lon —</span>
+        </div>
+
+        <!-- Drag overlay when file already loaded -->
+        <div id="dragOverlay" class="drag-overlay hidden">
+          <div class="drag-overlay-box">Drop KMZ or KML file to load</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- KML Preview Modal -->
+  <div id="previewModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-backdrop" id="modalBackdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modalTitle">Generated KML 2.2 Output</h3>
+        <button id="btnCloseModal" type="button" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <pre id="kmlPreviewCode" class="code-preview"></pre>
+      <div class="modal-footer">
+        <button id="btnModalCopy" type="button" class="btn btn-secondary">Copy XML</button>
+        <button id="btnModalDownload" type="button" class="btn btn-primary">Download KML</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>

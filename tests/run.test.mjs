@@ -1,0 +1,468 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import zlib from 'node:zlib';
+
+import { LocalProjection, formatArea, formatDistance } from '../src/geo.js';
+import {
+  convexHull,
+  isSimplePolygon,
+  minimumAreaOBB,
+  polygonArea,
+  polygonSignedArea,
+  verifyContainment,
+} from '../src/geometry.js';
+import { parseKmlDocuments, parseKmlText } from '../src/kmlParser.js';
+import { generateGeoJson, generateKml } from '../src/kmlWriter.js';
+import {
+  computeBoundingPolygon,
+  computeConcaveEnclosingKgon,
+  computeConvexEnclosingKgon,
+} from '../src/polygonOptimizer.js';
+import { SAMPLES } from '../src/samples.js';
+import { extractKmz, isZipBytes } from '../src/zip.js';
+
+/**
+ * Helper: Build a valid ZIP archive in memory (supporting Stored=0, Deflate=8, and bit-3 data descriptors).
+ */
+function buildZip(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  const enc = new TextEncoder();
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name);
+    const rawBytes =
+      typeof entry.data === 'string' ? enc.encode(entry.data) : entry.data;
+    const method = entry.method ?? 8;
+    const useDataDescriptor = !!entry.dataDescriptor;
+
+    const compBytes =
+      method === 8 ? zlib.deflateRawSync(rawBytes) : rawBytes;
+    const crc = zlib.crc32(rawBytes) >>> 0;
+    const flags = useDataDescriptor ? 0x0008 : 0x0000;
+
+    // Local file header (30 bytes + name)
+    const lh = Buffer.alloc(30 + nameBytes.length);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(flags, 6);
+    lh.writeUInt16LE(method, 8);
+    lh.writeUInt32LE(useDataDescriptor ? 0 : crc, 14);
+    lh.writeUInt32LE(useDataDescriptor ? 0 : compBytes.length, 18);
+    lh.writeUInt32LE(useDataDescriptor ? 0 : rawBytes.length, 22);
+    lh.writeUInt16LE(nameBytes.length, 26);
+    lh.writeUInt16LE(0, 28);
+    Buffer.from(nameBytes).copy(lh, 30);
+
+    const partsForEntry = [lh, Buffer.from(compBytes)];
+    if (useDataDescriptor) {
+      const dd = Buffer.alloc(16);
+      dd.writeUInt32LE(0x08074b50, 0);
+      dd.writeUInt32LE(crc, 4);
+      dd.writeUInt32LE(compBytes.length, 8);
+      dd.writeUInt32LE(rawBytes.length, 12);
+      partsForEntry.push(dd);
+    }
+
+    const entryBlock = Buffer.concat(partsForEntry);
+    localParts.push(entryBlock);
+
+    // Central directory header (46 bytes + name)
+    const cd = Buffer.alloc(46 + nameBytes.length);
+    cd.writeUInt32LE(0x02014b50, 0);
+    cd.writeUInt16LE(20, 4);
+    cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(flags, 8);
+    cd.writeUInt16LE(method, 10);
+    cd.writeUInt32LE(crc, 16);
+    cd.writeUInt32LE(compBytes.length, 20);
+    cd.writeUInt32LE(rawBytes.length, 24);
+    cd.writeUInt16LE(nameBytes.length, 28);
+    cd.writeUInt32LE(offset, 42);
+    Buffer.from(nameBytes).copy(cd, 46);
+    centralParts.push(cd);
+
+    offset += entryBlock.length;
+  }
+
+  const centralBlock = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBlock.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, centralBlock, eocd]);
+}
+
+function haversineMeters(lon1, lat1, lon2, lat2) {
+  const R = 6371008.8;
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+/* ============================================================================
+ * 1. zip.js tests
+ * ========================================================================== */
+
+test('zip.js extracts Stored, Deflate, and Data-Descriptor KMZ entries and lists non-KML assets', async () => {
+  const kmlDoc = SAMPLES[0].kmlText;
+  const extraKml = '<kml><Document><Placemark><Point><coordinates>0,0,0</coordinates></Point></Placemark></Document></kml>';
+  const zipBuf = buildZip([
+    { name: 'images/overlay.png', data: Buffer.from([137, 80, 78, 71]), method: 0 },
+    { name: 'layers/sub.kml', data: extraKml, method: 8, dataDescriptor: true },
+    { name: 'doc.kml', data: kmlDoc, method: 8 },
+    { name: 'notes.txt', data: 'hello', method: 0 },
+  ]);
+
+  assert.equal(isZipBytes(new Uint8Array(zipBuf)), true);
+  assert.equal(isZipBytes(new TextEncoder().encode('<?xml version="1.0"?>')), false);
+
+  const res = await extractKmz(zipBuf);
+  assert.equal(res.kmlFiles.length, 2);
+  assert.equal(res.kmlFiles[0].name, 'doc.kml'); // doc.kml sorted first
+  assert.equal(res.kmlFiles[1].name, 'layers/sub.kml');
+  assert.ok(res.kmlFiles[0].text.includes('Main Substation Yard Perimeter'));
+  assert.equal(res.otherFiles.length, 2);
+});
+
+/* ============================================================================
+ * 2. kmlParser.js tests
+ * ========================================================================== */
+
+test('kmlParser.js handles folders, inherited visibility, MultiGeometry, gx:Track, GroundOverlay, bare &, and missing xmlns', () => {
+  const dirtyKml = `<?xml version="1.0" encoding="UTF-8"?>
+  <kml>
+    <Document>
+      <name>Site A & B</name>
+      <Folder>
+        <name>Active Lines & Tracks</name>
+        <Placemark>
+          <name>Line 1</name>
+          <LineString><coordinates>-105.0,40.0,0 -105.0,40.002,0</coordinates></LineString>
+        </Placemark>
+        <Placemark>
+          <name>Track 1</name>
+          <gx:Track>
+            <gx:coord>-105.001 40.0 10</gx:coord>
+            <gx:coord>-105.002 40.001 12</gx:coord>
+          </gx:Track>
+        </Placemark>
+        <Placemark>
+          <name>Polygon 1</name>
+          <Polygon>
+            <outerBoundaryIs><LinearRing><coordinates>
+              -105.003,40.0,0 -105.001,40.0,0 -105.001,40.001,0 -105.003,40.0,0
+            </coordinates></LinearRing></outerBoundaryIs>
+          </Polygon>
+        </Placemark>
+      </Folder>
+      <Folder>
+        <name>Hidden Folder</name>
+        <visibility>0</visibility>
+        <Placemark>
+          <name>Hidden Point</name>
+          <Point><coordinates>-105.1,40.1,0</coordinates></Point>
+        </Placemark>
+      </Folder>
+      <GroundOverlay>
+        <name>Aerial Overlay</name>
+        <LatLonBox>
+          <north>40.003</north><south>40.001</south><east>-104.999</east><west>-105.002</west>
+        </LatLonBox>
+      </GroundOverlay>
+      <NetworkLink><name>External Ref</name></NetworkLink>
+    </Document>
+  </kml>`;
+
+  const parsed = parseKmlText(dirtyKml, 'test.kml');
+  assert.equal(parsed.stats.line, 2);
+  assert.equal(parsed.stats.polygon, 1);
+  assert.equal(parsed.stats.point, 1);
+  assert.equal(parsed.stats.overlay, 1);
+  assert.equal(parsed.stats.hidden, 1);
+
+  const hiddenPt = parsed.features.find((f) => f.name === 'Hidden Point');
+  assert.equal(hiddenPt.visible, false);
+  assert.ok(parsed.warnings.some((w) => w.includes('NetworkLink')));
+
+  const combined = parseKmlDocuments([{ name: 'a.kml', text: SAMPLES[0].kmlText }]);
+  assert.ok(combined.features.length >= 6);
+});
+
+/* ============================================================================
+ * 3. geo.js tests
+ * ========================================================================== */
+
+test('geo.js LocalProjection round-trips < 1e-7 deg, matches Haversine, and handles antimeridian', () => {
+  const coords = [
+    [-105.042, 39.741],
+    [-105.036, 39.745],
+  ];
+  const proj = new LocalProjection(coords);
+  for (const [lon, lat] of coords) {
+    const local = proj.toLocal(lon, lat);
+    const [rLon, rLat] = proj.toWgs84(local.x, local.y);
+    assert.ok(Math.abs(rLon - lon) < 1e-7);
+    assert.ok(Math.abs(rLat - lat) < 1e-7);
+  }
+
+  const p1 = proj.toLocal(coords[0][0], coords[0][1]);
+  const p2 = proj.toLocal(coords[1][0], coords[1][1]);
+  const planarDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  const geoDist = haversineMeters(coords[0][0], coords[0][1], coords[1][0], coords[1][1]);
+  const relErr = Math.abs(planarDist - geoDist) / geoDist;
+  assert.ok(relErr < 0.005, `Expected < 0.5% error, got ${(relErr * 100).toFixed(3)}%`);
+
+  // Antimeridian crossing (179.99 to -179.99 = 0.02 deg, ~2 km, NOT 359.98 deg!)
+  const antiProj = new LocalProjection([
+    [179.99, 10.0],
+    [-179.99, 10.0],
+  ]);
+  const a1 = antiProj.toLocal(179.99, 10.0);
+  const a2 = antiProj.toLocal(-179.99, 10.0);
+  const antiDist = Math.hypot(a2.x - a1.x, a2.y - a1.y);
+  assert.ok(antiDist > 1500 && antiDist < 3000, `Expected ~2.2 km across antimeridian, got ${antiDist}`);
+
+  assert.ok(formatArea(4046.8564224, 'imperial').primary.includes('1.00 ac'));
+  assert.ok(formatDistance(1500, 'metric').includes('1.50 km'));
+});
+
+/* ============================================================================
+ * 4. polygonOptimizer.js (Convex mode) tests
+ * ========================================================================== */
+
+test('Convex optimizer handles rotated rectangle (k=4 matches OBB), circle monotonicity, and degenerate inputs', () => {
+  // Rotated 100m x 40m rectangle at 35 degrees
+  const angle = (35 * Math.PI) / 180;
+  const rot = (x, y) => ({
+    x: x * Math.cos(angle) - y * Math.sin(angle),
+    y: x * Math.sin(angle) + y * Math.cos(angle),
+  });
+  const rectPts = [rot(-50, -20), rot(50, -20), rot(50, 20), rot(-50, 20)];
+  const rectSegs = [
+    [rectPts[0], rectPts[1]],
+    [rectPts[1], rectPts[2]],
+    [rectPts[2], rectPts[3]],
+    [rectPts[3], rectPts[0]],
+  ];
+
+  const buf = 5;
+  const expectedArea = (100 + 2 * buf) * (40 + 2 * buf); // 110 * 50 = 5500
+  const res4 = computeConvexEnclosingKgon(rectPts, buf, 4);
+  assert.equal(res4.poly.length, 4);
+  assert.ok(isSimplePolygon(res4.poly));
+  assert.ok(polygonSignedArea(res4.poly) > 0);
+  assert.ok(
+    Math.abs(res4.area - expectedArea) / expectedArea < 0.01,
+    `Expected area ~${expectedArea}, got ${res4.area}`
+  );
+  const audit4 = verifyContainment(res4.poly, rectSegs, rectPts, buf - 0.02);
+  assert.equal(audit4.valid, true);
+
+  // Circle of 64 points: area should be monotonically non-increasing as k increases
+  const circlePts = [];
+  for (let i = 0; i < 64; i++) {
+    const a = (2 * Math.PI * i) / 64;
+    circlePts.push({ x: 100 * Math.cos(a), y: 100 * Math.sin(a) });
+  }
+  const areas = [];
+  for (const k of [4, 5, 6, 8, 12]) {
+    const res = computeConvexEnclosingKgon(circlePts, 2, k);
+    assert.ok(res.poly.length <= k);
+    const audit = verifyContainment(res.poly, [], circlePts, 1.98);
+    assert.equal(audit.valid, true, `Circle k=${k} failed containment`);
+    areas.push(res.area);
+  }
+  for (let i = 1; i < areas.length; i++) {
+    assert.ok(
+      areas[i] <= areas[i - 1] * 1.002,
+      `Area did not decrease with larger k: ${areas.join(', ')}`
+    );
+  }
+
+  // Degenerate single point and collinear line segment
+  const singleRes = computeConvexEnclosingKgon([{ x: 10, y: 20 }], 0, 6);
+  assert.ok(singleRes.poly.length >= 3 && singleRes.area > 0);
+  assert.equal(verifyContainment(singleRes.poly, [], [{ x: 10, y: 20 }], 0).valid, true);
+
+  const linePts = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+  ];
+  const lineRes = computeConvexEnclosingKgon(linePts, 5, 4);
+  assert.equal(
+    verifyContainment(lineRes.poly, [[linePts[0], linePts[1]]], linePts, 4.98).valid,
+    true
+  );
+});
+
+/* ============================================================================
+ * 5. polygonOptimizer.js (Tight-Fit Concave mode) tests
+ * ========================================================================== */
+
+test('Tight-Fit Concave optimizer achieves >= 25% savings on L-shape, >= 35% on S-corridor, bridges islands, and handles 3000 segments quickly', () => {
+  // L-Shape: two perpendicular wings (200m x 20m each)
+  const lSegs = [
+    [{ x: 0, y: 0 }, { x: 200, y: 0 }],
+    [{ x: 200, y: 0 }, { x: 200, y: 20 }],
+    [{ x: 200, y: 20 }, { x: 20, y: 20 }],
+    [{ x: 20, y: 20 }, { x: 20, y: 200 }],
+    [{ x: 20, y: 200 }, { x: 0, y: 200 }],
+    [{ x: 0, y: 200 }, { x: 0, y: 0 }],
+  ];
+  const lPts = lSegs.map((s) => s[0]);
+
+  for (const k of [6, 8, 12]) {
+    const res = computeConcaveEnclosingKgon(lSegs, lPts, 5, k);
+    assert.ok(res.poly.length <= k, `L-shape vertex count ${res.poly.length} > ${k}`);
+    assert.ok(isSimplePolygon(res.poly), `L-shape k=${k} not simple`);
+    const audit = verifyContainment(res.poly, lSegs, lPts, 4.98);
+    assert.equal(audit.valid, true, `L-shape k=${k} failed containment`);
+    const savings = (res.convexArea - res.area) / res.convexArea;
+    assert.ok(
+      savings >= 0.25,
+      `Expected >= 25% savings on L-shape k=${k}, got ${(savings * 100).toFixed(1)}%`
+    );
+  }
+
+  // U-Shape
+  const uSegs = [
+    [{ x: 0, y: 180 }, { x: 0, y: 0 }],
+    [{ x: 0, y: 0 }, { x: 200, y: 0 }],
+    [{ x: 200, y: 0 }, { x: 200, y: 180 }],
+    [{ x: 180, y: 180 }, { x: 180, y: 20 }],
+    [{ x: 180, y: 20 }, { x: 20, y: 20 }],
+    [{ x: 20, y: 20 }, { x: 20, y: 180 }],
+  ];
+  const uPts = uSegs.flat();
+  for (const k of [8, 12]) {
+    const res = computeConcaveEnclosingKgon(uSegs, uPts, 5, k);
+    assert.ok(res.poly.length <= k);
+    assert.equal(verifyContainment(res.poly, uSegs, uPts, 4.98).valid, true);
+    assert.ok(res.area < res.convexArea * 0.75);
+  }
+
+  // Winding S-Corridor
+  const spine = [];
+  for (let i = 0; i <= 24; i++) {
+    const x = i * 35;
+    const y = 140 * Math.sin((i / 24) * Math.PI * 2);
+    spine.push({ x, y });
+  }
+  const sSegs = [];
+  for (let i = 0; i + 1 < spine.length; i++) {
+    sSegs.push([spine[i], spine[i + 1]]);
+  }
+  for (const k of [14, 20]) {
+    const res = computeConcaveEnclosingKgon(sSegs, spine, 10, k);
+    assert.ok(res.poly.length <= k);
+    assert.equal(verifyContainment(res.poly, sSegs, spine, 9.95).valid, true);
+    const savings = (res.convexArea - res.area) / res.convexArea;
+    assert.ok(
+      savings >= 0.35,
+      `Expected >= 35% savings on S-corridor k=${k}, got ${(savings * 100).toFixed(1)}%`
+    );
+  }
+
+  // Disconnected 2-parcel site
+  const twoParcelSegs = [
+    [{ x: 0, y: 0 }, { x: 80, y: 0 }],
+    [{ x: 80, y: 0 }, { x: 80, y: 40 }],
+    [{ x: 200, y: 120 }, { x: 280, y: 120 }],
+    [{ x: 280, y: 120 }, { x: 280, y: 160 }],
+  ];
+  const twoParcelPts = twoParcelSegs.flat();
+  const resTwo = computeConcaveEnclosingKgon(twoParcelSegs, twoParcelPts, 5, 10);
+  assert.ok(resTwo.poly.length <= 10);
+  assert.equal(
+    verifyContainment(resTwo.poly, twoParcelSegs, twoParcelPts, 4.98).valid,
+    true
+  );
+
+  // Performance test: 3,000 segments in < 1000 ms
+  const perfSegs = [];
+  const perfPts = [];
+  for (let i = 0; i < 3000; i++) {
+    const t0 = (i / 3000) * 1000;
+    const t1 = ((i + 1) / 3000) * 1000;
+    const a = { x: t0, y: 120 * Math.sin(t0 * 0.01) + (i % 5) * 4 };
+    const b = { x: t1, y: 120 * Math.sin(t1 * 0.01) + ((i + 1) % 5) * 4 };
+    perfSegs.push([a, b]);
+    perfPts.push(a);
+  }
+  const tStart = performance.now();
+  const perfRes = computeConcaveEnclosingKgon(perfSegs, perfPts, 8, 16);
+  const elapsedMs = performance.now() - tStart;
+  assert.ok(elapsedMs < 1000, `Expected < 1000 ms for 3,000 segments, took ${elapsedMs.toFixed(1)} ms`);
+  assert.equal(verifyContainment(perfRes.poly, perfSegs, perfPts, 7.95).valid, true);
+});
+
+/* ============================================================================
+ * 6. End-to-end sample + kmlWriter.js tests
+ * ========================================================================== */
+
+test('End-to-end samples + kmlWriter produce valid CCW closed KML 2.2 that round-trips cleanly', () => {
+  for (const sample of SAMPLES) {
+    const parsed = parseKmlText(sample.kmlText, sample.fileName);
+    const included = parsed.features.filter(
+      (f) => f.visible && (f.type === 'line' || f.type === 'polygon')
+    );
+
+    const result = computeBoundingPolygon(included, {
+      mode: 'concave',
+      targetK: 12,
+      bufferMeters: 5,
+    });
+
+    assert.equal(result.verification.valid, true, `${sample.id} failed verification`);
+    assert.ok(result.ringWgs84.length <= 12);
+
+    const kmlOut = generateKml({
+      name: `${sample.label} & <Test>`,
+      ringWgs84: result.ringWgs84,
+      stats: {
+        areaSqMeters: result.areaSqMeters,
+        perimeterMeters: result.perimeterMeters,
+        bufferDisplay: '5 m',
+      },
+    });
+
+    assert.ok(kmlOut.includes('<tessellate>1</tessellate>'));
+    assert.ok(kmlOut.includes('<altitudeMode>clampToGround</altitudeMode>'));
+    assert.ok(kmlOut.includes('&amp; &lt;Test&gt;'));
+
+    // Round-trip back through kmlParser
+    const reparsed = parseKmlText(kmlOut, 'out.kml');
+    assert.equal(reparsed.stats.polygon, 1);
+    const ring = reparsed.features[0].polylines[0];
+    assert.deepEqual(ring[0], ring[ring.length - 1], 'KML ring must be explicitly closed');
+
+    // Verify CCW winding in lon/lat
+    const signedLonLatArea = polygonSignedArea(
+      ring.slice(0, -1).map(([x, y]) => ({ x, y }))
+    );
+    assert.ok(signedLonLatArea > 0, 'Output KML ring must be CCW');
+
+    // GeoJSON export check
+    const geojson = JSON.parse(
+      generateGeoJson({
+        name: sample.label,
+        ringWgs84: result.ringWgs84,
+        stats: {
+          areaSqMeters: result.areaSqMeters,
+          perimeterMeters: result.perimeterMeters,
+        },
+      })
+    );
+    assert.equal(geojson.type, 'FeatureCollection');
+    assert.equal(geojson.features[0].geometry.type, 'Polygon');
+  }
+});
