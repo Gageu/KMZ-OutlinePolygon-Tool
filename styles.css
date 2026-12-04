@@ -647,6 +647,16 @@ details[open] > .card-header.clickable {
   gap: 8px;
 }
 
+.primary-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.primary-actions .btn {
+  padding: 9px 10px;
+}
+
 .secondary-actions {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;

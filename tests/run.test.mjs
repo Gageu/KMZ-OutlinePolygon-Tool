@@ -19,6 +19,11 @@ import {
   computeConvexEnclosingKgon,
 } from '../src/polygonOptimizer.js';
 import { SAMPLES } from '../src/samples.js';
+import {
+  crc32,
+  generateShapefileZip,
+  sanitizeShapefileBaseName,
+} from '../src/shapefileWriter.js';
 import { extractKmz, isZipBytes } from '../src/zip.js';
 
 /**
@@ -465,4 +470,125 @@ test('End-to-end samples + kmlWriter produce valid CCW closed KML 2.2 that round
     assert.equal(geojson.type, 'FeatureCollection');
     assert.equal(geojson.features[0].geometry.type, 'Polygon');
   }
+});
+
+/* ============================================================================
+ * 7. shapefileWriter.js tests
+ * ========================================================================== */
+
+/**
+ * Minimal ZIP Central Directory reader for verifying stored ZIP entries & CRC-32.
+ */
+function readZipEntries(zipBytes) {
+  const buf = Buffer.from(zipBytes);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= 0; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  assert.ok(eocd >= 0, 'Missing EOCD in generated ZIP');
+  const count = buf.readUInt16LE(eocd + 10);
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  const entries = new Map();
+  let cursor = cdOffset;
+  for (let i = 0; i < count; i++) {
+    assert.equal(buf.readUInt32LE(cursor), 0x02014b50);
+    const cdCrc = buf.readUInt32LE(cursor + 16);
+    const compSize = buf.readUInt32LE(cursor + 20);
+    const uncompSize = buf.readUInt32LE(cursor + 24);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const lhOffset = buf.readUInt32LE(cursor + 42);
+    const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    assert.equal(buf.readUInt32LE(lhOffset), 0x04034b50);
+    const lhNameLen = buf.readUInt16LE(lhOffset + 26);
+    const lhExtraLen = buf.readUInt16LE(lhOffset + 28);
+    const dataStart = lhOffset + 30 + lhNameLen + lhExtraLen;
+    const data = buf.subarray(dataStart, dataStart + compSize);
+    assert.equal(compSize, uncompSize);
+    assert.equal(zlib.crc32(data) >>> 0, cdCrc);
+    entries.set(name, data);
+  }
+  return entries;
+}
+
+test('shapefileWriter.js generates a valid ESRI Polygon Shapefile ZIP (CW ring, .shp, .shx, .dbf, .prj)', () => {
+  assert.equal(sanitizeShapefileBaseName('123 Project-Site (v2)!'), 'site_123_Project_Site_v2');
+
+  const parsed = parseKmlText(SAMPLES[0].kmlText, SAMPLES[0].fileName);
+  const included = parsed.features.filter(
+    (f) => f.visible && (f.type === 'line' || f.type === 'polygon')
+  );
+  const result = computeBoundingPolygon(included, {
+    mode: 'concave',
+    targetK: 10,
+    bufferMeters: 5,
+  });
+
+  const out = generateShapefileZip({
+    name: '2026 Substation & Site (North)',
+    ringWgs84: result.ringWgs84,
+    stats: { areaSqMeters: result.areaSqMeters },
+  });
+
+  assert.equal(isZipBytes(out.bytes), true);
+  assert.equal(crc32(new Uint8Array([1, 2, 3, 4])), zlib.crc32(Buffer.from([1, 2, 3, 4])) >>> 0);
+
+  const entries = readZipEntries(out.bytes);
+  assert.equal(entries.size, 4);
+  const shp = entries.get(`${out.baseName}.shp`);
+  const shx = entries.get(`${out.baseName}.shx`);
+  const dbf = entries.get(`${out.baseName}.dbf`);
+  const prj = entries.get(`${out.baseName}.prj`);
+  assert.ok(shp && shx && dbf && prj, 'All 4 root shapefile components must exist');
+
+  // Verify .shp header and record
+  assert.equal(shp.readInt32BE(0), 9994);
+  assert.equal(shp.readInt32BE(24) * 2, shp.length);
+  assert.equal(shp.readInt32LE(28), 1000);
+  assert.equal(shp.readInt32LE(32), 5); // Polygon
+
+  const contentWords = shp.readInt32BE(104);
+  assert.equal(shp.readInt32BE(100), 1);
+  assert.equal(shp.readInt32LE(108), 5);
+  assert.equal(shp.readInt32LE(144), 1); // NumParts
+  const numPoints = shp.readInt32LE(148);
+  assert.equal(numPoints, result.ringWgs84.length + 1);
+  assert.equal(48 + numPoints * 16, contentWords * 2);
+
+  const pts = [];
+  for (let i = 0; i < numPoints; i++) {
+    const lon = shp.readDoubleLE(156 + i * 16);
+    const lat = shp.readDoubleLE(164 + i * 16);
+    pts.push({ x: lon, y: lat });
+  }
+  assert.deepEqual(pts[0], pts[pts.length - 1], 'Shapefile ring must be closed');
+  assert.ok(
+    polygonSignedArea(pts.slice(0, -1)) < 0,
+    'ESRI Shapefile exterior ring must be clockwise (negative signed area)'
+  );
+
+  // Verify .shx
+  assert.equal(shx.length, 108);
+  assert.equal(shx.readInt32BE(24), 54);
+  assert.equal(shx.readInt32BE(100), 50);
+  assert.equal(shx.readInt32BE(104), contentWords);
+
+  // Verify .dbf
+  assert.equal(dbf[0], 0x03);
+  assert.equal(dbf.readUInt32LE(4), 1);
+  assert.equal(dbf.readUInt16LE(8), 161);
+  assert.equal(dbf.readUInt16LE(10), 121);
+  assert.equal(dbf[160], 0x0d);
+  assert.equal(dbf[161], 0x20);
+  assert.equal(dbf[dbf.length - 1], 0x1a);
+  assert.ok(dbf.subarray(162, 242).toString('ascii').includes('2026 Substation'));
+
+  // Verify .prj
+  assert.ok(prj.toString('ascii').includes('GCS_WGS_1984'));
 });

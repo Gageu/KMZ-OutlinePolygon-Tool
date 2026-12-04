@@ -13,7 +13,9 @@ This tool:
   - **Tight Fit (Concave)**: Uses an OBB-aligned 2D Euclidean Distance Transform (Felzenszwalb–Huttenlocher), MST island bridging, Marching Squares contour extraction, and topology/containment-preserving simplification to hug L-shapes, U-shapes, and winding corridors closely.
   - **Convex Hull**: Uses Minkowski-buffered convex hull + greedy edge elimination + Rotating Calipers OBB + multi-start coordinate descent with golden-section search to find a minimal-area enclosing convex $k$-gon.
 - **Independently verifies 100% containment**: Audits every input vertex, every line segment (including zero edge crossings), simplicity, counter-clockwise winding, and minimum buffer clearance.
-- **Exports standards-compliant KML 2.2** (and GeoJSON) with CCW ring winding, explicit closure, `<tessellate>1</tessellate>`, and `<altitudeMode>clampToGround</altitudeMode>`.
+- **Exports standards-compliant KML 2.2, Zipped ESRI Shapefile (`.zip`), and GeoJSON**:
+  - **Shapefile (`.zip`)**: Includes `.shp`, `.shx`, `.dbf`, and `.prj` (WGS84) at the archive root with clockwise polygon winding — ideal for ArcGIS-based government portals such as [WDFW PHS on the Web](https://geodataservices.wdfw.wa.gov/hp/phs/).
+  - **KML 2.2**: CCW ring winding, explicit closure, `<tessellate>1</tessellate>`, and `<altitudeMode>clampToGround</altitudeMode>`.
 
 ## Privacy & Security
 

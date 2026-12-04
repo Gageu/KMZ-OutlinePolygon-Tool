@@ -237,9 +237,14 @@
           </div>
 
           <div class="export-actions">
-            <button id="btnDownloadKml" type="button" class="btn btn-primary btn-full" disabled>
-              Download KML Polygon
-            </button>
+            <div class="primary-actions">
+              <button id="btnDownloadShp" type="button" class="btn btn-primary" disabled title="Zipped ESRI Shapefile (.shp, .shx, .dbf, .prj) — recommended for ArcGIS portals like WDFW PHS on the Web">
+                Shapefile (.zip)
+              </button>
+              <button id="btnDownloadKml" type="button" class="btn btn-primary" disabled title="Standard KML 2.2 polygon — recommended for Google Earth and KML portals">
+                Download KML
+              </button>
+            </div>
             <div class="secondary-actions">
               <button id="btnCopyKml" type="button" class="btn btn-secondary" disabled>
                 Copy KML
@@ -251,6 +256,9 @@
                 GeoJSON
               </button>
             </div>
+            <p class="help-text">
+              Use <strong>Shapefile (.zip)</strong> for ArcGIS portals (like WDFW PHS on the Web); use <strong>KML</strong> for Google Earth.
+            </p>
           </div>
         </section>
       </aside>

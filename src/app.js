@@ -9,6 +9,7 @@ import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { MapCanvas } from './mapCanvas.js';
 import { computeBoundingPolygon } from './polygonOptimizer.js';
 import { SAMPLES } from './samples.js';
+import { generateShapefileZip } from './shapefileWriter.js';
 import { extractKmz, isZipBytes } from './zip.js';
 
 const state = {
@@ -42,6 +43,7 @@ const state = {
   result: null,
   kmlText: '',
   geoJsonText: '',
+  shapefileZip: null,
 };
 
 // DOM References
@@ -101,6 +103,7 @@ const els = {
   metricSavings: document.getElementById('metricSavings'),
   metricSavingsSub: document.getElementById('metricSavingsSub'),
 
+  btnDownloadShp: document.getElementById('btnDownloadShp'),
   btnDownloadKml: document.getElementById('btnDownloadKml'),
   btnCopyKml: document.getElementById('btnCopyKml'),
   btnPreviewKml: document.getElementById('btnPreviewKml'),
@@ -366,6 +369,7 @@ function recomputeAndRender(fitView = false) {
     state.result = null;
     state.kmlText = '';
     state.geoJsonText = '';
+    state.shapefileZip = null;
     map.setData({
       includedFeatures: [],
       excludedFeatures: excluded,
@@ -405,6 +409,13 @@ function recomputeAndRender(fitView = false) {
         perimeterMeters: res.perimeterMeters,
       },
     });
+    state.shapefileZip = generateShapefileZip({
+      name: state.outputName.trim() || 'Project Site Bounding Polygon',
+      ringWgs84: res.ringWgs84,
+      stats: {
+        areaSqMeters: res.areaSqMeters,
+      },
+    });
 
     const showGhost =
       state.mode === 'concave' &&
@@ -437,6 +448,7 @@ function renderEmptyResult(msg) {
   els.metricVertices.textContent = '0 vertices';
   els.metricClearance.textContent = '—';
   els.metricSavings.textContent = '—';
+  els.btnDownloadShp.disabled = true;
   els.btnDownloadKml.disabled = true;
   els.btnCopyKml.disabled = true;
   els.btnPreviewKml.disabled = true;
@@ -479,6 +491,7 @@ function renderResultStats(res) {
     els.metricSavingsSub.textContent = 'convex is already tight';
   }
 
+  els.btnDownloadShp.disabled = false;
   els.btnDownloadKml.disabled = false;
   els.btnCopyKml.disabled = false;
   els.btnPreviewKml.disabled = false;
@@ -712,8 +725,8 @@ els.btnToggleBasemap.addEventListener('click', () => {
 });
 
 // Export actions
-function downloadBlob(text, filename, mime) {
-  const blob = new Blob([text], { type: mime });
+function downloadBlob(data, filename, mime) {
+  const blob = new Blob([data], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -730,6 +743,15 @@ function getDownloadBaseName() {
     .replace(/[^\w\-]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'bounding_polygon';
 }
+
+els.btnDownloadShp.addEventListener('click', () => {
+  if (!state.shapefileZip) return;
+  downloadBlob(
+    state.shapefileZip.bytes,
+    state.shapefileZip.fileName,
+    'application/zip'
+  );
+});
 
 els.btnDownloadKml.addEventListener('click', () => {
   if (!state.kmlText) return;
