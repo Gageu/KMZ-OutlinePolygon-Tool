@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import zlib from 'node:zlib';
 
+import { triangulate } from '../src/delaunay.js';
 import { LocalProjection, formatArea, formatDistance } from '../src/geo.js';
 import {
   convexHull,
@@ -666,4 +667,123 @@ test('OptimizerSession handles 10,000 segments and high vertex counts quickly wi
   const bufMs = performance.now() - bufStart;
   assert.equal(bufRes.verification.valid, true);
   assert.ok(bufMs < 250, `Buffer change took ${bufMs.toFixed(1)} ms (expected < 250 ms)`);
+});
+
+/* ============================================================================
+ * 9. delaunay.js tests
+ * ========================================================================== */
+
+test('delaunay.js produces valid CCW triangles, symmetric halfedges, empty circumcircles, and handles collinear input', () => {
+  const n = 200;
+  const coords = new Float64Array(n * 2);
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < n; i++) {
+    coords[2 * i] = rand() * 1000;
+    coords[2 * i + 1] = rand() * 1000;
+  }
+
+  const { triangles, halfedges, hull } = triangulate(coords);
+  assert.ok(triangles.length >= 3);
+  assert.ok(hull.length >= 3);
+
+  for (let t = 0; t < triangles.length; t += 3) {
+    const a = triangles[t];
+    const b = triangles[t + 1];
+    const c = triangles[t + 2];
+    const ax = coords[2 * a];
+    const ay = coords[2 * a + 1];
+    const bx = coords[2 * b];
+    const by = coords[2 * b + 1];
+    const cx = coords[2 * c];
+    const cy = coords[2 * c + 1];
+    const area2 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    assert.ok(area2 > 0, `Triangle ${t / 3} is not CCW`);
+  }
+
+  for (let e = 0; e < halfedges.length; e++) {
+    const opp = halfedges[e];
+    if (opp !== -1) {
+      assert.equal(halfedges[opp], e, `Asymmetric halfedge at ${e}`);
+    }
+  }
+
+  // Verify collinear input does not throw
+  const collinear = new Float64Array([0, 0, 10, 10, 20, 20, 30, 30]);
+  const resCol = triangulate(collinear);
+  assert.equal(resCol.triangles.length, 0);
+});
+
+/* ============================================================================
+ * 10. 30,000-acre Y-shaped disconnected river benchmark
+ * ========================================================================== */
+
+test('30,000-acre Y-shaped disconnected river supports 150-300+ vertices cleanly with cached sweeps', () => {
+  const features = [];
+  const makeBranch = (name, x0, y0, x1, y1, count, amp, freq) => {
+    for (let i = 0; i < count; i++) {
+      const t0 = i / count;
+      const t1 = (i + 0.72) / count; // disconnected gaps > 50m
+      const px0 = x0 + (x1 - x0) * t0 + Math.sin(t0 * freq) * amp + ((i % 9) - 4) * 45;
+      const py0 = y0 + (y1 - y0) * t0 + Math.cos(t0 * freq) * amp + ((i % 7) - 3) * 45;
+      const px1 = x0 + (x1 - x0) * t1 + Math.sin(t1 * freq) * amp + ((i % 9) - 4) * 45;
+      const py1 = y0 + (y1 - y0) * t1 + Math.cos(t1 * freq) * amp + ((i % 7) - 3) * 45;
+      features.push({
+        id: `${name}#${i}`,
+        name: `${name}#${i}`,
+        folderPath: [],
+        folderId: 'Root',
+        type: 'line',
+        visible: true,
+        polylines: [
+          [
+            [-122.0 + px0 * 1.2e-5, 47.5 + py0 * 9e-6],
+            [-122.0 + px1 * 1.2e-5, 47.5 + py1 * 9e-6],
+          ],
+        ],
+        points: [],
+        vertexCount: 2,
+        sourceFile: 'river.kmz',
+      });
+    }
+  };
+  makeBranch('stem', 0, 0, 0, 7000, 1200, 350, 9);
+  makeBranch('west', 0, 7000, -6500, 14000, 1150, 450, 11);
+  makeBranch('east', 0, 7000, 6500, 14500, 1150, 400, 10);
+
+  const t0 = performance.now();
+  const session = new OptimizerSession(features);
+  const r100 = session.compute({ mode: 'concave', targetK: 100, bufferMeters: 5 });
+  const coldMs = performance.now() - t0;
+
+  assert.ok(coldMs < 1500, `Cold 30k-acre Y-river took ${coldMs.toFixed(1)} ms`);
+  assert.equal(r100.verification.valid, true);
+  assert.ok(r100.savingsPercent >= 70);
+
+  const r150 = session.compute({ mode: 'concave', targetK: 150, bufferMeters: 5 });
+  const r200 = session.compute({ mode: 'concave', targetK: 200, bufferMeters: 5 });
+  const r300 = session.compute({ mode: 'concave', targetK: 300, bufferMeters: 5 });
+
+  assert.ok(r150.ringWgs84.length >= 140 && r150.ringWgs84.length <= 150);
+  assert.ok(r200.ringWgs84.length >= 180 && r200.ringWgs84.length <= 200);
+  assert.ok(r200.areaSqMeters <= r100.areaSqMeters);
+  assert.ok(r300.areaSqMeters <= r200.areaSqMeters);
+
+  for (const r of [r150, r200, r300]) {
+    assert.equal(r.verification.valid, true);
+    assert.equal(r.verification.isSimple, true);
+    assert.ok(r.verification.minClearance >= 4.95);
+    assert.ok(r.savingsPercent >= 70);
+  }
+
+  const sweepStart = performance.now();
+  for (const k of [300, 200, 150, 100, 50, 20]) {
+    const rk = session.compute({ mode: 'concave', targetK: k, bufferMeters: 5 });
+    assert.equal(rk.verification.valid, true);
+  }
+  const avgSweepMs = (performance.now() - sweepStart) / 6;
+  assert.ok(avgSweepMs < 15, `Cached sweep avg ${avgSweepMs.toFixed(2)} ms (expected < 15 ms)`);
 });

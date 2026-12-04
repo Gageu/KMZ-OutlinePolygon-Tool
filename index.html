@@ -293,6 +293,12 @@
         <!-- Canvas Map -->
         <canvas id="mapCanvas" aria-label="Interactive Project Site Map"></canvas>
 
+        <!-- Live Calculation Indicator -->
+        <div id="mapBusyBanner" class="map-busy-banner hidden" role="status" aria-live="polite">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="mapBusyText">Calculating polygon…</span>
+        </div>
+
         <!-- Floating Map Controls -->
         <div class="map-toolbar hidden" id="mapToolbar">
           <button type="button" id="btnFit" class="tool-btn" title="Zoom to fit project site">Fit</button>

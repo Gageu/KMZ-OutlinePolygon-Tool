@@ -109,6 +109,8 @@ const els = {
   btnDownloadGeoJson: document.getElementById('btnDownloadGeoJson'),
 
   mapCanvasEl: document.getElementById('mapCanvas'),
+  mapBusyBanner: document.getElementById('mapBusyBanner'),
+  mapBusyText: document.getElementById('mapBusyText'),
   mapToolbar: document.getElementById('mapToolbar'),
   mapLegend: document.getElementById('mapLegend'),
   legendGhost: document.getElementById('legendGhost'),
@@ -361,7 +363,39 @@ let localSession = null;
 let featureEpoch = 0;
 let nextRequestId = 1;
 let inFlightCompute = false;
+let inFlightReqId = 0;
 let pendingCompute = false;
+let currentFeatureMinReqId = 0;
+let busyTimer = null;
+
+function setBusyStatus(stageText) {
+  if (busyTimer) {
+    clearTimeout(busyTimer);
+    busyTimer = null;
+  }
+  els.mapBusyText.textContent = stageText;
+  els.mapBusyBanner.classList.remove('hidden');
+  els.verificationBadge.className = 'verify-pill busy';
+  els.verificationBadge.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${escapeHtml(stageText)}</span>`;
+}
+
+function scheduleBusyIndicator(stageText = 'Calculating polygon…') {
+  if (busyTimer) clearTimeout(busyTimer);
+  busyTimer = setTimeout(() => {
+    busyTimer = null;
+    if (inFlightCompute) {
+      setBusyStatus(stageText);
+    }
+  }, 80);
+}
+
+function clearBusyIndicator() {
+  if (busyTimer) {
+    clearTimeout(busyTimer);
+    busyTimer = null;
+  }
+  els.mapBusyBanner.classList.add('hidden');
+}
 
 function initWorker() {
   if (typeof Worker === 'undefined') return null;
@@ -375,23 +409,40 @@ function initWorker() {
       if (msg.type === 'featuresReady') {
         return;
       }
+      if (msg.type === 'progress') {
+        if (msg.requestId >= currentFeatureMinReqId && inFlightCompute) {
+          if (busyTimer) {
+            // Still under 80 ms, update message for when timer fires
+            els.mapBusyText.textContent = msg.stage;
+          } else {
+            setBusyStatus(msg.stage);
+          }
+        }
+        return;
+      }
       if (msg.type === 'result') {
-        inFlightCompute = false;
+        if (msg.requestId === inFlightReqId) {
+          inFlightCompute = false;
+        }
         if (msg.requestId >= currentFeatureMinReqId) {
+          clearBusyIndicator();
           applyComputeResult(msg.result);
         }
-        if (pendingCompute) {
+        if (pendingCompute && !inFlightCompute) {
           pendingCompute = false;
           dispatchCompute();
         }
         return;
       }
       if (msg.type === 'error') {
-        inFlightCompute = false;
+        if (msg.requestId === inFlightReqId) {
+          inFlightCompute = false;
+        }
         if (msg.requestId >= currentFeatureMinReqId) {
+          clearBusyIndicator();
           renderEmptyResult(msg.message || 'Optimization error.');
         }
-        if (pendingCompute) {
+        if (pendingCompute && !inFlightCompute) {
           pendingCompute = false;
           dispatchCompute();
         }
@@ -401,6 +452,7 @@ function initWorker() {
       // Fallback cleanly to in-thread OptimizerSession (e.g. if opened via file://)
       worker = null;
       inFlightCompute = false;
+      clearBusyIndicator();
       if (state.includedFeatures.length > 0) {
         try {
           localSession = new OptimizerSession(state.includedFeatures);
@@ -417,7 +469,6 @@ function initWorker() {
 }
 
 worker = initWorker();
-let currentFeatureMinReqId = 0;
 
 function refreshFeatures(fitView = false) {
   if (state.features.length === 0) return;
@@ -432,6 +483,7 @@ function refreshFeatures(fitView = false) {
     localSession = null;
     inFlightCompute = false;
     pendingCompute = false;
+    clearBusyIndicator();
     currentFeatureMinReqId = nextRequestId++;
     if (worker) {
       worker.postMessage({
@@ -478,6 +530,7 @@ function refreshFeatures(fitView = false) {
       localSession = new OptimizerSession(included);
       dispatchCompute();
     } catch (err) {
+      clearBusyIndicator();
       renderEmptyResult(err instanceof Error ? err.message : String(err));
     }
   }
@@ -511,8 +564,10 @@ function dispatchCompute() {
   };
 
   if (worker) {
-    inFlightCompute = true;
     const reqId = nextRequestId++;
+    inFlightCompute = true;
+    inFlightReqId = reqId;
+    scheduleBusyIndicator(`Optimizing ${params.targetK}-vertex polygon…`);
     worker.postMessage({
       type: 'compute',
       requestId: reqId,
@@ -521,8 +576,10 @@ function dispatchCompute() {
   } else if (localSession) {
     try {
       const res = localSession.compute(params);
+      clearBusyIndicator();
       applyComputeResult(res);
     } catch (err) {
+      clearBusyIndicator();
       renderEmptyResult(err instanceof Error ? err.message : String(err));
     }
   }
@@ -587,7 +644,12 @@ function renderResultStats(res) {
   els.metricAreaSub.textContent = areaFmt.secondary;
 
   els.metricPerimeter.textContent = formatDistance(res.perimeterMeters, state.unitSystem);
-  els.metricVertices.textContent = `${v.vertexCount} of ${res.targetK} max vertices`;
+  els.metricVertices.textContent =
+    state.mode === 'concave' &&
+    res.maxDetailVertices !== null &&
+    res.maxDetailVertices < res.targetK
+      ? `${v.vertexCount} vertices (tightest fit)`
+      : `${v.vertexCount} of ${res.targetK} max vertices`;
 
   els.metricClearance.textContent = formatDistance(v.minClearance, state.unitSystem);
   els.metricClearanceSub.textContent =

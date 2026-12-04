@@ -7,6 +7,7 @@
  *    Min-Heap linked-list simplification with progressive history caching (OptimizerSession).
  */
 
+import { triangulate } from './delaunay.js';
 import { LocalProjection } from './geo.js';
 import {
   SpatialIndex,
@@ -15,6 +16,7 @@ import {
   dist,
   distSq,
   ensureCCW,
+  isSimplePolygon,
   minimumAreaOBB,
   pointInTriangleInclusive,
   polygonArea,
@@ -473,17 +475,25 @@ function rasterizeSegmentToSeeds(ax, ay, bx, by, width, height, seeds) {
   }
 }
 
+/**
+ * O(W * H) multi-source BFS Voronoi component bridging + Kruskal MST.
+ * Handles thousands of disconnected line segments without any O(C^2) blowup.
+ */
 function bridgeDisconnectedComponents(inside, width, height, seeds) {
   const total = width * height;
   const labels = new Int32Array(total);
   labels.fill(-1);
-  const components = [];
   const queue = new Int32Array(total);
+  const voronoiX = new Int16Array(total);
+  const voronoiY = new Int16Array(total);
+  const bfsQueue = new Int32Array(total);
+  let bfsHead = 0;
+  let bfsTail = 0;
+  let numComp = 0;
 
   for (let idx = 0; idx < total; idx++) {
     if (!inside[idx] || labels[idx] !== -1) continue;
-    const compId = components.length;
-    const boundary = [];
+    const compId = numComp++;
     let qHead = 0;
     let qTail = 0;
     queue[qTail++] = idx;
@@ -536,76 +546,117 @@ function bridgeDisconnectedComponents(inside, width, height, seeds) {
       } else isBoundary = true;
 
       if (isBoundary) {
-        boundary.push({ x, y });
+        voronoiX[cur] = x;
+        voronoiY[cur] = y;
+        bfsQueue[bfsTail++] = cur;
       }
-    }
-
-    if (boundary.length > 80) {
-      const step = boundary.length / 80;
-      const sampled = [];
-      for (let i = 0; i < 80; i++) {
-        sampled.push(boundary[Math.floor(i * step)]);
-      }
-      components.push(sampled);
-    } else {
-      components.push(boundary);
     }
   }
 
-  if (components.length <= 1) return false;
+  if (numComp <= 1) return false;
 
-  const numComp = components.length;
-  const connected = new Uint8Array(numComp);
-  connected[0] = 1;
-  const minCost = new Float64Array(numComp).fill(Infinity);
-  const bestPair = new Array(numComp).fill(null);
+  // Multi-source BFS to partition the grid into nearest-component Voronoi cells
+  while (bfsHead < bfsTail) {
+    const cur = bfsQueue[bfsHead++];
+    const compId = labels[cur];
+    const sx = voronoiX[cur];
+    const sy = voronoiY[cur];
+    const x = cur % width;
+    const y = (cur - x) / width;
 
-  const closestPair = (cA, cB) => {
-    let bestD2 = Infinity;
-    let pa = cA[0];
-    let pb = cB[0];
-    for (const a of cA) {
-      for (const b of cB) {
-        const dx = a.x - b.x;
-        const dy = a.y - b.y;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          pa = a;
-          pb = b;
-        }
+    if (x > 0) {
+      const n = cur - 1;
+      if (labels[n] === -1) {
+        labels[n] = compId;
+        voronoiX[n] = sx;
+        voronoiY[n] = sy;
+        bfsQueue[bfsTail++] = n;
       }
     }
-    return { d2: bestD2, pa, pb };
+    if (x + 1 < width) {
+      const n = cur + 1;
+      if (labels[n] === -1) {
+        labels[n] = compId;
+        voronoiX[n] = sx;
+        voronoiY[n] = sy;
+        bfsQueue[bfsTail++] = n;
+      }
+    }
+    if (y > 0) {
+      const n = cur - width;
+      if (labels[n] === -1) {
+        labels[n] = compId;
+        voronoiX[n] = sx;
+        voronoiY[n] = sy;
+        bfsQueue[bfsTail++] = n;
+      }
+    }
+    if (y + 1 < height) {
+      const n = cur + width;
+      if (labels[n] === -1) {
+        labels[n] = compId;
+        voronoiX[n] = sx;
+        voronoiY[n] = sy;
+        bfsQueue[bfsTail++] = n;
+      }
+    }
+  }
+
+  // Collect minimum bridge edge across adjacent Voronoi cells
+  const edgeMap = new Map();
+  const considerPair = (a, b) => {
+    const ca = labels[a];
+    const cb = labels[b];
+    if (ca === cb || ca < 0 || cb < 0) return;
+    const lo = ca < cb ? ca : cb;
+    const hi = ca < cb ? cb : ca;
+    const key = lo * numComp + hi;
+    const dx = voronoiX[a] - voronoiX[b];
+    const dy = voronoiY[a] - voronoiY[b];
+    const d2 = dx * dx + dy * dy;
+    const existing = edgeMap.get(key);
+    if (!existing || d2 < existing.d2) {
+      edgeMap.set(key, {
+        u: ca,
+        v: cb,
+        d2,
+        ax: voronoiX[a],
+        ay: voronoiY[a],
+        bx: voronoiX[b],
+        by: voronoiY[b],
+      });
+    }
   };
 
-  for (let c = 1; c < numComp; c++) {
-    const res = closestPair(components[0], components[c]);
-    minCost[c] = res.d2;
-    bestPair[c] = [res.pa, res.pb];
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const idx = row + x;
+      if (x + 1 < width) considerPair(idx, idx + 1);
+      if (y + 1 < height) considerPair(idx, idx + width);
+    }
   }
 
-  for (let step = 1; step < numComp; step++) {
-    let pick = -1;
-    let pickD2 = Infinity;
-    for (let c = 0; c < numComp; c++) {
-      if (!connected[c] && minCost[c] < pickD2) {
-        pickD2 = minCost[c];
-        pick = c;
-      }
+  const edges = [...edgeMap.values()].sort((a, b) => a.d2 - b.d2);
+  const parent = new Int32Array(numComp);
+  for (let i = 0; i < numComp; i++) parent[i] = i;
+  const find = (x) => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
     }
-    if (pick === -1) break;
-    connected[pick] = 1;
-    const [pa, pb] = bestPair[pick];
-    rasterizeSegmentToSeeds(pa.x, pa.y, pb.x, pb.y, width, height, seeds);
+    return x;
+  };
 
-    for (let c = 0; c < numComp; c++) {
-      if (connected[c]) continue;
-      const res = closestPair(components[pick], components[c]);
-      if (res.d2 < minCost[c]) {
-        minCost[c] = res.d2;
-        bestPair[c] = [res.pa, res.pb];
-      }
+  let bridgesAdded = 0;
+  for (const e of edges) {
+    const ru = find(e.u);
+    const rv = find(e.v);
+    if (ru !== rv) {
+      parent[ru] = rv;
+      rasterizeSegmentToSeeds(e.ax, e.ay, e.bx, e.by, width, height, seeds);
+      bridgesAdded++;
+      if (bridgesAdded === numComp - 1) break;
     }
   }
 
@@ -817,9 +868,10 @@ function extractMarchingSquaresLoop(field, width, height, level) {
 }
 
 /**
- * Fast pre-decimation of strictly collinear runs along the Marching Squares contour.
+ * Fast pre-decimation of collinear / near-collinear runs along the contour
+ * while strictly guaranteeing zero containment or clearance violations.
  */
-function decimateCollinearSafe(poly, spatialIndex, rEff) {
+function decimateCollinearSafe(poly, spatialIndex, rEff, heightTol = 1e-4) {
   if (poly.length <= 4) return poly;
   const out = [];
   const n = poly.length;
@@ -832,7 +884,7 @@ function decimateCollinearSafe(poly, spatialIndex, rEff) {
       const area2 = Math.abs(cross(prev, curr, next));
       const height = area2 / Math.sqrt(baseLenSq);
       if (
-        height < 1e-4 &&
+        height < heightTol &&
         !spatialIndex.anyFeatureInTriangle(prev, curr, next) &&
         spatialIndex.isSegmentClear(prev, next, rEff)
       ) {
@@ -912,27 +964,24 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
   const eMinY = new Float64Array(M);
   const eMaxY = new Float64Array(M);
 
+  let pMinX = Infinity;
+  let pMaxX = -Infinity;
+  let pMinY = Infinity;
+  let pMaxY = -Infinity;
+
   for (let i = 0; i < M; i++) {
-    xs[i] = cleanPoly[i].x;
-    ys[i] = cleanPoly[i].y;
+    const x = cleanPoly[i].x;
+    const y = cleanPoly[i].y;
+    xs[i] = x;
+    ys[i] = y;
+    if (x < pMinX) pMinX = x;
+    if (x > pMaxX) pMaxX = x;
+    if (y < pMinY) pMinY = y;
+    if (y > pMaxY) pMaxY = y;
     prev[i] = (i - 1 + M) % M;
     next[i] = (i + 1) % M;
     alive[i] = 1;
   }
-
-  const updateEdgeBox = (u) => {
-    const v = next[u];
-    const ax = xs[u];
-    const ay = ys[u];
-    const bx = xs[v];
-    const by = ys[v];
-    eMinX[u] = ax < bx ? ax : bx;
-    eMaxX[u] = ax > bx ? ax : bx;
-    eMinY[u] = ay < by ? ay : by;
-    eMaxY[u] = ay > by ? ay : by;
-  };
-
-  for (let i = 0; i < M; i++) updateEdgeBox(i);
 
   let aliveCount = M;
   let head = 0;
@@ -955,6 +1004,272 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
     };
   }
 
+  // O(1)-update 64x64 dynamic spatial grid over live vertices and edges for high-M speed
+  const useGrid = M > 250;
+  const G = 64;
+  const gridSpanX = Math.max(pMaxX - pMinX, 1);
+  const gridSpanY = Math.max(pMaxY - pMinY, 1);
+  const invGridW = G / gridSpanX;
+  const invGridH = G / gridSpanY;
+  const clampCell = (c) => (c < 0 ? 0 : c >= G ? G - 1 : c);
+
+  const vCellHead = useGrid ? new Int32Array(G * G).fill(-1) : null;
+  const vCellPrev = useGrid ? new Int32Array(M).fill(-1) : null;
+  const vCellNext = useGrid ? new Int32Array(M).fill(-1) : null;
+  const vCellId = useGrid ? new Int32Array(M).fill(-1) : null;
+
+  const cellEdges = useGrid ? Array.from({ length: G * G }, () => []) : null;
+  const edgeCellList = useGrid ? new Array(M).fill(null) : null;
+  const longEdges = useGrid ? new Set() : null;
+  const edgeStampArr = useGrid ? new Int32Array(M) : null;
+  let edgeStamp = 1;
+
+  const insertVertexGrid = (u) => {
+    if (!useGrid) return;
+    const gx = clampCell(Math.floor((xs[u] - pMinX) * invGridW));
+    const gy = clampCell(Math.floor((ys[u] - pMinY) * invGridH));
+    const cid = gy * G + gx;
+    const oldHead = vCellHead[cid];
+    vCellPrev[u] = -1;
+    vCellNext[u] = oldHead;
+    if (oldHead !== -1) vCellPrev[oldHead] = u;
+    vCellHead[cid] = u;
+    vCellId[u] = cid;
+  };
+
+  const removeVertexGrid = (u) => {
+    if (!useGrid) return;
+    const cid = vCellId[u];
+    if (cid === -1) return;
+    const vp = vCellPrev[u];
+    const vn = vCellNext[u];
+    if (vp !== -1) vCellNext[vp] = vn;
+    else vCellHead[cid] = vn;
+    if (vn !== -1) vCellPrev[vn] = vp;
+    vCellId[u] = -1;
+  };
+
+  const removeEdgeGrid = (e) => {
+    if (!useGrid) return;
+    const list = edgeCellList[e];
+    if (list === null) {
+      longEdges.delete(e);
+      return;
+    }
+    for (let i = 0; i < list.length; i++) {
+      const bucket = cellEdges[list[i]];
+      const pos = bucket.indexOf(e);
+      if (pos !== -1) {
+        const last = bucket.pop();
+        if (pos < bucket.length) bucket[pos] = last;
+      }
+    }
+    edgeCellList[e] = null;
+  };
+
+  const insertEdgeGrid = (e) => {
+    if (!useGrid) return;
+    const x0 = clampCell(Math.floor((eMinX[e] - pMinX) * invGridW));
+    const x1 = clampCell(Math.floor((eMaxX[e] - pMinX) * invGridW));
+    const y0 = clampCell(Math.floor((eMinY[e] - pMinY) * invGridH));
+    const y1 = clampCell(Math.floor((eMaxY[e] - pMinY) * invGridH));
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 16) {
+      edgeCellList[e] = null;
+      longEdges.add(e);
+      return;
+    }
+    const list = [];
+    for (let cy = y0; cy <= y1; cy++) {
+      const row = cy * G;
+      for (let cx = x0; cx <= x1; cx++) {
+        const cid = row + cx;
+        cellEdges[cid].push(e);
+        list.push(cid);
+      }
+    }
+    edgeCellList[e] = list;
+  };
+
+  const updateEdgeBox = (u, reindex = true) => {
+    if (useGrid && reindex) removeEdgeGrid(u);
+    const v = next[u];
+    const ax = xs[u];
+    const ay = ys[u];
+    const bx = xs[v];
+    const by = ys[v];
+    eMinX[u] = ax < bx ? ax : bx;
+    eMaxX[u] = ax > bx ? ax : bx;
+    eMinY[u] = ay < by ? ay : by;
+    eMaxY[u] = ay > by ? ay : by;
+    if (useGrid && reindex) insertEdgeGrid(u);
+  };
+
+  for (let i = 0; i < M; i++) {
+    updateEdgeBox(i, false);
+    if (useGrid) {
+      insertVertexGrid(i);
+      insertEdgeGrid(i);
+    }
+  }
+
+  const anyOtherVertexInTriangle = (tMinX, tMaxX, tMinY, tMaxY, vPrev, vCurr, vNext, skipA, skipB, skipC) => {
+    if (!useGrid || aliveCount <= 200) {
+      for (let k = next[skipC]; k !== skipA; k = next[k]) {
+        const kx = xs[k];
+        const ky = ys[k];
+        if (kx < tMinX || kx > tMaxX || ky < tMinY || ky > tMaxY) continue;
+        if (pointInTriangleInclusive({ x: kx, y: ky }, vPrev, vCurr, vNext)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    const x0 = clampCell(Math.floor((tMinX - pMinX) * invGridW));
+    const x1 = clampCell(Math.floor((tMaxX - pMinX) * invGridW));
+    const y0 = clampCell(Math.floor((tMinY - pMinY) * invGridH));
+    const y1 = clampCell(Math.floor((tMaxY - pMinY) * invGridH));
+    for (let cy = y0; cy <= y1; cy++) {
+      const row = cy * G;
+      for (let cx = x0; cx <= x1; cx++) {
+        let k = vCellHead[row + cx];
+        while (k !== -1) {
+          if (k !== skipA && k !== skipB && k !== skipC) {
+            const kx = xs[k];
+            const ky = ys[k];
+            if (
+              kx >= tMinX &&
+              kx <= tMaxX &&
+              ky >= tMinY &&
+              ky <= tMaxY &&
+              pointInTriangleInclusive({ x: kx, y: ky }, vPrev, vCurr, vNext)
+            ) {
+              return true;
+            }
+          }
+          k = vCellNext[k];
+        }
+      }
+    }
+    return false;
+  };
+
+  const anyEdgeIntersects = (segA, segB, sMinX, sMaxX, sMinY, sMaxY, skipFn) => {
+    if (!useGrid || aliveCount <= 200) {
+      for (let e = next[head]; e !== head; e = next[e]) {
+        if (skipFn(e)) continue;
+        if (
+          sMaxX < eMinX[e] ||
+          eMaxX[e] < sMinX ||
+          sMaxY < eMinY[e] ||
+          eMaxY[e] < sMinY
+        ) {
+          continue;
+        }
+        const en = next[e];
+        if (
+          segmentsIntersectOrTouch(
+            segA,
+            segB,
+            { x: xs[e], y: ys[e] },
+            { x: xs[en], y: ys[en] },
+            1e-9
+          )
+        ) {
+          return true;
+        }
+      }
+      if (!skipFn(head)) {
+        const en = next[head];
+        if (
+          !(
+            sMaxX < eMinX[head] ||
+            eMaxX[head] < sMinX ||
+            sMaxY < eMinY[head] ||
+            eMaxY[head] < sMinY
+          ) &&
+          segmentsIntersectOrTouch(
+            segA,
+            segB,
+            { x: xs[head], y: ys[head] },
+            { x: xs[en], y: ys[en] },
+            1e-9
+          )
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    const x0 = clampCell(Math.floor((sMinX - pMinX) * invGridW));
+    const x1 = clampCell(Math.floor((sMaxX - pMinX) * invGridW));
+    const y0 = clampCell(Math.floor((sMinY - pMinY) * invGridH));
+    const y1 = clampCell(Math.floor((sMaxY - pMinY) * invGridH));
+    edgeStamp++;
+    if (edgeStamp >= 0x7ffffff0) {
+      edgeStampArr.fill(0);
+      edgeStamp = 1;
+    }
+    const stamp = edgeStamp;
+
+    for (let cy = y0; cy <= y1; cy++) {
+      const row = cy * G;
+      for (let cx = x0; cx <= x1; cx++) {
+        const bucket = cellEdges[row + cx];
+        for (let i = 0; i < bucket.length; i++) {
+          const e = bucket[i];
+          if (edgeStampArr[e] === stamp) continue;
+          edgeStampArr[e] = stamp;
+          if (!alive[e] || skipFn(e)) continue;
+          if (
+            sMaxX < eMinX[e] ||
+            eMaxX[e] < sMinX ||
+            sMaxY < eMinY[e] ||
+            eMaxY[e] < sMinY
+          ) {
+            continue;
+          }
+          const en = next[e];
+          if (
+            segmentsIntersectOrTouch(
+              segA,
+              segB,
+              { x: xs[e], y: ys[e] },
+              { x: xs[en], y: ys[en] },
+              1e-9
+            )
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    for (const e of longEdges) {
+      if (!alive[e] || skipFn(e)) continue;
+      if (
+        sMaxX < eMinX[e] ||
+        eMaxX[e] < sMinX ||
+        sMaxY < eMinY[e] ||
+        eMaxY[e] < sMinY
+      ) {
+        continue;
+      }
+      const en = next[e];
+      if (
+        segmentsIntersectOrTouch(
+          segA,
+          segB,
+          { x: xs[e], y: ys[e] },
+          { x: xs[en], y: ys[en] },
+          1e-9
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const canShortcutLinked = (u, requireContainment) => {
     if (aliveCount <= 3) return false;
     const uPrev = prev[u];
@@ -969,43 +1284,41 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
     const tMinY = Math.min(vPrev.y, vCurr.y, vNext.y) - 1e-8;
     const tMaxY = Math.max(vPrev.y, vCurr.y, vNext.y) + 1e-8;
 
-    // 1. No other live vertex inside triangle (vPrev, vCurr, vNext)
-    for (let k = next[uNext]; k !== uPrev; k = next[k]) {
-      const kx = xs[k];
-      const ky = ys[k];
-      if (kx < tMinX || kx > tMaxX || ky < tMinY || ky > tMaxY) continue;
-      if (pointInTriangleInclusive({ x: kx, y: ky }, vPrev, vCurr, vNext)) {
-        return false;
-      }
+    if (
+      anyOtherVertexInTriangle(
+        tMinX,
+        tMaxX,
+        tMinY,
+        tMaxY,
+        vPrev,
+        vCurr,
+        vNext,
+        uPrev,
+        u,
+        uNext
+      )
+    ) {
+      return false;
     }
 
-    // 2. Chord (vPrev, vNext) must not intersect/touch any non-adjacent edge
     const cMinX = (vPrev.x < vNext.x ? vPrev.x : vNext.x) - 1e-8;
     const cMaxX = (vPrev.x > vNext.x ? vPrev.x : vNext.x) + 1e-8;
     const cMinY = (vPrev.y < vNext.y ? vPrev.y : vNext.y) - 1e-8;
     const cMaxY = (vPrev.y > vNext.y ? vPrev.y : vNext.y) + 1e-8;
+    const p2 = prev[uPrev];
 
-    for (let e = next[uNext]; e !== prev[uPrev]; e = next[e]) {
-      if (
-        cMaxX < eMinX[e] ||
-        eMaxX[e] < cMinX ||
-        cMaxY < eMinY[e] ||
-        eMaxY[e] < cMinY
-      ) {
-        continue;
-      }
-      const en = next[e];
-      if (
-        segmentsIntersectOrTouch(
-          vPrev,
-          vNext,
-          { x: xs[e], y: ys[e] },
-          { x: xs[en], y: ys[en] },
-          1e-9
-        )
-      ) {
-        return false;
-      }
+    if (
+      anyEdgeIntersects(
+        vPrev,
+        vNext,
+        cMinX,
+        cMaxX,
+        cMinY,
+        cMaxY,
+        (e) => e === p2 || e === uPrev || e === u || e === uNext
+      )
+    ) {
+      return false;
     }
 
     if (requireContainment) {
@@ -1065,75 +1378,53 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
     const tMinY = Math.min(p1y, vy, p2y) - 1e-8;
     const tMaxY = Math.max(p1y, vy, p2y) + 1e-8;
 
-    for (let k = next[i2]; k !== i1; k = next[k]) {
-      const kx = xs[k];
-      const ky = ys[k];
-      if (kx < tMinX || kx > tMaxX || ky < tMinY || ky > tMaxY) continue;
-      if (pointInTriangleInclusive({ x: kx, y: ky }, p1, vStar, p2)) {
-        return null;
-      }
+    if (
+      anyOtherVertexInTriangle(
+        tMinX,
+        tMaxX,
+        tMinY,
+        tMaxY,
+        p1,
+        vStar,
+        p2,
+        i1,
+        i2,
+        i2
+      )
+    ) {
+      return null;
     }
 
     const p0 = { x: p0x, y: p0y };
     const p3 = { x: p3x, y: p3y };
-    const e1MinX = (p0x < vx ? p0x : vx) - 1e-8;
-    const e1MaxX = (p0x > vx ? p0x : vx) + 1e-8;
-    const e1MinY = (p0y < vy ? p0y : vy) - 1e-8;
-    const e1MaxY = (p0y > vy ? p0y : vy) + 1e-8;
-
-    const e2MinX = (p3x < vx ? p3x : vx) - 1e-8;
-    const e2MaxX = (p3x > vx ? p3x : vx) + 1e-8;
-    const e2MinY = (p3y < vy ? p3y : vy) - 1e-8;
-    const e2MaxY = (p3y > vy ? p3y : vy) + 1e-8;
-
     const prevI0 = prev[i0];
-    for (let e = next[i3]; e !== i0; e = next[e]) {
-      const en = next[e];
-      const touches1 = e === i0 || e === i1 || en === i0 || e === prevI0;
-      if (
-        !touches1 &&
-        !(
-          e1MaxX < eMinX[e] ||
-          eMaxX[e] < e1MinX ||
-          e1MaxY < eMinY[e] ||
-          eMaxY[e] < e1MinY
-        )
-      ) {
-        if (
-          segmentsIntersectOrTouch(
-            p0,
-            vStar,
-            { x: xs[e], y: ys[e] },
-            { x: xs[en], y: ys[en] },
-            1e-9
-          )
-        ) {
-          return null;
-        }
-      }
 
-      const touches2 = e === i1 || e === i2 || e === i3 || en === i3;
-      if (
-        !touches2 &&
-        !(
-          e2MaxX < eMinX[e] ||
-          eMaxX[e] < e2MinX ||
-          e2MaxY < eMinY[e] ||
-          eMaxY[e] < e2MinY
-        )
-      ) {
-        if (
-          segmentsIntersectOrTouch(
-            vStar,
-            p3,
-            { x: xs[e], y: ys[e] },
-            { x: xs[en], y: ys[en] },
-            1e-9
-          )
-        ) {
-          return null;
-        }
-      }
+    if (
+      anyEdgeIntersects(
+        p0,
+        vStar,
+        (p0x < vx ? p0x : vx) - 1e-8,
+        (p0x > vx ? p0x : vx) + 1e-8,
+        (p0y < vy ? p0y : vy) - 1e-8,
+        (p0y > vy ? p0y : vy) + 1e-8,
+        (e) => e === prevI0 || e === i0 || e === i1 || e === i2
+      )
+    ) {
+      return null;
+    }
+
+    if (
+      anyEdgeIntersects(
+        vStar,
+        p3,
+        (p3x < vx ? p3x : vx) - 1e-8,
+        (p3x > vx ? p3x : vx) + 1e-8,
+        (p3y < vy ? p3y : vy) - 1e-8,
+        (p3y > vy ? p3y : vy) + 1e-8,
+        (e) => e === i0 || e === i1 || e === i2 || e === i3
+      )
+    ) {
+      return null;
     }
 
     return {
@@ -1284,6 +1575,8 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       alive[u] = 0;
       aliveCount--;
       if (head === u) head = uNext;
+      removeVertexGrid(u);
+      removeEdgeGrid(u);
       updateEdgeBox(uPrev);
 
       if (tightSnapshot && aliveCount % checkpointStride === 0) {
@@ -1291,21 +1584,16 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       }
 
       const p2 = prev[uPrev];
+      const p3 = prev[p2];
       const n2 = next[uNext];
       ver[u]++;
-      ver[p2]++;
       ver[uPrev]++;
       ver[uNext]++;
-      ver[n2]++;
 
-      const m1 = computeMoveAtLinked(p2);
-      const m2 = computeMoveAtLinked(uPrev);
-      const m3 = computeMoveAtLinked(uNext);
-      const m4 = computeMoveAtLinked(n2);
-      if (m1) heap.push(m1);
-      if (m2) heap.push(m2);
-      if (m3) heap.push(m3);
-      if (m4) heap.push(m4);
+      for (const node of [p3, p2, uPrev, uNext, n2]) {
+        const mv = computeMoveAtLinked(node);
+        if (mv) heap.push(mv);
+      }
     } else if (m.type === 'merge') {
       const i1 = u;
       const i2 = next[i1];
@@ -1337,8 +1625,12 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
 
       ops.push({ type: 'merge', u: i1, uNext: i2, vx: recheck.vx, vy: recheck.vy });
 
+      removeVertexGrid(i1);
+      removeVertexGrid(i2);
+      removeEdgeGrid(i2);
       xs[i1] = recheck.vx;
       ys[i1] = recheck.vy;
+      insertVertexGrid(i1);
       next[i1] = i3;
       prev[i3] = i1;
       alive[i2] = 0;
@@ -1352,20 +1644,17 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       }
 
       const prevI0 = prev[i0];
+      const prev2I0 = prev[prevI0];
+      const nI3 = next[i3];
       ver[i2]++;
-      ver[prevI0]++;
       ver[i0]++;
       ver[i1]++;
       ver[i3]++;
 
-      const m1 = computeMoveAtLinked(prevI0);
-      const m2 = computeMoveAtLinked(i0);
-      const m3 = computeMoveAtLinked(i1);
-      const m4 = computeMoveAtLinked(i3);
-      if (m1) heap.push(m1);
-      if (m2) heap.push(m2);
-      if (m3) heap.push(m3);
-      if (m4) heap.push(m4);
+      for (const node of [prev2I0, prevI0, i0, i1, i3, nI3]) {
+        const mv = computeMoveAtLinked(node);
+        if (mv) heap.push(mv);
+      }
     }
   }
 
@@ -1430,6 +1719,638 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       return extractPolygonFromArrays(cXs, cYs, cNext, curHead);
     },
   };
+}
+
+/**
+ * Compact Binary Max-Heap ordered by `.lenSq` (for Chi-Shape exterior triangle peeling).
+ */
+class MaxHeap {
+  constructor() {
+    this.items = [];
+  }
+  get size() {
+    return this.items.length;
+  }
+  push(item) {
+    const arr = this.items;
+    arr.push(item);
+    let i = arr.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (arr[p].lenSq >= arr[i].lenSq) break;
+      const tmp = arr[p];
+      arr[p] = arr[i];
+      arr[i] = tmp;
+      i = p;
+    }
+  }
+  pop() {
+    const arr = this.items;
+    const top = arr[0];
+    const last = arr.pop();
+    if (arr.length > 0) {
+      arr[0] = last;
+      let i = 0;
+      const n = arr.length;
+      while (true) {
+        let best = i;
+        const l = i * 2 + 1;
+        const r = l + 1;
+        if (l < n && arr[l].lenSq > arr[best].lenSq) best = l;
+        if (r < n && arr[r].lenSq > arr[best].lenSq) best = r;
+        if (best === i) break;
+        const tmp = arr[i];
+        arr[i] = arr[best];
+        arr[best] = tmp;
+        i = best;
+      }
+    }
+    return top;
+  }
+}
+
+/**
+ * Exact outward Minkowski buffer of a simple CCW polygon, handling both clean and
+ * self-intersecting offsets via fast grid-accelerated arrangement splitting + outer face walk.
+ */
+function offsetPolygonOutward(poly, rEff) {
+  const n = poly.length;
+  if (n < 3) return null;
+
+  const raw = [];
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const c = poly[(i + 2) % n];
+
+    const dx1 = b.x - a.x;
+    const dy1 = b.y - a.y;
+    const len1 = Math.hypot(dx1, dy1);
+    const dx2 = c.x - b.x;
+    const dy2 = c.y - b.y;
+    const len2 = Math.hypot(dx2, dy2);
+    if (len1 < 1e-11 || len2 < 1e-11) continue;
+
+    const tx1 = dx1 / len1;
+    const ty1 = dy1 / len1;
+    const nx1 = ty1;
+    const ny1 = -tx1;
+
+    const tx2 = dx2 / len2;
+    const ty2 = dy2 / len2;
+    const nx2 = ty2;
+    const ny2 = -tx2;
+
+    const bPrime = { x: b.x + rEff * nx1, y: b.y + rEff * ny1 };
+    const aNextPrime = { x: b.x + rEff * nx2, y: b.y + rEff * ny2 };
+
+    const crossVal = tx1 * ty2 - ty1 * tx2;
+    const dotVal = tx1 * tx2 + ty1 * ty2;
+
+    if (crossVal > 1e-9) {
+      // Convex corner: miter if sharp enough (< ~54 deg), otherwise circumscribed cap
+      const theta = Math.atan2(crossVal, dotVal);
+      if (theta < 0.95) {
+        const denom = 1 + dotVal;
+        const invCosHalf = denom > 1e-9 ? Math.sqrt(2 / denom) : 2;
+        if (invCosHalf <= 1.6) {
+          const det = nx1 * ny2 - ny1 * nx2;
+          if (Math.abs(det) > 1e-9) {
+            // Intersect lines (p . n1 = b . n1 + rEff) and (p . n2 = b . n2 + rEff)
+            const d1 = b.x * nx1 + b.y * ny1 + rEff;
+            const d2 = b.x * nx2 + b.y * ny2 + rEff;
+            raw.push({
+              x: (d1 * ny2 - d2 * ny1) / det,
+              y: (nx1 * d2 - nx2 * d1) / det,
+            });
+            continue;
+          }
+        }
+      }
+      const steps = Math.max(2, Math.ceil(theta / (Math.PI / 8)));
+      const R = rEff / Math.cos(theta / (2 * steps));
+      const startAng = Math.atan2(ny1, nx1);
+      for (let s = 0; s <= steps; s++) {
+        const ang = startAng + (theta * s) / steps;
+        raw.push({
+          x: b.x + R * Math.cos(ang),
+          y: b.y + R * Math.sin(ang),
+        });
+      }
+    } else {
+      // Collinear or reflex corner: clean radial spokes prevent miter spikes
+      raw.push(bPrime);
+      if (crossVal < -1e-6) {
+        raw.push({ x: b.x, y: b.y });
+      }
+      raw.push(aNextPrime);
+    }
+  }
+
+  // Deduplicate consecutive near-identical vertices
+  const clean = [];
+  for (const p of raw) {
+    const prevPt = clean[clean.length - 1];
+    if (!prevPt || distSq(prevPt, p) > 1e-12) {
+      clean.push(p);
+    }
+  }
+  if (clean.length > 1 && distSq(clean[0], clean[clean.length - 1]) <= 1e-12) {
+    clean.pop();
+  }
+  if (clean.length < 3) return null;
+
+  if (isSimplePolygon(clean)) {
+    return ensureCCW(clean);
+  }
+
+  // Self-intersecting offset curve: split edges on a uniform grid & walk outer unbounded face
+  const m = clean.length;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of clean) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const span = Math.max(maxX - minX, maxY - minY, 1);
+  const gridSide = Math.max(8, Math.min(96, Math.round(Math.sqrt(m))));
+  const cell = span / gridSide;
+  const invCell = 1 / cell;
+  const buckets = new Map();
+
+  for (let i = 0; i < m; i++) {
+    const a = clean[i];
+    const b = clean[(i + 1) % m];
+    const x0 = Math.floor((Math.min(a.x, b.x) - minX) * invCell);
+    const x1 = Math.floor((Math.max(a.x, b.x) - minX) * invCell);
+    const y0 = Math.floor((Math.min(a.y, b.y) - minY) * invCell);
+    const y1 = Math.floor((Math.max(a.y, b.y) - minY) * invCell);
+    for (let cy = y0; cy <= y1; cy++) {
+      for (let cx = x0; cx <= x1; cx++) {
+        const key = cy * 1024 + cx;
+        let arr = buckets.get(key);
+        if (!arr) {
+          arr = [];
+          buckets.set(key, arr);
+        }
+        arr.push(i);
+      }
+    }
+  }
+
+  const splits = Array.from({ length: m }, () => [0, 1]);
+  const seenPairs = new Set();
+
+  for (const arr of buckets.values()) {
+    if (arr.length < 2) continue;
+    for (let ii = 0; ii < arr.length; ii++) {
+      const i = arr[ii];
+      const a = clean[i];
+      const b = clean[(i + 1) % m];
+      for (let jj = ii + 1; jj < arr.length; jj++) {
+        const j = arr[jj];
+        if (i === j || (i + 1) % m === j || (j + 1) % m === i) continue;
+        const lo = i < j ? i : j;
+        const hi = i < j ? j : i;
+        const pairKey = lo * m + hi;
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+
+        const c = clean[j];
+        const d = clean[(j + 1) % m];
+        if (
+          Math.max(a.x, b.x) < Math.min(c.x, d.x) - 1e-9 ||
+          Math.max(c.x, d.x) < Math.min(a.x, b.x) - 1e-9 ||
+          Math.max(a.y, b.y) < Math.min(c.y, d.y) - 1e-9 ||
+          Math.max(c.y, d.y) < Math.min(a.y, b.y) - 1e-9
+        ) {
+          continue;
+        }
+        const rdx = b.x - a.x;
+        const rdy = b.y - a.y;
+        const sdx = d.x - c.x;
+        const sdy = d.y - c.y;
+        const det = rdx * sdy - rdy * sdx;
+        if (Math.abs(det) <= 1e-12) continue;
+        const qpx = c.x - a.x;
+        const qpy = c.y - a.y;
+        const t = (qpx * sdy - qpy * sdx) / det;
+        const u = (qpx * rdy - qpy * rdx) / det;
+        if (t > 1e-7 && t < 1 - 1e-7 && u > 1e-7 && u < 1 - 1e-7) {
+          splits[i].push(t);
+          splits[j].push(u);
+        }
+      }
+    }
+  }
+
+  // Spatial hash for snapping split vertices within 1e-5 m
+  const nodes = [];
+  const nodeGrid = new Map();
+  const snapTol = 1e-5;
+  const snapCell = 1e-4;
+  const getOrAddNode = (x, y) => {
+    const gx = Math.round(x / snapCell);
+    const gy = Math.round(y / snapCell);
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const key = `${gx + dx},${gy + dy}`;
+        const list = nodeGrid.get(key);
+        if (list) {
+          for (const id of list) {
+            const nd = nodes[id];
+            if (Math.hypot(nd.x - x, nd.y - y) <= snapTol) {
+              return id;
+            }
+          }
+        }
+      }
+    }
+    const id = nodes.length;
+    nodes.push({ x, y, out: [] });
+    const key = `${gx},${gy}`;
+    let list = nodeGrid.get(key);
+    if (!list) {
+      list = [];
+      nodeGrid.set(key, list);
+    }
+    list.push(id);
+    return id;
+  };
+
+  const edgeKeys = new Set();
+  for (let i = 0; i < m; i++) {
+    const a = clean[i];
+    const b = clean[(i + 1) % m];
+    const ts = splits[i];
+    ts.sort((p, q) => p - q);
+    let prevNode = getOrAddNode(a.x, a.y);
+    for (let k = 1; k < ts.length; k++) {
+      if (ts[k] - ts[k - 1] <= 1e-8 && k < ts.length - 1) continue;
+      const t = ts[k];
+      const ptX = a.x + t * (b.x - a.x);
+      const ptY = a.y + t * (b.y - a.y);
+      const nextNode = getOrAddNode(ptX, ptY);
+      if (nextNode !== prevNode) {
+        const ek = `${prevNode}->${nextNode}`;
+        if (!edgeKeys.has(ek)) {
+          edgeKeys.add(ek);
+          nodes[prevNode].out.push(nextNode);
+        }
+        prevNode = nextNode;
+      }
+    }
+  }
+
+  if (nodes.length < 3) return null;
+
+  // Pick bottom-most (min y, tie-break min x) vertex with outgoing edges
+  let v0 = -1;
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i].out.length === 0) continue;
+    if (
+      v0 === -1 ||
+      nodes[i].y < nodes[v0].y ||
+      (nodes[i].y === nodes[v0].y && nodes[i].x < nodes[v0].x)
+    ) {
+      v0 = i;
+    }
+  }
+  if (v0 === -1) return null;
+
+  // Pick initial outgoing edge with smallest angle in [0, 2*pi)
+  let v1 = -1;
+  let bestAng = Infinity;
+  for (const nb of nodes[v0].out) {
+    const ang = normalizeAngle(
+      Math.atan2(nodes[nb].y - nodes[v0].y, nodes[nb].x - nodes[v0].x)
+    );
+    if (ang < bestAng) {
+      bestAng = ang;
+      v1 = nb;
+    }
+  }
+  if (v1 === -1) return null;
+
+  const ring = [{ x: nodes[v0].x, y: nodes[v0].y }];
+  let prevId = v0;
+  let currId = v1;
+  const maxSteps = edgeKeys.size + 10;
+
+  for (let step = 0; step < maxSteps; step++) {
+    if (currId === v0) break;
+    ring.push({ x: nodes[currId].x, y: nodes[currId].y });
+
+    const outList = nodes[currId].out;
+    if (outList.length === 0) return null;
+
+    const backAng = Math.atan2(
+      nodes[prevId].y - nodes[currId].y,
+      nodes[prevId].x - nodes[currId].x
+    );
+
+    let nextId = -1;
+    let bestCcw = Infinity;
+    for (const nb of outList) {
+      if (nb === prevId && outList.length > 1) continue;
+      const outAng = Math.atan2(
+        nodes[nb].y - nodes[currId].y,
+        nodes[nb].x - nodes[currId].x
+      );
+      let ccw = normalizeAngle(outAng - backAng);
+      if (ccw <= 1e-11) ccw = TWO_PI;
+      if (ccw < bestCcw) {
+        bestCcw = ccw;
+        nextId = nb;
+      }
+    }
+    if (nextId === -1) return null;
+    prevId = currId;
+    currId = nextId;
+  }
+
+  if (currId !== v0 || ring.length < 3) return null;
+  const finalRing = ensureCCW(ring);
+  return isSimplePolygon(finalRing) ? finalRing : null;
+}
+
+/**
+ * Vector Delaunay + EMST + Chi-Shape exterior triangle peeling + exact outward offset.
+ * Resolution-independent: preserves full detail across 30,000+ acre sites with disconnected lines.
+ */
+function buildVectorConcaveContour(
+  segments,
+  points,
+  obb,
+  rEff,
+  spatialIndex,
+  onProgress
+) {
+  const maxDim = Math.max(obb.width, obb.height, rEff * 4, 1);
+
+  // Estimate Steiner subdivision length so total Delaunay vertices stay <= 12,000
+  let maxSegLen = Math.max(maxDim / 300, rEff * 2, 15);
+  let estExtra = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const [a, b] = segments[i];
+    const len = dist(a, b);
+    if (len > maxSegLen) {
+      estExtra += Math.ceil(len / maxSegLen) - 1;
+    }
+  }
+  const budget = Math.max(500, 12000 - points.length);
+  if (estExtra > budget) {
+    maxSegLen *= estExtra / budget;
+  }
+
+  const pts = [];
+  const ptMap = new Map();
+  const addPoint = (x, y) => {
+    const key = `${Math.round(x * 1e5)},${Math.round(y * 1e5)}`;
+    let idx = ptMap.get(key);
+    if (idx === undefined) {
+      idx = pts.length;
+      ptMap.set(key, idx);
+      pts.push({ x, y });
+    }
+    return idx;
+  };
+
+  for (let i = 0; i < points.length; i++) {
+    addPoint(points[i].x, points[i].y);
+  }
+
+  const inputEdges = [];
+  for (let i = 0; i < segments.length; i++) {
+    const [a, b] = segments[i];
+    const len = dist(a, b);
+    const steps = len > maxSegLen ? Math.min(200, Math.ceil(len / maxSegLen)) : 1;
+    let prevIdx = addPoint(a.x, a.y);
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const curIdx =
+        s === steps
+          ? addPoint(b.x, b.y)
+          : addPoint(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
+      if (curIdx !== prevIdx) {
+        inputEdges.push([prevIdx, curIdx]);
+        prevIdx = curIdx;
+      }
+    }
+  }
+
+  const N = pts.length;
+  if (N < 3) return null;
+
+  onProgress?.('Triangulating site geometry…');
+  const coords = new Float64Array(N * 2);
+  for (let i = 0; i < N; i++) {
+    coords[2 * i] = pts[i].x;
+    coords[2 * i + 1] = pts[i].y;
+  }
+
+  const { triangles, halfedges, hull } = triangulate(coords);
+  if (triangles.length === 0 || hull.length < 3) {
+    return null;
+  }
+
+  // Bridge disconnected line components in O(N log N) via Delaunay-EMST
+  onProgress?.('Bridging disconnected line segments…');
+  const parent = new Int32Array(N);
+  for (let i = 0; i < N; i++) parent[i] = i;
+  const find = (x) => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+
+  const protectedSet = new Set();
+  const edgeKey = (u, v) => (u < v ? u * N + v : v * N + u);
+
+  for (const [u, v] of inputEdges) {
+    protectedSet.add(edgeKey(u, v));
+    const ru = find(u);
+    const rv = find(v);
+    if (ru !== rv) parent[ru] = rv;
+  }
+
+  // Extract unique Delaunay edges
+  const dEdges = [];
+  const numHalf = triangles.length;
+  for (let e = 0; e < numHalf; e++) {
+    if (halfedges[e] > e || halfedges[e] === -1) {
+      const u = triangles[e];
+      const eNext = e % 3 === 2 ? e - 2 : e + 1;
+      const v = triangles[eNext];
+      const dx = pts[u].x - pts[v].x;
+      const dy = pts[u].y - pts[v].y;
+      dEdges.push({ u, v, d2: dx * dx + dy * dy });
+    }
+  }
+  dEdges.sort((a, b) => a.d2 - b.d2);
+
+  const shortGapSq = (2 * rEff) * (2 * rEff);
+  for (let i = 0; i < dEdges.length; i++) {
+    const { u, v, d2 } = dEdges[i];
+    const ru = find(u);
+    const rv = find(v);
+    if (ru !== rv) {
+      parent[ru] = rv;
+      protectedSet.add(edgeKey(u, v));
+    } else if (d2 <= shortGapSq) {
+      protectedSet.add(edgeKey(u, v));
+    }
+  }
+
+  // Peel exterior triangles via Chi-Shape Max-Heap
+  onProgress?.('Carving tight concave boundary…');
+  const numTris = triangles.length / 3;
+  const triAlive = new Uint8Array(numTris);
+  triAlive.fill(1);
+  const onBoundary = new Uint8Array(N);
+  for (let i = 0; i < hull.length; i++) {
+    onBoundary[hull[i]] = 1;
+  }
+
+  const nextHE = (e) => (e % 3 === 2 ? e - 2 : e + 1);
+  const chiLen = Math.max(rEff * 2.5, maxDim / 450);
+  const chiLenSq = chiLen * chiLen;
+
+  const isPeelable = (e) => {
+    const t = Math.floor(e / 3);
+    if (!triAlive[t]) return false;
+
+    const oppOut = halfedges[e];
+    if (oppOut !== -1 && triAlive[Math.floor(oppOut / 3)]) return false;
+
+    const e1 = nextHE(e);
+    const e2 = nextHE(e1);
+    const opp1 = halfedges[e1];
+    const opp2 = halfedges[e2];
+    if (opp1 === -1 || opp2 === -1) return false;
+    if (!triAlive[Math.floor(opp1 / 3)] || !triAlive[Math.floor(opp2 / 3)]) {
+      return false;
+    }
+
+    const u = triangles[e];
+    const v = triangles[e1];
+    const w = triangles[e2];
+    if (onBoundary[w]) return false;
+    if (protectedSet.has(edgeKey(u, v))) return false;
+
+    const uPt = pts[u];
+    const vPt = pts[v];
+    const wPt = pts[w];
+    const d2 = (uPt.x - vPt.x) ** 2 + (uPt.y - vPt.y) ** 2;
+    if (d2 <= chiLenSq) return false;
+
+    // Ensure peeling does not expose any non-Delaunay input segment
+    const mid = { x: 0.5 * (uPt.x + vPt.x), y: 0.5 * (uPt.y + vPt.y) };
+    if (!spatialIndex.isSegmentClear(mid, mid, 1e-4)) return false;
+    if (
+      spatialIndex.anySegmentProperlyIntersects(uPt, vPt, 1e-7) ||
+      spatialIndex.anySegmentProperlyIntersects(vPt, wPt, 1e-7) ||
+      spatialIndex.anySegmentProperlyIntersects(wPt, uPt, 1e-7)
+    ) {
+      return false;
+    }
+
+    return true;
+  };
+
+  const heap = new MaxHeap();
+  for (let e = 0; e < numHalf; e++) {
+    if (halfedges[e] === -1 && isPeelable(e)) {
+      const u = triangles[e];
+      const v = triangles[nextHE(e)];
+      const lenSq = (pts[u].x - pts[v].x) ** 2 + (pts[u].y - pts[v].y) ** 2;
+      heap.push({ e, lenSq });
+    }
+  }
+
+  while (heap.size > 0) {
+    const { e } = heap.pop();
+    if (!isPeelable(e)) continue;
+
+    const t = Math.floor(e / 3);
+    const e1 = nextHE(e);
+    const e2 = nextHE(e1);
+    const w = triangles[e2];
+    triAlive[t] = 0;
+    onBoundary[w] = 1;
+
+    const opp1 = halfedges[e1];
+    const opp2 = halfedges[e2];
+    if (opp1 !== -1 && isPeelable(opp1)) {
+      const a = triangles[opp1];
+      const b = triangles[nextHE(opp1)];
+      heap.push({
+        e: opp1,
+        lenSq: (pts[a].x - pts[b].x) ** 2 + (pts[a].y - pts[b].y) ** 2,
+      });
+    }
+    if (opp2 !== -1 && isPeelable(opp2)) {
+      const a = triangles[opp2];
+      const b = triangles[nextHE(opp2)];
+      heap.push({
+        e: opp2,
+        lenSq: (pts[a].x - pts[b].x) ** 2 + (pts[a].y - pts[b].y) ** 2,
+      });
+    }
+  }
+
+  // Extract CCW boundary loop from remaining alive triangles
+  let startEdge = -1;
+  for (let e = 0; e < numHalf; e++) {
+    const t = Math.floor(e / 3);
+    if (!triAlive[t]) continue;
+    const opp = halfedges[e];
+    if (opp === -1 || !triAlive[Math.floor(opp / 3)]) {
+      startEdge = e;
+      break;
+    }
+  }
+  if (startEdge === -1) return null;
+
+  const boundaryPoly = [];
+  let curEdge = startEdge;
+  for (let guard = 0; guard <= numHalf; guard++) {
+    boundaryPoly.push(pts[triangles[curEdge]]);
+    let step = nextHE(curEdge);
+    while (
+      halfedges[step] !== -1 &&
+      triAlive[Math.floor(halfedges[step] / 3)]
+    ) {
+      step = nextHE(halfedges[step]);
+    }
+    curEdge = step;
+    if (curEdge === startEdge) break;
+  }
+
+  if (boundaryPoly.length < 3 || curEdge !== startEdge) {
+    return null;
+  }
+
+  onProgress?.('Applying buffer & simplifying…');
+  const offsetPoly = offsetPolygonOutward(ensureCCW(boundaryPoly), rEff);
+  if (!offsetPoly || offsetPoly.length < 3) return null;
+
+  const audit = verifyContainment(
+    offsetPoly,
+    segments,
+    points,
+    rEff - 1e-2,
+    spatialIndex
+  );
+  if (!audit.valid) return null;
+
+  return offsetPoly;
 }
 
 /**
@@ -1647,12 +2568,23 @@ export class OptimizerSession {
     return hull;
   }
 
-  _getHierarchy(rEff) {
+  _getHierarchy(rEff, onProgress = null) {
     const key = rEff.toFixed(4);
     if (this._hierarchyCache.has(key)) {
       return this._hierarchyCache.get(key);
     }
-    const contourLocal = buildInitialContour(
+
+    const vecContour = buildVectorConcaveContour(
+      this.localSegments,
+      this.localPoints,
+      this.obb,
+      rEff,
+      this.spatialIndex,
+      onProgress
+    );
+
+    onProgress?.('Building distance-field contour…');
+    const rasterContour = buildInitialContour(
       this.localSegments,
       this.localPoints,
       this.h0,
@@ -1661,9 +2593,22 @@ export class OptimizerSession {
       this.spatialIndex,
       this._edtCache
     );
+
+    let contourLocal = null;
+    if (vecContour && rasterContour) {
+      contourLocal =
+        polygonArea(vecContour) <= polygonArea(rasterContour)
+          ? vecContour
+          : rasterContour;
+    } else {
+      contourLocal = vecContour || rasterContour;
+    }
+
+    onProgress?.('Building progressive vertex hierarchy…');
     const hierarchy = contourLocal
       ? buildSimplificationHierarchy(contourLocal, this.spatialIndex, rEff)
       : null;
+
     if (this._hierarchyCache.size >= 6) {
       const oldest = this._hierarchyCache.keys().next().value;
       this._hierarchyCache.delete(oldest);
@@ -1672,7 +2617,12 @@ export class OptimizerSession {
     return hierarchy;
   }
 
-  compute({ mode = 'concave', targetK = 12, bufferMeters = 5 } = {}) {
+  compute({
+    mode = 'concave',
+    targetK = 12,
+    bufferMeters = 5,
+    onProgress = null,
+  } = {}) {
     const t0 = performance.now();
     const k = Math.max(3, Math.min(MAX_VERTICES, Math.round(targetK)));
     const buf = Math.max(0, Number.isFinite(bufferMeters) ? bufferMeters : 0);
@@ -1683,8 +2633,10 @@ export class OptimizerSession {
     let usedFallback = false;
     let convexPoly = null;
     let convexArea = 0;
+    let maxDetailVertices = null;
 
     if (mode === 'convex' || k <= 3 || this.localPoints.length <= 2) {
+      onProgress?.('Optimizing convex polygon…');
       const res = computeConvexEnclosingKgon(this.localPoints, buf, k, {
         h0: this.h0,
         obb: this.obb,
@@ -1700,16 +2652,17 @@ export class OptimizerSession {
         this.spatialIndex
       );
     } else {
-      // Fast exact buffered convex hull for ghost comparison & area savings
       const bufferedHull = this._getBufferedHull(rEff);
       const bufferedHullArea = polygonArea(bufferedHull);
       convexPoly = bufferedHull;
       convexArea = bufferedHullArea;
 
-      const hierarchy = this._getHierarchy(rEff);
+      const hierarchy = this._getHierarchy(rEff, onProgress);
+      maxDetailVertices = hierarchy ? hierarchy.tightCount : null;
       const candidate = hierarchy ? hierarchy.getAtK(k) : null;
 
       if (candidate && candidate.length <= k) {
+        onProgress?.('Verifying 100% containment…');
         const candArea = polygonArea(candidate);
         const audit = verifyContainment(
           candidate,
@@ -1755,6 +2708,7 @@ export class OptimizerSession {
     return {
       mode,
       targetK: k,
+      maxDetailVertices,
       requestedBufferMeters: buf,
       effectiveBufferMeters: rEff,
       ringLocal: finalLocal,
@@ -1796,7 +2750,14 @@ export function computeConcaveEnclosingKgon(segments, points, bufferMeters, targ
   }
 
   const spatialIndex = new SpatialIndex(segments, points);
-  const contourLocal = buildInitialContour(
+  const vecContour = buildVectorConcaveContour(
+    segments,
+    points,
+    obb,
+    rEff,
+    spatialIndex
+  );
+  const rasterContour = buildInitialContour(
     segments,
     points,
     h0,
@@ -1804,6 +2765,15 @@ export function computeConcaveEnclosingKgon(segments, points, bufferMeters, targ
     rEff,
     spatialIndex
   );
+  let contourLocal = null;
+  if (vecContour && rasterContour) {
+    contourLocal =
+      polygonArea(vecContour) <= polygonArea(rasterContour)
+        ? vecContour
+        : rasterContour;
+  } else {
+    contourLocal = vecContour || rasterContour;
+  }
   if (!contourLocal) {
     return {
       ...convexResult,
@@ -1857,8 +2827,8 @@ export function computeConcaveEnclosingKgon(segments, points, bufferMeters, targ
  */
 export function computeBoundingPolygon(
   includedFeatures,
-  { mode = 'concave', targetK = 12, bufferMeters = 5 } = {}
+  { mode = 'concave', targetK = 12, bufferMeters = 5, onProgress = null } = {}
 ) {
   const session = new OptimizerSession(includedFeatures);
-  return session.compute({ mode, targetK, bufferMeters });
+  return session.compute({ mode, targetK, bufferMeters, onProgress });
 }

@@ -13,9 +13,15 @@ self.onmessage = (event) => {
 
   try {
     if (msg.type === 'setFeatures') {
-      session = msg.features && msg.features.length > 0
-        ? new OptimizerSession(msg.features)
-        : null;
+      self.postMessage({
+        type: 'progress',
+        requestId: msg.requestId,
+        stage: 'Indexing site geometry…',
+      });
+      session =
+        msg.features && msg.features.length > 0
+          ? new OptimizerSession(msg.features)
+          : null;
       self.postMessage({ type: 'featuresReady', requestId: msg.requestId });
       return;
     }
@@ -33,6 +39,13 @@ self.onmessage = (event) => {
         mode: msg.mode,
         targetK: msg.targetK,
         bufferMeters: msg.bufferMeters,
+        onProgress: (stage) => {
+          self.postMessage({
+            type: 'progress',
+            requestId: msg.requestId,
+            stage,
+          });
+        },
       });
       self.postMessage({
         type: 'result',
