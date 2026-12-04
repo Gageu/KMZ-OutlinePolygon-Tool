@@ -80,6 +80,7 @@ export class MapCanvas {
 
     // Simple tile cache (only used if user explicitly enables basemap)
     this.tileCache = new Map();
+    this._mercCache = new WeakMap();
     this._rafScheduled = false;
 
     this._bindEvents();
@@ -408,14 +409,33 @@ export class MapCanvas {
     ctx.fillText('© OpenStreetMap contributors', w - 170, h - 8);
   }
 
+  _getMercCoords(coordArray) {
+    let cached = this._mercCache.get(coordArray);
+    if (cached && cached.length === coordArray.length * 2) {
+      return cached;
+    }
+    const buf = new Float64Array(coordArray.length * 2);
+    for (let i = 0; i < coordArray.length; i++) {
+      buf[i * 2] = lonToMercX(coordArray[i][0]);
+      buf[i * 2 + 1] = latToMercY(coordArray[i][1]);
+    }
+    this._mercCache.set(coordArray, buf);
+    return buf;
+  }
+
   _drawPolygonOutline(ctx, ringWgs84, style) {
+    const merc = this._getMercCoords(ringWgs84);
+    const wp = this.worldPx;
+    const ox = this.cssWidth / 2 - this.centerX * wp;
+    const oy = this.cssHeight / 2 - this.centerY * wp;
+
     ctx.save();
     ctx.beginPath();
-    for (let i = 0; i < ringWgs84.length; i++) {
-      const [lon, lat] = ringWgs84[i];
-      const pt = this.toScreen(lon, lat);
-      if (i === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
+    for (let i = 0; i < merc.length; i += 2) {
+      const sx = merc[i] * wp + ox;
+      const sy = merc[i + 1] * wp + oy;
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
     }
     ctx.closePath();
     if (style.fill) {
@@ -431,6 +451,10 @@ export class MapCanvas {
   }
 
   _drawFeatures(ctx, features, style) {
+    const wp = this.worldPx;
+    const ox = this.cssWidth / 2 - this.centerX * wp;
+    const oy = this.cssHeight / 2 - this.centerY * wp;
+
     ctx.save();
     if (style.dash) ctx.setLineDash(style.dash);
     ctx.strokeStyle = style.stroke;
@@ -442,11 +466,13 @@ export class MapCanvas {
       if (f.type === 'polygon' || f.type === 'overlay') {
         for (const ring of f.polylines) {
           if (ring.length < 2) continue;
+          const merc = this._getMercCoords(ring);
           ctx.beginPath();
-          for (let i = 0; i < ring.length; i++) {
-            const pt = this.toScreen(ring[i][0], ring[i][1]);
-            if (i === 0) ctx.moveTo(pt.x, pt.y);
-            else ctx.lineTo(pt.x, pt.y);
+          for (let i = 0; i < merc.length; i += 2) {
+            const sx = merc[i] * wp + ox;
+            const sy = merc[i + 1] * wp + oy;
+            if (i === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
           }
           ctx.closePath();
           if (style.fill) {
@@ -458,22 +484,26 @@ export class MapCanvas {
       } else if (f.type === 'line') {
         for (const line of f.polylines) {
           if (line.length < 2) continue;
+          const merc = this._getMercCoords(line);
           ctx.beginPath();
-          for (let i = 0; i < line.length; i++) {
-            const pt = this.toScreen(line[i][0], line[i][1]);
-            if (i === 0) ctx.moveTo(pt.x, pt.y);
-            else ctx.lineTo(pt.x, pt.y);
+          for (let i = 0; i < merc.length; i += 2) {
+            const sx = merc[i] * wp + ox;
+            const sy = merc[i + 1] * wp + oy;
+            if (i === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
           }
           ctx.stroke();
         }
       }
 
       if (f.points.length > 0) {
+        const mercPts = this._getMercCoords(f.points);
         ctx.fillStyle = style.pointFill;
-        for (const [lon, lat] of f.points) {
-          const pt = this.toScreen(lon, lat);
+        for (let i = 0; i < mercPts.length; i += 2) {
+          const sx = mercPts[i] * wp + ox;
+          const sy = mercPts[i + 1] * wp + oy;
           ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
+          ctx.arc(sx, sy, 4, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = 1.2;
@@ -487,31 +517,41 @@ export class MapCanvas {
   }
 
   _drawVertices(ctx, ringWgs84) {
+    const merc = this._getMercCoords(ringWgs84);
+    const wp = this.worldPx;
+    const ox = this.cssWidth / 2 - this.centerX * wp;
+    const oy = this.cssHeight / 2 - this.centerY * wp;
+
     ctx.save();
     const n = ringWgs84.length;
+    const baseRadius = n > 120 ? 2.4 : n > 50 ? 3.2 : 4.2;
+    const baseStroke = n > 120 ? 1.3 : 2;
+    const labelStep = n > 80 ? Math.ceil(n / 40) : 1;
+
     for (let i = 0; i < n; i++) {
-      const [lon, lat] = ringWgs84[i];
-      const pt = this.toScreen(lon, lat);
+      const sx = merc[i * 2] * wp + ox;
+      const sy = merc[i * 2 + 1] * wp + oy;
       const isHovered = i === this.hoveredVertexIdx;
-      const radius = isHovered ? 6.5 : 4.2;
+      const radius = isHovered ? 6.5 : baseRadius;
 
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      ctx.arc(sx, sy, radius, 0, Math.PI * 2);
       ctx.fillStyle = isHovered ? '#1d4ed8' : '#ffffff';
       ctx.fill();
-      ctx.lineWidth = isHovered ? 2.5 : 2;
+      ctx.lineWidth = isHovered ? 2.5 : baseStroke;
       ctx.strokeStyle = '#2563eb';
       ctx.stroke();
 
-      if (this.showVertexNumbers || isHovered) {
+      if (isHovered || (this.showVertexNumbers && i % labelStep === 0)) {
         ctx.font = '600 11px system-ui, sans-serif';
+        const [lon, lat] = ringWgs84[i];
         const label = isHovered
           ? `#${i + 1}: ${lat.toFixed(6)}, ${lon.toFixed(6)}`
           : `${i + 1}`;
         if (isHovered) {
           const tw = ctx.measureText(label).width;
-          const bx = Math.min(this.cssWidth - tw - 16, pt.x + 10);
-          const by = Math.max(26, pt.y - 10);
+          const bx = Math.min(this.cssWidth - tw - 16, sx + 10);
+          const by = Math.max(26, sy - 10);
           ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
           ctx.beginPath();
           ctx.roundRect(bx - 6, by - 14, tw + 12, 20, 4);
@@ -520,7 +560,7 @@ export class MapCanvas {
           ctx.fillText(label, bx, by);
         } else {
           ctx.fillStyle = '#1e3a8a';
-          ctx.fillText(label, pt.x + 7, pt.y - 6);
+          ctx.fillText(label, sx + 7, sy - 6);
         }
       }
     }

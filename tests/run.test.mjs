@@ -14,6 +14,7 @@ import {
 import { parseKmlDocuments, parseKmlText } from '../src/kmlParser.js';
 import { generateGeoJson, generateKml } from '../src/kmlWriter.js';
 import {
+  OptimizerSession,
   computeBoundingPolygon,
   computeConcaveEnclosingKgon,
   computeConvexEnclosingKgon,
@@ -591,4 +592,78 @@ test('shapefileWriter.js generates a valid ESRI Polygon Shapefile ZIP (CW ring, 
 
   // Verify .prj
   assert.ok(prj.toString('ascii').includes('GCS_WGS_1984'));
+});
+
+/* ============================================================================
+ * 8. High-scale OptimizerSession (10,000 segments, hundreds of vertices)
+ * ========================================================================== */
+
+test('OptimizerSession handles 10,000 segments and high vertex counts quickly with cached slider sweeps', () => {
+  const poly = [];
+  for (let i = 0; i < 10000; i++) {
+    const t = (i / 10000) * 2000;
+    const lon = -105.0 + t * 1e-5;
+    const lat =
+      39.7 +
+      (260 * Math.sin(t * 0.006) + 80 * Math.cos(t * 0.025) + (i % 7) * 5) *
+        9e-6;
+    poly.push([lon, lat]);
+  }
+  const features = [
+    {
+      id: 'big#1',
+      name: 'Large Corridor',
+      folderPath: [],
+      folderId: 'Root',
+      type: 'line',
+      visible: true,
+      polylines: [poly],
+      points: [],
+      vertexCount: poly.length,
+      sourceFile: 'big.kml',
+    },
+  ];
+
+  const tCold0 = performance.now();
+  const session = new OptimizerSession(features);
+  const coldRes = session.compute({
+    mode: 'concave',
+    targetK: 150,
+    bufferMeters: 10,
+  });
+  const coldMs = performance.now() - tCold0;
+
+  assert.equal(coldRes.verification.valid, true);
+  assert.ok(coldRes.ringWgs84.length <= 150);
+  assert.ok(coldMs < 400, `Cold 10k build took ${coldMs.toFixed(1)} ms (expected < 400 ms)`);
+
+  // Cached vertex-count sweep (simulating dragging the slider from 300 down to 8)
+  const ks = [300, 200, 120, 60, 20, 8];
+  const sweepStart = performance.now();
+  for (const k of ks) {
+    const res = session.compute({
+      mode: 'concave',
+      targetK: k,
+      bufferMeters: 10,
+    });
+    assert.equal(res.verification.valid, true, `10k sweep k=${k} failed verification`);
+    assert.equal(res.verification.isSimple, true, `10k sweep k=${k} not simple`);
+    assert.ok(res.ringWgs84.length <= k, `10k sweep k=${k} exceeded target`);
+  }
+  const avgSweepMs = (performance.now() - sweepStart) / ks.length;
+  assert.ok(
+    avgSweepMs < 15,
+    `Average cached sweep took ${avgSweepMs.toFixed(2)} ms (expected < 15 ms)`
+  );
+
+  // Buffer change reusing base EDT grid
+  const bufStart = performance.now();
+  const bufRes = session.compute({
+    mode: 'concave',
+    targetK: 150,
+    bufferMeters: 25,
+  });
+  const bufMs = performance.now() - bufStart;
+  assert.equal(bufRes.verification.valid, true);
+  assert.ok(bufMs < 250, `Buffer change took ${bufMs.toFixed(1)} ms (expected < 250 ms)`);
 });

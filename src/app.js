@@ -7,7 +7,7 @@ import { METERS_PER_FOOT, formatArea, formatDistance } from './geo.js';
 import { parseKmlDocuments, parseKmlText } from './kmlParser.js';
 import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { MapCanvas } from './mapCanvas.js';
-import { computeBoundingPolygon } from './polygonOptimizer.js';
+import { MAX_VERTICES, OptimizerSession } from './polygonOptimizer.js';
 import { SAMPLES } from './samples.js';
 import { generateShapefileZip } from './shapefileWriter.js';
 import { extractKmz, isZipBytes } from './zip.js';
@@ -31,6 +31,8 @@ const state = {
   },
   ignoreHidden: true,
   enabledFolders: new Set(),
+  includedFeatures: [],
+  excludedFeatures: [],
 
   // Optimization settings
   mode: 'concave',
@@ -41,9 +43,6 @@ const state = {
 
   // Output
   result: null,
-  kmlText: '',
-  geoJsonText: '',
-  shapefileZip: null,
 };
 
 // DOM References
@@ -238,7 +237,7 @@ function applyLoadedDataset({
   map.resize();
 
   renderLoadedMetadata();
-  recomputeAndRender(true);
+  refreshFeatures(true);
 }
 
 function renderLoadedMetadata() {
@@ -305,7 +304,7 @@ function renderLoadedMetadata() {
       cb.addEventListener('change', () => {
         if (cb.checked) state.enabledFolders.add(folder.id);
         else state.enabledFolders.delete(folder.id);
-        recomputeAndRender(false);
+        refreshFeatures(false);
       });
       const text = document.createElement('span');
       text.textContent = folder.id;
@@ -353,23 +352,94 @@ function getBufferMeters() {
     : state.bufferValue;
 }
 
-let recomputeTimer = null;
-function scheduleRecompute() {
-  if (recomputeTimer) clearTimeout(recomputeTimer);
-  recomputeTimer = setTimeout(() => recomputeAndRender(false), 18);
+/* ============================================================================
+ * Web Worker + Latest-Wins Request Coalescing (with Sync Fallback)
+ * ========================================================================== */
+
+let worker = null;
+let localSession = null;
+let featureEpoch = 0;
+let nextRequestId = 1;
+let inFlightCompute = false;
+let pendingCompute = false;
+
+function initWorker() {
+  if (typeof Worker === 'undefined') return null;
+  try {
+    const w = new Worker(new URL('./optimizerWorker.js', import.meta.url), {
+      type: 'module',
+    });
+    w.onmessage = (e) => {
+      const msg = e.data;
+      if (!msg) return;
+      if (msg.type === 'featuresReady') {
+        return;
+      }
+      if (msg.type === 'result') {
+        inFlightCompute = false;
+        if (msg.requestId >= currentFeatureMinReqId) {
+          applyComputeResult(msg.result);
+        }
+        if (pendingCompute) {
+          pendingCompute = false;
+          dispatchCompute();
+        }
+        return;
+      }
+      if (msg.type === 'error') {
+        inFlightCompute = false;
+        if (msg.requestId >= currentFeatureMinReqId) {
+          renderEmptyResult(msg.message || 'Optimization error.');
+        }
+        if (pendingCompute) {
+          pendingCompute = false;
+          dispatchCompute();
+        }
+      }
+    };
+    w.onerror = () => {
+      // Fallback cleanly to in-thread OptimizerSession (e.g. if opened via file://)
+      worker = null;
+      inFlightCompute = false;
+      if (state.includedFeatures.length > 0) {
+        try {
+          localSession = new OptimizerSession(state.includedFeatures);
+          dispatchCompute();
+        } catch (err) {
+          renderEmptyResult(err instanceof Error ? err.message : String(err));
+        }
+      }
+    };
+    return w;
+  } catch {
+    return null;
+  }
 }
 
-function recomputeAndRender(fitView = false) {
+worker = initWorker();
+let currentFeatureMinReqId = 0;
+
+function refreshFeatures(fitView = false) {
   if (state.features.length === 0) return;
 
   const { included, excluded } = getFilteredFeatures();
+  state.includedFeatures = included;
+  state.excludedFeatures = excluded;
   els.includedCountBadge.textContent = `${included.length} / ${state.features.length}`;
 
   if (included.length === 0) {
     state.result = null;
-    state.kmlText = '';
-    state.geoJsonText = '';
-    state.shapefileZip = null;
+    localSession = null;
+    inFlightCompute = false;
+    pendingCompute = false;
+    currentFeatureMinReqId = nextRequestId++;
+    if (worker) {
+      worker.postMessage({
+        type: 'setFeatures',
+        requestId: currentFeatureMinReqId,
+        features: [],
+      });
+    }
     map.setData({
       includedFeatures: [],
       excludedFeatures: excluded,
@@ -381,62 +451,102 @@ function recomputeAndRender(fitView = false) {
     return;
   }
 
-  try {
-    const bufferMeters = getBufferMeters();
-    const res = computeBoundingPolygon(included, {
-      mode: state.mode,
-      targetK: state.targetK,
-      bufferMeters,
-    });
-    state.result = res;
+  // Render input lines immediately so large files appear on map right away
+  map.setData({
+    includedFeatures: included,
+    excludedFeatures: excluded,
+    polygonWgs84: null,
+    convexGhostWgs84: null,
+  });
+  map.setOptions({ unitSystem: state.unitSystem });
+  if (fitView) map.fitToBounds();
 
-    const bufDisplay = formatDistance(res.effectiveBufferMeters, state.unitSystem);
-    state.kmlText = generateKml({
-      name: state.outputName.trim() || 'Project Site Bounding Polygon',
-      description: `Generated locally from ${state.sourceName}`,
-      ringWgs84: res.ringWgs84,
-      stats: {
-        areaSqMeters: res.areaSqMeters,
-        perimeterMeters: res.perimeterMeters,
-        bufferDisplay: bufDisplay,
-      },
-    });
-    state.geoJsonText = generateGeoJson({
-      name: state.outputName.trim() || 'Project Site Bounding Polygon',
-      ringWgs84: res.ringWgs84,
-      stats: {
-        areaSqMeters: res.areaSqMeters,
-        perimeterMeters: res.perimeterMeters,
-      },
-    });
-    state.shapefileZip = generateShapefileZip({
-      name: state.outputName.trim() || 'Project Site Bounding Polygon',
-      ringWgs84: res.ringWgs84,
-      stats: {
-        areaSqMeters: res.areaSqMeters,
-      },
-    });
+  featureEpoch++;
+  currentFeatureMinReqId = nextRequestId++;
+  inFlightCompute = false;
+  pendingCompute = false;
 
-    const showGhost =
-      state.mode === 'concave' &&
-      !res.usedConvexFallback &&
-      res.savingsPercent >= 0.5;
-
-    els.legendGhost.classList.toggle('hidden', !showGhost);
-
-    map.setData({
-      includedFeatures: included,
-      excludedFeatures: excluded,
-      polygonWgs84: res.ringWgs84,
-      convexGhostWgs84: showGhost ? res.convexRingWgs84 : null,
+  if (worker) {
+    worker.postMessage({
+      type: 'setFeatures',
+      requestId: currentFeatureMinReqId,
+      features: included,
     });
-    map.setOptions({ unitSystem: state.unitSystem });
-    if (fitView) map.fitToBounds();
-
-    renderResultStats(res);
-  } catch (err) {
-    renderEmptyResult(err instanceof Error ? err.message : String(err));
+    dispatchCompute();
+  } else {
+    try {
+      localSession = new OptimizerSession(included);
+      dispatchCompute();
+    } catch (err) {
+      renderEmptyResult(err instanceof Error ? err.message : String(err));
+    }
   }
+}
+
+let rafQueued = false;
+function scheduleCompute() {
+  if (state.includedFeatures.length === 0) return;
+  if (!worker) {
+    if (rafQueued) return;
+    rafQueued = true;
+    requestAnimationFrame(() => {
+      rafQueued = false;
+      dispatchCompute();
+    });
+    return;
+  }
+  if (inFlightCompute) {
+    pendingCompute = true;
+    return;
+  }
+  dispatchCompute();
+}
+
+function dispatchCompute() {
+  if (state.includedFeatures.length === 0) return;
+  const params = {
+    mode: state.mode,
+    targetK: state.targetK,
+    bufferMeters: getBufferMeters(),
+  };
+
+  if (worker) {
+    inFlightCompute = true;
+    const reqId = nextRequestId++;
+    worker.postMessage({
+      type: 'compute',
+      requestId: reqId,
+      ...params,
+    });
+  } else if (localSession) {
+    try {
+      const res = localSession.compute(params);
+      applyComputeResult(res);
+    } catch (err) {
+      renderEmptyResult(err instanceof Error ? err.message : String(err));
+    }
+  }
+}
+
+function applyComputeResult(res) {
+  state.result = res;
+
+  const showGhost =
+    state.mode === 'concave' &&
+    !res.usedConvexFallback &&
+    res.savingsPercent >= 0.5;
+
+  els.legendGhost.classList.toggle('hidden', !showGhost);
+
+  map.setData({
+    includedFeatures: state.includedFeatures,
+    excludedFeatures: state.excludedFeatures,
+    polygonWgs84: res.ringWgs84,
+    convexGhostWgs84: showGhost ? res.convexRingWgs84 : null,
+  });
+  map.setOptions({ unitSystem: state.unitSystem });
+
+  renderResultStats(res);
 }
 
 function renderEmptyResult(msg) {
@@ -461,9 +571,12 @@ function renderResultStats(res) {
     els.verificationBadge.className = 'verify-pill ok';
     const fallbackNote =
       state.mode === 'concave' && res.usedConvexFallback
-        ? ' (convex hull already minimal)'
+        ? ' (convex hull minimal)'
         : '';
-    els.verificationBadge.textContent = `✓ 100% Contained · ${v.vertexCount} vertices · 0 crossings${fallbackNote}`;
+    const msNote = Number.isFinite(res.computeMs)
+      ? ` · ${Math.max(1, Math.round(res.computeMs))} ms`
+      : '';
+    els.verificationBadge.textContent = `✓ 100% Contained · ${v.vertexCount} vertices · 0 crossings${fallbackNote}${msNote}`;
   } else {
     els.verificationBadge.className = 'verify-pill error';
     els.verificationBadge.textContent = `Warning: ${v.containedSegments}/${v.totalSegments} segments contained`;
@@ -593,27 +706,27 @@ function setMode(mode) {
     mode === 'concave'
       ? 'Traces the shape of corridors, L-shapes, and multi-wing sites for smaller area.'
       : 'Finds the minimum-area convex k-gon (rubber-band shape) enclosing all selected lines.';
-  recomputeAndRender(false);
+  scheduleCompute();
 }
 els.modeConcave.addEventListener('click', () => setMode('concave'));
 els.modeConvex.addEventListener('click', () => setMode('convex'));
 
-// Vertex count controls
+// Vertex count controls (supports up to 1000 vertices)
 function setTargetK(val) {
-  const clamped = Math.max(3, Math.min(100, Math.round(Number(val) || 3)));
+  const clamped = Math.max(3, Math.min(MAX_VERTICES, Math.round(Number(val) || 3)));
   state.targetK = clamped;
   els.vertexInput.value = clamped;
-  els.vertexSlider.value = Math.min(50, clamped);
+  els.vertexSlider.value = Math.min(Number(els.vertexSlider.max), clamped);
   for (const chip of els.presetChips) {
     chip.classList.toggle('active', Number(chip.dataset.k) === clamped);
   }
-  scheduleRecompute();
+  scheduleCompute();
 }
 
 els.vertexSlider.addEventListener('input', (e) => setTargetK(e.target.value));
 els.vertexInput.addEventListener('input', (e) => {
   const v = Number(e.target.value);
-  if (Number.isFinite(v) && v >= 3 && v <= 100) setTargetK(v);
+  if (Number.isFinite(v) && v >= 3 && v <= MAX_VERTICES) setTargetK(v);
 });
 els.vertexInput.addEventListener('blur', () => setTargetK(els.vertexInput.value));
 for (const chip of els.presetChips) {
@@ -626,7 +739,7 @@ function setBufferValue(val) {
   state.bufferValue = clamped;
   els.bufferInput.value = Math.round(clamped * 10) / 10;
   els.bufferSlider.value = Math.min(Number(els.bufferSlider.max), clamped);
-  scheduleRecompute();
+  scheduleCompute();
 }
 
 els.bufferSlider.addEventListener('input', (e) => setBufferValue(e.target.value));
@@ -648,7 +761,8 @@ function setUnitSystem(nextUnit) {
     els.bufferSlider.max = '100';
     setBufferValue(Math.round(meters));
   }
-  recomputeAndRender(false);
+  if (state.result) renderResultStats(state.result);
+  map.setOptions({ unitSystem: state.unitSystem });
 }
 
 els.unitFt.addEventListener('click', () => setUnitSystem('imperial'));
@@ -656,40 +770,39 @@ els.unitM.addEventListener('click', () => setUnitSystem('metric'));
 
 els.outputNameInput.addEventListener('input', (e) => {
   state.outputName = e.target.value;
-  scheduleRecompute();
 });
 
 // Type & folder filters
 els.chkLines.addEventListener('change', (e) => {
   state.includeTypes.line = e.target.checked;
-  recomputeAndRender(false);
+  refreshFeatures(false);
 });
 els.chkPolygons.addEventListener('change', (e) => {
   state.includeTypes.polygon = e.target.checked;
-  recomputeAndRender(false);
+  refreshFeatures(false);
 });
 els.chkPoints.addEventListener('change', (e) => {
   state.includeTypes.point = e.target.checked;
-  recomputeAndRender(false);
+  refreshFeatures(false);
 });
 els.chkOverlays.addEventListener('change', (e) => {
   state.includeTypes.overlay = e.target.checked;
-  recomputeAndRender(false);
+  refreshFeatures(false);
 });
 els.chkIgnoreHidden.addEventListener('change', (e) => {
   state.ignoreHidden = e.target.checked;
-  recomputeAndRender(false);
+  refreshFeatures(false);
 });
 
 els.btnFoldersAll.addEventListener('click', () => {
   state.enabledFolders = new Set(state.folders.map((f) => f.id));
   renderLoadedMetadata();
-  recomputeAndRender(false);
+  refreshFeatures(false);
 });
 els.btnFoldersNone.addEventListener('click', () => {
   state.enabledFolders.clear();
   renderLoadedMetadata();
-  recomputeAndRender(false);
+  refreshFeatures(false);
 });
 
 // Map toolbar
@@ -744,44 +857,85 @@ function getDownloadBaseName() {
     .replace(/^_+|_+$/g, '') || 'bounding_polygon';
 }
 
+// Lazy export builders (computed on-demand on click so slider drags stay instantaneous)
+function buildKmlText() {
+  if (!state.result) return '';
+  const res = state.result;
+  const bufDisplay = formatDistance(res.effectiveBufferMeters, state.unitSystem);
+  return generateKml({
+    name: state.outputName.trim() || 'Project Site Bounding Polygon',
+    description: `Generated locally from ${state.sourceName}`,
+    ringWgs84: res.ringWgs84,
+    stats: {
+      areaSqMeters: res.areaSqMeters,
+      perimeterMeters: res.perimeterMeters,
+      bufferDisplay: bufDisplay,
+    },
+  });
+}
+
+function buildGeoJsonText() {
+  if (!state.result) return '';
+  const res = state.result;
+  return generateGeoJson({
+    name: state.outputName.trim() || 'Project Site Bounding Polygon',
+    ringWgs84: res.ringWgs84,
+    stats: {
+      areaSqMeters: res.areaSqMeters,
+      perimeterMeters: res.perimeterMeters,
+    },
+  });
+}
+
+function buildShapefileZip() {
+  if (!state.result) return null;
+  const res = state.result;
+  return generateShapefileZip({
+    name: state.outputName.trim() || 'Project Site Bounding Polygon',
+    ringWgs84: res.ringWgs84,
+    stats: {
+      areaSqMeters: res.areaSqMeters,
+    },
+  });
+}
+
 els.btnDownloadShp.addEventListener('click', () => {
-  if (!state.shapefileZip) return;
-  downloadBlob(
-    state.shapefileZip.bytes,
-    state.shapefileZip.fileName,
-    'application/zip'
-  );
+  const shpZip = buildShapefileZip();
+  if (!shpZip) return;
+  downloadBlob(shpZip.bytes, shpZip.fileName, 'application/zip');
 });
 
 els.btnDownloadKml.addEventListener('click', () => {
-  if (!state.kmlText) return;
+  const kmlText = buildKmlText();
+  if (!kmlText) return;
   downloadBlob(
-    state.kmlText,
+    kmlText,
     `${getDownloadBaseName()}.kml`,
     'application/vnd.google-earth.kml+xml'
   );
 });
 
 els.btnDownloadGeoJson.addEventListener('click', () => {
-  if (!state.geoJsonText) return;
+  const geoJsonText = buildGeoJsonText();
+  if (!geoJsonText) return;
   downloadBlob(
-    state.geoJsonText,
+    geoJsonText,
     `${getDownloadBaseName()}.geojson`,
     'application/geo+json'
   );
 });
 
 async function copyKmlToClipboard(btn) {
-  if (!state.kmlText) return;
+  const kmlText = buildKmlText();
+  if (!kmlText) return;
   try {
-    await navigator.clipboard.writeText(state.kmlText);
+    await navigator.clipboard.writeText(kmlText);
     const orig = btn.textContent;
     btn.textContent = 'Copied!';
     setTimeout(() => {
       btn.textContent = orig;
     }, 1500);
   } catch {
-    // Fallback: open preview modal so user can copy manually
     openPreviewModal();
   }
 }
@@ -791,8 +945,9 @@ els.btnModalCopy.addEventListener('click', () => copyKmlToClipboard(els.btnModal
 els.btnModalDownload.addEventListener('click', () => els.btnDownloadKml.click());
 
 function openPreviewModal() {
-  if (!state.kmlText) return;
-  els.kmlPreviewCode.textContent = state.kmlText;
+  const kmlText = buildKmlText();
+  if (!kmlText) return;
+  els.kmlPreviewCode.textContent = kmlText;
   els.previewModal.classList.remove('hidden');
 }
 

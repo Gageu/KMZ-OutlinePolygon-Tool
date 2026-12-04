@@ -395,19 +395,45 @@ export function pointInTriangleInclusive(p, a, b, c, eps = 1e-9) {
 
 /**
  * Check if polygon is simple (no non-adjacent edge intersections, no duplicate vertices).
+ * Uses precomputed edge AABBs in flat Float64Arrays for fast rejection.
  */
 export function isSimplePolygon(poly) {
   const n = poly.length;
   if (n < 3) return false;
+  const eMinX = new Float64Array(n);
+  const eMaxX = new Float64Array(n);
+  const eMinY = new Float64Array(n);
+  const eMaxY = new Float64Array(n);
+
   for (let i = 0; i < n; i++) {
     const a = poly[i];
     const b = poly[(i + 1) % n];
     if (distSq(a, b) <= 1e-16) return false;
+    eMinX[i] = a.x < b.x ? a.x : b.x;
+    eMaxX[i] = a.x > b.x ? a.x : b.x;
+    eMinY[i] = a.y < b.y ? a.y : b.y;
+    eMaxY[i] = a.y > b.y ? a.y : b.y;
+  }
+
+  const eps = 1e-9;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const minXi = eMinX[i] - eps;
+    const maxXi = eMaxX[i] + eps;
+    const minYi = eMinY[i] - eps;
+    const maxYi = eMaxY[i] + eps;
     for (let j = i + 2; j < n; j++) {
       if (i === 0 && j === n - 1) continue;
-      const c = poly[j];
-      const d = poly[(j + 1) % n];
-      if (segmentsIntersectOrTouch(a, b, c, d, 1e-9)) {
+      if (
+        maxXi < eMinX[j] ||
+        eMaxX[j] < minXi ||
+        maxYi < eMinY[j] ||
+        eMaxY[j] < minYi
+      ) {
+        continue;
+      }
+      if (segmentsIntersectOrTouch(a, b, poly[j], poly[(j + 1) % n], eps)) {
         return false;
       }
     }
@@ -416,26 +442,87 @@ export function isSimplePolygon(poly) {
 }
 
 /**
- * Uniform grid spatial index over line segments and standalone points
- * for fast clearance queries and triangle-emptiness checks during polygon simplification.
+ * Scalar squared distance from point (px, py) to segment (ax, ay)-(bx, by).
+ */
+export function pointToSegDistSqXY(px, py, ax, ay, bx, by) {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq <= 1e-24) {
+    const dx = px - ax;
+    const dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+  let t = ((px - ax) * abx + (py - ay) * aby) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const dx = px - (ax + t * abx);
+  const dy = py - (ay + t * aby);
+  return dx * dx + dy * dy;
+}
+
+function segToSegDistSqXY(ax, ay, bx, by, cx, cy, dx, dy) {
+  // Fast AABB-free scalar check
+  if (
+    segmentsIntersectOrTouch(
+      { x: ax, y: ay },
+      { x: bx, y: by },
+      { x: cx, y: cy },
+      { x: dx, y: dy },
+      1e-11
+    )
+  ) {
+    return 0;
+  }
+  const d1 = pointToSegDistSqXY(ax, ay, cx, cy, dx, dy);
+  const d2 = pointToSegDistSqXY(bx, by, cx, cy, dx, dy);
+  const d3 = pointToSegDistSqXY(cx, cy, ax, ay, bx, by);
+  const d4 = pointToSegDistSqXY(dx, dy, ax, ay, bx, by);
+  let m = d1 < d2 ? d1 : d2;
+  if (d3 < m) m = d3;
+  if (d4 < m) m = d4;
+  return m;
+}
+
+/**
+ * Flat typed-array CSR uniform grid spatial index over line segments and points.
+ * Zero string keys, zero per-cell array allocations during queries, with exact
+ * early-exit ring bounds.
  */
 export class SpatialIndex {
   constructor(segments, points) {
     this.segments = segments;
     this.points = points;
+    const nPts = points.length;
+    const nSegs = segments.length;
+
+    const ptX = new Float64Array(nPts);
+    const ptY = new Float64Array(nPts);
+    const segAx = new Float64Array(nSegs);
+    const segAy = new Float64Array(nSegs);
+    const segBx = new Float64Array(nSegs);
+    const segBy = new Float64Array(nSegs);
 
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
 
-    for (const p of points) {
+    for (let i = 0; i < nPts; i++) {
+      const p = points[i];
+      ptX[i] = p.x;
+      ptY[i] = p.y;
       if (p.x < minX) minX = p.x;
       if (p.y < minY) minY = p.y;
       if (p.x > maxX) maxX = p.x;
       if (p.y > maxY) maxY = p.y;
     }
-    for (const [a, b] of segments) {
+    for (let i = 0; i < nSegs; i++) {
+      const [a, b] = segments[i];
+      segAx[i] = a.x;
+      segAy[i] = a.y;
+      segBx[i] = b.x;
+      segBy[i] = b.y;
       if (a.x < minX) minX = a.x;
       if (a.y < minY) minY = a.y;
       if (a.x > maxX) maxX = a.x;
@@ -450,50 +537,107 @@ export class SpatialIndex {
       minX = minY = maxX = maxY = 0;
     }
 
-    const span = Math.max(maxX - minX, maxY - minY, 1);
-    const totalItems = Math.max(1, segments.length + points.length);
-    const targetSide = Math.max(4, Math.min(96, Math.round(Math.sqrt(totalItems))));
-    this.cellSize = span / targetSide;
-    this.minX = minX - this.cellSize;
-    this.minY = minY - this.cellSize;
+    this.ptX = ptX;
+    this.ptY = ptY;
+    this.segAx = segAx;
+    this.segAy = segAy;
+    this.segBx = segBx;
+    this.segBy = segBy;
 
-    this.segBuckets = new Map();
-    this.ptBuckets = new Map();
-    this._segSeen = new Int32Array(segments.length);
-    this._ptSeen = new Int32Array(points.length);
-    this._stamp = 1;
+    const width = Math.max(maxX - minX, 1);
+    const height = Math.max(maxY - minY, 1);
+    const totalItems = Math.max(1, nSegs + nPts);
+    const targetMaxCells = Math.max(8, Math.min(128, Math.round(Math.sqrt(totalItems) * 1.4)));
+    const cellSize = Math.max(width / targetMaxCells, height / targetMaxCells, 1e-3);
 
-    for (let i = 0; i < points.length; i++) {
-      const p = points[i];
-      const cx = Math.floor((p.x - this.minX) / this.cellSize);
-      const cy = Math.floor((p.y - this.minY) / this.cellSize);
-      const key = `${cx},${cy}`;
-      let list = this.ptBuckets.get(key);
-      if (!list) {
-        list = [];
-        this.ptBuckets.set(key, list);
-      }
-      list.push(i);
+    this.cellSize = cellSize;
+    this.invCellSize = 1 / cellSize;
+    this.minX = minX;
+    this.minY = minY;
+    this.gridW = Math.max(1, Math.min(128, Math.ceil(width / cellSize) + 1));
+    this.gridH = Math.max(1, Math.min(128, Math.ceil(height / cellSize) + 1));
+
+    const numCells = this.gridW * this.gridH;
+    const ptCounts = new Int32Array(numCells);
+    const segCounts = new Int32Array(numCells);
+
+    const clampX = (c) => (c < 0 ? 0 : c >= this.gridW ? this.gridW - 1 : c);
+    const clampY = (c) => (c < 0 ? 0 : c >= this.gridH ? this.gridH - 1 : c);
+
+    // Pass 1: count points per cell
+    for (let i = 0; i < nPts; i++) {
+      const cx = clampX(Math.floor((ptX[i] - minX) * this.invCellSize));
+      const cy = clampY(Math.floor((ptY[i] - minY) * this.invCellSize));
+      ptCounts[cy * this.gridW + cx]++;
     }
 
-    for (let i = 0; i < segments.length; i++) {
-      const [a, b] = segments[i];
-      const x0 = Math.floor((Math.min(a.x, b.x) - this.minX) / this.cellSize);
-      const x1 = Math.floor((Math.max(a.x, b.x) - this.minX) / this.cellSize);
-      const y0 = Math.floor((Math.min(a.y, b.y) - this.minY) / this.cellSize);
-      const y1 = Math.floor((Math.max(a.y, b.y) - this.minY) / this.cellSize);
+    const ptOffsets = new Int32Array(numCells + 1);
+    for (let c = 0; c < numCells; c++) {
+      ptOffsets[c + 1] = ptOffsets[c] + ptCounts[c];
+    }
+    const ptIds = new Int32Array(ptOffsets[numCells]);
+    ptCounts.fill(0);
+
+    // Pass 2: fill point IDs
+    for (let i = 0; i < nPts; i++) {
+      const cx = clampX(Math.floor((ptX[i] - minX) * this.invCellSize));
+      const cy = clampY(Math.floor((ptY[i] - minY) * this.invCellSize));
+      const cell = cy * this.gridW + cx;
+      ptIds[ptOffsets[cell] + ptCounts[cell]++] = i;
+    }
+
+    // Pass 1: count segments per cell (capped so huge segments don't explode memory;
+    // since gridW, gridH <= 128, max cells per segment <= 16384 and usually tiny)
+    for (let i = 0; i < nSegs; i++) {
+      const xMin = segAx[i] < segBx[i] ? segAx[i] : segBx[i];
+      const xMax = segAx[i] > segBx[i] ? segAx[i] : segBx[i];
+      const yMin = segAy[i] < segBy[i] ? segAy[i] : segBy[i];
+      const yMax = segAy[i] > segBy[i] ? segAy[i] : segBy[i];
+      const x0 = clampX(Math.floor((xMin - minX) * this.invCellSize));
+      const x1 = clampX(Math.floor((xMax - minX) * this.invCellSize));
+      const y0 = clampY(Math.floor((yMin - minY) * this.invCellSize));
+      const y1 = clampY(Math.floor((yMax - minY) * this.invCellSize));
       for (let cy = y0; cy <= y1; cy++) {
+        const row = cy * this.gridW;
         for (let cx = x0; cx <= x1; cx++) {
-          const key = `${cx},${cy}`;
-          let list = this.segBuckets.get(key);
-          if (!list) {
-            list = [];
-            this.segBuckets.set(key, list);
-          }
-          list.push(i);
+          segCounts[row + cx]++;
         }
       }
     }
+
+    const segOffsets = new Int32Array(numCells + 1);
+    for (let c = 0; c < numCells; c++) {
+      segOffsets[c + 1] = segOffsets[c] + segCounts[c];
+    }
+    const segIds = new Int32Array(segOffsets[numCells]);
+    segCounts.fill(0);
+
+    // Pass 2: fill segment IDs
+    for (let i = 0; i < nSegs; i++) {
+      const xMin = segAx[i] < segBx[i] ? segAx[i] : segBx[i];
+      const xMax = segAx[i] > segBx[i] ? segAx[i] : segBx[i];
+      const yMin = segAy[i] < segBy[i] ? segAy[i] : segBy[i];
+      const yMax = segAy[i] > segBy[i] ? segAy[i] : segBy[i];
+      const x0 = clampX(Math.floor((xMin - minX) * this.invCellSize));
+      const x1 = clampX(Math.floor((xMax - minX) * this.invCellSize));
+      const y0 = clampY(Math.floor((yMin - minY) * this.invCellSize));
+      const y1 = clampY(Math.floor((yMax - minY) * this.invCellSize));
+      for (let cy = y0; cy <= y1; cy++) {
+        const row = cy * this.gridW;
+        for (let cx = x0; cx <= x1; cx++) {
+          const cell = row + cx;
+          segIds[segOffsets[cell] + segCounts[cell]++] = i;
+        }
+      }
+    }
+
+    this.ptOffsets = ptOffsets;
+    this.ptIds = ptIds;
+    this.segOffsets = segOffsets;
+    this.segIds = segIds;
+    this._segSeen = new Int32Array(nSegs);
+    this._ptSeen = new Int32Array(nPts);
+    this._stamp = 1;
   }
 
   _nextStamp() {
@@ -508,22 +652,38 @@ export class SpatialIndex {
 
   /**
    * Minimum Euclidean distance from segment [a, b] to any indexed point or segment.
+   * When stopIfBelow >= 0, exits immediately once distance is proven < stopIfBelow
+   * OR once the search ring expands beyond stopIfBelow (proving distance >= stopIfBelow).
    */
   minDistToSegment(a, b, stopIfBelow = -1) {
-    // Fast check: scan cells within expanding bounding box only if total features are large;
-    // for small feature counts direct scan is faster and simpler.
-    if (this.segments.length + this.points.length <= 120) {
+    const ax = a.x;
+    const ay = a.y;
+    const bx = b.x;
+    const by = b.y;
+    const nPts = this.ptX.length;
+    const nSegs = this.segAx.length;
+
+    if (nSegs + nPts <= 96) {
       let minD2 = Infinity;
       const stopD2 = stopIfBelow >= 0 ? stopIfBelow * stopIfBelow : -1;
-      for (const p of this.points) {
-        const d2 = pointToSegmentDistSq(p, a, b);
+      for (let i = 0; i < nPts; i++) {
+        const d2 = pointToSegDistSqXY(this.ptX[i], this.ptY[i], ax, ay, bx, by);
         if (d2 < minD2) {
           minD2 = d2;
           if (d2 < stopD2) return Math.sqrt(d2);
         }
       }
-      for (const [c, d] of this.segments) {
-        const d2 = segmentToSegmentDistSq(a, b, c, d);
+      for (let i = 0; i < nSegs; i++) {
+        const d2 = segToSegDistSqXY(
+          ax,
+          ay,
+          bx,
+          by,
+          this.segAx[i],
+          this.segAy[i],
+          this.segBx[i],
+          this.segBy[i]
+        );
         if (d2 < minD2) {
           minD2 = d2;
           if (d2 < stopD2) return Math.sqrt(d2);
@@ -532,82 +692,140 @@ export class SpatialIndex {
       return Math.sqrt(minD2);
     }
 
-    // Ring-expanding search over grid cells around segment AABB
-    const sMinX = Math.min(a.x, b.x);
-    const sMaxX = Math.max(a.x, b.x);
-    const sMinY = Math.min(a.y, b.y);
-    const sMaxY = Math.max(a.y, b.y);
+    const sMinX = ax < bx ? ax : bx;
+    const sMaxX = ax > bx ? ax : bx;
+    const sMinY = ay < by ? ay : by;
+    const sMaxY = ay > by ? ay : by;
 
-    const cx0 = Math.floor((sMinX - this.minX) / this.cellSize);
-    const cx1 = Math.floor((sMaxX - this.minX) / this.cellSize);
-    const cy0 = Math.floor((sMinY - this.minY) / this.cellSize);
-    const cy1 = Math.floor((sMaxY - this.minY) / this.cellSize);
+    const cx0 = Math.floor((sMinX - this.minX) * this.invCellSize);
+    const cx1 = Math.floor((sMaxX - this.minX) * this.invCellSize);
+    const cy0 = Math.floor((sMinY - this.minY) * this.invCellSize);
+    const cy1 = Math.floor((sMaxY - this.minY) * this.invCellSize);
 
+    const gridW = this.gridW;
+    const gridH = this.gridH;
     const stamp = this._nextStamp();
     let minD2 = Infinity;
     const stopD2 = stopIfBelow >= 0 ? stopIfBelow * stopIfBelow : -1;
 
-    // Limit ring expansion to full grid if needed, else stop as soon as ring exceeds sqrt(minD2)
-    let r = 0;
-    const maxR = 150;
-    while (r <= maxR) {
-      const ringDist = Math.max(0, (r - 1) * this.cellSize);
-      if (ringDist * ringDist > minD2) break;
+    const minStartR = Math.max(0, -cx1, cx0 - (gridW - 1), -cy1, cy0 - (gridH - 1));
+    const maxR = Math.max(cx1, gridW - 1 - cx0, cy1, gridH - 1 - cy0) + 1;
 
-      const xLo = cx0 - r;
-      const xHi = cx1 + r;
-      const yLo = cy0 - r;
-      const yHi = cy1 + r;
+    for (let r = minStartR; r <= maxR; r++) {
+      const ringDist = r > 1 ? (r - 1) * this.cellSize : 0;
+      if (ringDist * ringDist > minD2) break;
+      if (stopIfBelow >= 0 && ringDist >= stopIfBelow) {
+        return Number.isFinite(minD2) ? Math.min(Math.sqrt(minD2), ringDist) : ringDist;
+      }
+
+      const rawXLo = cx0 - r;
+      const rawXHi = cx1 + r;
+      const rawYLo = cy0 - r;
+      const rawYHi = cy1 + r;
+
+      const xLo = rawXLo < 0 ? 0 : rawXLo;
+      const xHi = rawXHi >= gridW ? gridW - 1 : rawXHi;
+      const yLo = rawYLo < 0 ? 0 : rawYLo;
+      const yHi = rawYHi >= gridH ? gridH - 1 : rawYHi;
 
       for (let cy = yLo; cy <= yHi; cy++) {
+        const isYEdge = cy === rawYLo || cy === rawYHi;
+        const row = cy * gridW;
         for (let cx = xLo; cx <= xHi; cx++) {
-          if (r > 0 && cx > xLo && cx < xHi && cy > yLo && cy < yHi) {
+          if (r > 0 && !isYEdge && cx !== rawXLo && cx !== rawXHi) {
             continue;
           }
-          const key = `${cx},${cy}`;
-          const ptList = this.ptBuckets.get(key);
-          if (ptList) {
-            for (const idx of ptList) {
-              if (this._ptSeen[idx] === stamp) continue;
-              this._ptSeen[idx] = stamp;
-              const d2 = pointToSegmentDistSq(this.points[idx], a, b);
-              if (d2 < minD2) {
-                minD2 = d2;
-                if (d2 < stopD2) return Math.sqrt(d2);
-              }
+          const cell = row + cx;
+
+          const pStart = this.ptOffsets[cell];
+          const pEnd = this.ptOffsets[cell + 1];
+          for (let k = pStart; k < pEnd; k++) {
+            const idx = this.ptIds[k];
+            if (this._ptSeen[idx] === stamp) continue;
+            this._ptSeen[idx] = stamp;
+            const d2 = pointToSegDistSqXY(this.ptX[idx], this.ptY[idx], ax, ay, bx, by);
+            if (d2 < minD2) {
+              minD2 = d2;
+              if (d2 < stopD2) return Math.sqrt(d2);
             }
           }
-          const segList = this.segBuckets.get(key);
-          if (segList) {
-            for (const idx of segList) {
-              if (this._segSeen[idx] === stamp) continue;
-              this._segSeen[idx] = stamp;
-              const [c, d] = this.segments[idx];
-              const d2 = segmentToSegmentDistSq(a, b, c, d);
-              if (d2 < minD2) {
-                minD2 = d2;
-                if (d2 < stopD2) return Math.sqrt(d2);
-              }
+
+          const sStart = this.segOffsets[cell];
+          const sEnd = this.segOffsets[cell + 1];
+          for (let k = sStart; k < sEnd; k++) {
+            const idx = this.segIds[k];
+            if (this._segSeen[idx] === stamp) continue;
+            this._segSeen[idx] = stamp;
+            const d2 = segToSegDistSqXY(
+              ax,
+              ay,
+              bx,
+              by,
+              this.segAx[idx],
+              this.segAy[idx],
+              this.segBx[idx],
+              this.segBy[idx]
+            );
+            if (d2 < minD2) {
+              minD2 = d2;
+              if (d2 < stopD2) return Math.sqrt(d2);
             }
           }
         }
       }
-      r++;
     }
 
-    if (!Number.isFinite(minD2)) {
-      // Fallback exact scan if grid was sparse beyond maxR
-      for (const p of this.points) {
-        const d2 = pointToSegmentDistSq(p, a, b);
-        if (d2 < minD2) minD2 = d2;
-      }
-      for (const [c, d] of this.segments) {
-        const d2 = segmentToSegmentDistSq(a, b, c, d);
-        if (d2 < minD2) minD2 = d2;
+    return Number.isFinite(minD2) ? Math.sqrt(minD2) : Infinity;
+  }
+
+  /**
+   * Fast boolean check: true iff segment [a, b] maintains >= minClearance to all features.
+   */
+  isSegmentClear(a, b, minClearance) {
+    return this.minDistToSegment(a, b, minClearance) >= minClearance;
+  }
+
+  /**
+   * Returns true if any indexed segment properly crosses open segment (a, b).
+   */
+  anySegmentProperlyIntersects(a, b, eps = 1e-8) {
+    const minX = (a.x < b.x ? a.x : b.x) - eps;
+    const maxX = (a.x > b.x ? a.x : b.x) + eps;
+    const minY = (a.y < b.y ? a.y : b.y) - eps;
+    const maxY = (a.y > b.y ? a.y : b.y) + eps;
+
+    const x0 = Math.max(0, Math.floor((minX - this.minX) * this.invCellSize));
+    const x1 = Math.min(this.gridW - 1, Math.floor((maxX - this.minX) * this.invCellSize));
+    const y0 = Math.max(0, Math.floor((minY - this.minY) * this.invCellSize));
+    const y1 = Math.min(this.gridH - 1, Math.floor((maxY - this.minY) * this.invCellSize));
+    if (x0 > x1 || y0 > y1) return false;
+
+    const stamp = this._nextStamp();
+    for (let cy = y0; cy <= y1; cy++) {
+      const row = cy * this.gridW;
+      for (let cx = x0; cx <= x1; cx++) {
+        const cell = row + cx;
+        const sStart = this.segOffsets[cell];
+        const sEnd = this.segOffsets[cell + 1];
+        for (let k = sStart; k < sEnd; k++) {
+          const idx = this.segIds[k];
+          if (this._segSeen[idx] === stamp) continue;
+          this._segSeen[idx] = stamp;
+          if (
+            segmentsProperlyIntersect(
+              a,
+              b,
+              { x: this.segAx[idx], y: this.segAy[idx] },
+              { x: this.segBx[idx], y: this.segBy[idx] },
+              eps
+            )
+          ) {
+            return true;
+          }
+        }
       }
     }
-
-    return Math.sqrt(minD2);
+    return false;
   }
 
   /**
@@ -619,40 +837,43 @@ export class SpatialIndex {
     const tMinY = Math.min(a.y, b.y, c.y);
     const tMaxY = Math.max(a.y, b.y, c.y);
 
-    const cx0 = Math.floor((tMinX - this.minX) / this.cellSize);
-    const cx1 = Math.floor((tMaxX - this.minX) / this.cellSize);
-    const cy0 = Math.floor((tMinY - this.minY) / this.cellSize);
-    const cy1 = Math.floor((tMaxY - this.minY) / this.cellSize);
+    const cx0 = Math.max(0, Math.floor((tMinX - this.minX) * this.invCellSize));
+    const cx1 = Math.min(this.gridW - 1, Math.floor((tMaxX - this.minX) * this.invCellSize));
+    const cy0 = Math.max(0, Math.floor((tMinY - this.minY) * this.invCellSize));
+    const cy1 = Math.min(this.gridH - 1, Math.floor((tMaxY - this.minY) * this.invCellSize));
+    if (cx0 > cx1 || cy0 > cy1) return false;
 
     const stamp = this._nextStamp();
-
     for (let cy = cy0; cy <= cy1; cy++) {
+      const row = cy * this.gridW;
       for (let cx = cx0; cx <= cx1; cx++) {
-        const key = `${cx},${cy}`;
-        const ptList = this.ptBuckets.get(key);
-        if (ptList) {
-          for (const idx of ptList) {
-            if (this._ptSeen[idx] === stamp) continue;
-            this._ptSeen[idx] = stamp;
-            const p = this.points[idx];
-            if (pointInTriangleInclusive(p, a, b, c)) return true;
-          }
+        const cell = row + cx;
+        const pStart = this.ptOffsets[cell];
+        const pEnd = this.ptOffsets[cell + 1];
+        for (let k = pStart; k < pEnd; k++) {
+          const idx = this.ptIds[k];
+          if (this._ptSeen[idx] === stamp) continue;
+          this._ptSeen[idx] = stamp;
+          const p = { x: this.ptX[idx], y: this.ptY[idx] };
+          if (pointInTriangleInclusive(p, a, b, c)) return true;
         }
-        const segList = this.segBuckets.get(key);
-        if (segList) {
-          for (const idx of segList) {
-            if (this._segSeen[idx] === stamp) continue;
-            this._segSeen[idx] = stamp;
-            const [s0, s1] = this.segments[idx];
-            if (
-              pointInTriangleInclusive(s0, a, b, c) ||
-              pointInTriangleInclusive(s1, a, b, c) ||
-              segmentsIntersectOrTouch(s0, s1, a, b) ||
-              segmentsIntersectOrTouch(s0, s1, b, c) ||
-              segmentsIntersectOrTouch(s0, s1, c, a)
-            ) {
-              return true;
-            }
+
+        const sStart = this.segOffsets[cell];
+        const sEnd = this.segOffsets[cell + 1];
+        for (let k = sStart; k < sEnd; k++) {
+          const idx = this.segIds[k];
+          if (this._segSeen[idx] === stamp) continue;
+          this._segSeen[idx] = stamp;
+          const s0 = { x: this.segAx[idx], y: this.segAy[idx] };
+          const s1 = { x: this.segBx[idx], y: this.segBy[idx] };
+          if (
+            pointInTriangleInclusive(s0, a, b, c) ||
+            pointInTriangleInclusive(s1, a, b, c) ||
+            segmentsIntersectOrTouch(s0, s1, a, b) ||
+            segmentsIntersectOrTouch(s0, s1, b, c) ||
+            segmentsIntersectOrTouch(s0, s1, c, a)
+          ) {
+            return true;
           }
         }
       }
@@ -662,55 +883,240 @@ export class SpatialIndex {
 }
 
 /**
- * Independent containment, simplicity, winding, and clearance audit.
- * Checks EVERY vertex, EVERY segment, and EVERY polygon boundary edge.
+ * Build a fast Y-slab CSR index over polygon edges for O(1)-average pointInPolygon queries.
  */
-export function verifyContainment(poly, segments, points, requiredBuffer = 0) {
+function buildPolyYSlabIndex(poly) {
+  const n = poly.length;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const ax = new Float64Array(n);
+  const ay = new Float64Array(n);
+  const bx = new Float64Array(n);
+  const by = new Float64Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const p = poly[i];
+    const q = poly[(i + 1) % n];
+    ax[i] = p.x;
+    ay[i] = p.y;
+    bx[i] = q.x;
+    by[i] = q.y;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  const numSlabs = Math.min(64, Math.max(4, n));
+  const spanY = Math.max(maxY - minY, 1e-6);
+  const invSlabH = numSlabs / spanY;
+  const counts = new Int32Array(numSlabs);
+  const pad = 1e-6;
+
+  for (let i = 0; i < n; i++) {
+    const eMinY = (ay[i] < by[i] ? ay[i] : by[i]) - pad;
+    const eMaxY = (ay[i] > by[i] ? ay[i] : by[i]) + pad;
+    const s0 = Math.max(0, Math.floor((eMinY - minY) * invSlabH));
+    const s1 = Math.min(numSlabs - 1, Math.floor((eMaxY - minY) * invSlabH));
+    for (let s = s0; s <= s1; s++) counts[s]++;
+  }
+
+  const offsets = new Int32Array(numSlabs + 1);
+  for (let s = 0; s < numSlabs; s++) offsets[s + 1] = offsets[s] + counts[s];
+  const edges = new Int32Array(offsets[numSlabs]);
+  counts.fill(0);
+
+  for (let i = 0; i < n; i++) {
+    const eMinY = (ay[i] < by[i] ? ay[i] : by[i]) - pad;
+    const eMaxY = (ay[i] > by[i] ? ay[i] : by[i]) + pad;
+    const s0 = Math.max(0, Math.floor((eMinY - minY) * invSlabH));
+    const s1 = Math.min(numSlabs - 1, Math.floor((eMaxY - minY) * invSlabH));
+    for (let s = s0; s <= s1; s++) {
+      edges[offsets[s] + counts[s]++] = i;
+    }
+  }
+
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    numSlabs,
+    invSlabH,
+    offsets,
+    edges,
+    ax,
+    ay,
+    bx,
+    by,
+  };
+}
+
+function pointInPolyFast(px, py, slab) {
+  const eps = 1e-8;
+  if (
+    px < slab.minX - eps ||
+    px > slab.maxX + eps ||
+    py < slab.minY - eps ||
+    py > slab.maxY + eps
+  ) {
+    return 'outside';
+  }
+  const s = Math.max(
+    0,
+    Math.min(slab.numSlabs - 1, Math.floor((py - slab.minY) * slab.invSlabH))
+  );
+  const start = slab.offsets[s];
+  const end = slab.offsets[s + 1];
+  const epsSq = eps * eps;
+  let inside = false;
+
+  for (let k = start; k < end; k++) {
+    const e = slab.edges[k];
+    const ax = slab.ax[e];
+    const ay = slab.ay[e];
+    const bx = slab.bx[e];
+    const by = slab.by[e];
+    if (pointToSegDistSqXY(px, py, ax, ay, bx, by) <= epsSq) {
+      return 'boundary';
+    }
+    if (
+      ay > py !== by > py &&
+      px < ((bx - ax) * (py - ay)) / (by - ay) + ax
+    ) {
+      inside = !inside;
+    }
+  }
+  return inside ? 'inside' : 'outside';
+}
+
+/**
+ * Independent containment, simplicity, winding, and clearance audit.
+ * Checks EVERY vertex, EVERY segment, and EVERY polygon boundary edge
+ * using Y-slab point-in-polygon and SpatialIndex edge clearance checks.
+ */
+export function verifyContainment(
+  poly,
+  segments,
+  points,
+  requiredBuffer = 0,
+  spatialIndex = null
+) {
   const n = poly ? poly.length : 0;
   const isCCW = n >= 3 && polygonSignedArea(poly) > 0;
   const simple = n >= 3 && isSimplePolygon(poly);
 
-  let containedPoints = 0;
-  let minDistSq = Infinity;
-
-  const checkMinDistToEdges = (pt) => {
-    for (let i = 0; i < n; i++) {
-      const d2 = pointToSegmentDistSq(pt, poly[i], poly[(i + 1) % n]);
-      if (d2 < minDistSq) minDistSq = d2;
-    }
-  };
-
-  for (const p of points) {
-    const loc = pointInPolygon(p, poly, 1e-8);
-    if (loc !== 'outside') {
-      containedPoints++;
-    }
-    checkMinDistToEdges(p);
+  if (n < 3) {
+    return {
+      valid: false,
+      isSimple: false,
+      isCCW: false,
+      allPointsInside: points.length === 0,
+      allSegmentsInside: segments.length === 0,
+      containedPoints: 0,
+      totalPoints: points.length,
+      containedSegments: 0,
+      totalSegments: segments.length,
+      minClearance: 0,
+      vertexCount: n,
+    };
   }
 
-  let containedSegments = 0;
-  for (const [a, b] of segments) {
-    const locA = pointInPolygon(a, poly, 1e-8);
-    const locB = pointInPolygon(b, poly, 1e-8);
-    let crossesEdge = false;
+  const slab = buildPolyYSlabIndex(poly);
+  let containedPoints = 0;
+  for (let i = 0; i < points.length; i++) {
+    if (pointInPolyFast(points[i].x, points[i].y, slab) !== 'outside') {
+      containedPoints++;
+    }
+  }
+
+  // Edge clearance & crossing check via SpatialIndex
+  const idx =
+    spatialIndex ||
+    (segments.length + points.length > 150
+      ? new SpatialIndex(segments, points)
+      : null);
+
+  let minClearance = Infinity;
+  let anyEdgeCrossed = false;
+
+  if (idx) {
     for (let i = 0; i < n; i++) {
       const e0 = poly[i];
       const e1 = poly[(i + 1) % n];
-      if (segmentsProperlyIntersect(a, b, e0, e1, 1e-8)) {
-        crossesEdge = true;
-        break;
+      const d = idx.minDistToSegment(e0, e1);
+      if (d < minClearance) minClearance = d;
+      if (d <= 1e-8 && !anyEdgeCrossed) {
+        if (idx.anySegmentProperlyIntersects(e0, e1, 1e-8)) {
+          anyEdgeCrossed = true;
+        }
       }
-      const d2 = segmentToSegmentDistSq(a, b, e0, e1);
-      if (d2 < minDistSq) minDistSq = d2;
     }
-    if (locA !== 'outside' && locB !== 'outside' && !crossesEdge) {
-      containedSegments++;
+  } else {
+    let minDistSq = Infinity;
+    for (let pIdx = 0; pIdx < points.length; pIdx++) {
+      const p = points[pIdx];
+      for (let i = 0; i < n; i++) {
+        const d2 = pointToSegDistSqXY(
+          p.x,
+          p.y,
+          slab.ax[i],
+          slab.ay[i],
+          slab.bx[i],
+          slab.by[i]
+        );
+        if (d2 < minDistSq) minDistSq = d2;
+      }
+    }
+    for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+      const [a, b] = segments[sIdx];
+      for (let i = 0; i < n; i++) {
+        const e0 = poly[i];
+        const e1 = poly[(i + 1) % n];
+        if (!anyEdgeCrossed && segmentsProperlyIntersect(a, b, e0, e1, 1e-8)) {
+          anyEdgeCrossed = true;
+        }
+        const d2 = segToSegDistSqXY(a.x, a.y, b.x, b.y, e0.x, e0.y, e1.x, e1.y);
+        if (d2 < minDistSq) minDistSq = d2;
+      }
+    }
+    minClearance = Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) : 0;
+  }
+
+  if (!Number.isFinite(minClearance)) minClearance = 0;
+
+  let containedSegments = 0;
+  if (!anyEdgeCrossed) {
+    for (let i = 0; i < segments.length; i++) {
+      const [a, b] = segments[i];
+      if (
+        pointInPolyFast(a.x, a.y, slab) !== 'outside' &&
+        pointInPolyFast(b.x, b.y, slab) !== 'outside'
+      ) {
+        containedSegments++;
+      }
+    }
+  } else {
+    for (let i = 0; i < segments.length; i++) {
+      const [a, b] = segments[i];
+      const locA = pointInPolyFast(a.x, a.y, slab);
+      const locB = pointInPolyFast(b.x, b.y, slab);
+      if (locA === 'outside' || locB === 'outside') continue;
+      let crosses = false;
+      for (let e = 0; e < n; e++) {
+        if (segmentsProperlyIntersect(a, b, poly[e], poly[(e + 1) % n], 1e-8)) {
+          crosses = true;
+          break;
+        }
+      }
+      if (!crosses) containedSegments++;
     }
   }
 
   const allPointsInside = containedPoints === points.length;
   const allSegmentsInside = containedSegments === segments.length;
-  const minClearance = Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) : 0;
   const bufferOk =
     requiredBuffer <= 0 || minClearance >= requiredBuffer - 1e-2;
 

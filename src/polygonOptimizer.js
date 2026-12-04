@@ -1,10 +1,10 @@
 /**
- * Minimum-area enclosing k-gon optimization:
+ * High-speed minimum-area enclosing k-gon optimization:
  *  - Convex mode: Minkowski buffer + Greedy edge elimination + Rotating Calipers OBB +
- *    multi-start support-function coordinate descent with golden-section search.
+ *    adaptive coordinate descent with golden-section search.
  *  - Tight-Fit (Concave) mode: OBB-aligned 2D Felzenszwalb-Huttenlocher Euclidean Distance
  *    Transform + MST component bridging + hole flood-fill + Marching Squares contour +
- *    topology- and containment-preserving simplification down to targetK vertices.
+ *    Min-Heap linked-list simplification with progressive history caching (OptimizerSession).
  */
 
 import { LocalProjection } from './geo.js';
@@ -26,6 +26,7 @@ import {
 
 const TWO_PI = Math.PI * 2;
 const GOLDEN_RATIO_INV = (Math.sqrt(5) - 1) / 2;
+export const MAX_VERTICES = 1000;
 
 function normalizeAngle(theta) {
   let a = theta % TWO_PI;
@@ -35,9 +36,8 @@ function normalizeAngle(theta) {
 
 /**
  * Expand a convex hull by rEff using Minkowski sum with a circumscribed regular 24-gon.
- * Every point on the circle of radius rEff lies strictly inside the 24-gon.
  */
-function buildBufferedConvexHull(h0, rEff) {
+export function buildBufferedConvexHull(h0, rEff) {
   if (!h0 || h0.length === 0) return [];
   const N = 24;
   const R = rEff / Math.cos(Math.PI / N);
@@ -46,20 +46,18 @@ function buildBufferedConvexHull(h0, rEff) {
     const a = (TWO_PI * i) / N;
     offsets.push({ x: R * Math.cos(a), y: R * Math.sin(a) });
   }
-  const cloud = [];
-  for (const p of h0) {
-    for (const o of offsets) {
-      cloud.push({ x: p.x + o.x, y: p.y + o.y });
+  const cloud = new Array(h0.length * N);
+  let idx = 0;
+  for (let i = 0; i < h0.length; i++) {
+    const p = h0[i];
+    for (let j = 0; j < N; j++) {
+      const o = offsets[j];
+      cloud[idx++] = { x: p.x + o.x, y: p.y + o.y };
     }
   }
   return convexHull(cloud);
 }
 
-/**
- * Given sorted outward normal angles thetas[0..k-1] and a convex hull H,
- * intersect consecutive supporting half-planes to form the enclosing convex k-gon.
- * Returns null if any consecutive angle gap >= pi or any edge vanishes/inverts.
- */
 function polygonFromNormals(hull, thetas) {
   const k = thetas.length;
   if (k < 3) return null;
@@ -80,7 +78,6 @@ function polygonFromNormals(hull, thetas) {
     ds[j] = maxD;
   }
 
-  // Check cyclic angle gaps
   for (let j = 0; j < k; j++) {
     const a0 = thetas[j];
     const a1 = thetas[(j + 1) % k];
@@ -106,7 +103,6 @@ function polygonFromNormals(hull, thetas) {
     };
   }
 
-  // Validate positive forward edge lengths so every edge actually supports the polygon
   for (let j = 0; j < k; j++) {
     const vPrev = poly[(j - 1 + k) % k];
     const vCurr = poly[j];
@@ -121,15 +117,10 @@ function polygonFromNormals(hull, thetas) {
   return { poly, area };
 }
 
-/**
- * Candidate A: Greedy edge elimination starting from the buffered convex hull H.
- * Repeatedly drops the edge whose removal adds the smallest exterior triangle.
- */
 function greedyEdgeEliminationNormals(hull, targetK) {
   const n = hull.length;
   if (n <= targetK) return null;
 
-  // Build initial list of edges with outward normals
   const edges = [];
   for (let i = 0; i < n; i++) {
     const a = hull[i];
@@ -138,7 +129,6 @@ function greedyEdgeEliminationNormals(hull, targetK) {
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy);
     if (len < 1e-12) continue;
-    // Outward normal for CCW polygon edge a -> b is (dy, -dx) / len
     const nx = dy / len;
     const ny = -dx / len;
     let maxD = -Infinity;
@@ -147,17 +137,15 @@ function greedyEdgeEliminationNormals(hull, targetK) {
       if (dot > maxD) maxD = dot;
     }
     edges.push({
-      theta: Math.atan2(ny, nx),
+      theta: normalizeAngle(Math.atan2(ny, nx)),
       nx,
       ny,
       d: maxD,
     });
   }
 
-  // Ensure strictly ascending order starting from smallest angle in (-pi, pi]
   edges.sort((a, b) => a.theta - b.theta);
-  const work = edges.map((e) => ({ ...e, theta: normalizeAngle(e.theta) }));
-  work.sort((a, b) => a.theta - b.theta);
+  const work = edges;
 
   const intersectLines = (e1, e2) => {
     const det = e1.nx * e2.ny - e1.ny * e2.nx;
@@ -202,10 +190,7 @@ function greedyEdgeEliminationNormals(hull, targetK) {
   return work.map((e) => e.theta);
 }
 
-/**
- * 1D Golden-Section Search minimizing fn(x) on [a, b].
- */
-function goldenSectionMinimize(fn, a, b, iters = 18) {
+function goldenSectionMinimize(fn, a, b, iters = 16) {
   let lo = a;
   let hi = b;
   let x1 = hi - GOLDEN_RATIO_INV * (hi - lo);
@@ -228,30 +213,22 @@ function goldenSectionMinimize(fn, a, b, iters = 18) {
       f2 = fn(x2);
     }
   }
-  const bestX = f1 < f2 ? x1 : x2;
-  const bestF = f1 < f2 ? f1 : f2;
-  return { x: bestX, f: bestF };
+  return f1 < f2 ? { x: x1, f: f1 } : { x: x2, f: f2 };
 }
 
-/**
- * Optimize a vector of k outward normal angles around a buffered convex hull H
- * using coordinate descent + golden-section search.
- */
-function optimizeNormalsCoordinateDescent(hull, initThetas) {
+function optimizeNormalsCoordinateDescent(hull, initThetas, maxPasses = 16) {
   const k = initThetas.length;
-  // Unwrap angles monotonically so theta[0] < theta[1] < ... < theta[k-1] < theta[0] + 2*pi
   const thetas = [...initThetas].map(normalizeAngle).sort((a, b) => a - b);
   let current = polygonFromNormals(hull, thetas);
   if (!current) return null;
 
-  for (let pass = 0; pass < 18; pass++) {
+  for (let pass = 0; pass < maxPasses; pass++) {
     const startArea = current.area;
 
     for (let j = 0; j < k; j++) {
       const prevAngle = j === 0 ? thetas[k - 1] - TWO_PI : thetas[j - 1];
       const nextAngle = j === k - 1 ? thetas[0] + TWO_PI : thetas[j + 1];
 
-      // Constraint: prevAngle < theta_j < nextAngle AND both gaps < pi - 1e-4
       const margin = 1e-4;
       const lo = Math.max(prevAngle + margin, nextAngle - (Math.PI - margin));
       const hi = Math.min(nextAngle - margin, prevAngle + (Math.PI - margin));
@@ -265,10 +242,8 @@ function optimizeNormalsCoordinateDescent(hull, initThetas) {
         return res ? res.area : Infinity;
       };
 
-      // Coarse 9-point scan across (lo, hi)
       const samples = 9;
       let bestSampleX = thetas[j];
-      // Unwrap current angle into [lo, hi]
       while (bestSampleX < prevAngle) bestSampleX += TWO_PI;
       while (bestSampleX > nextAngle) bestSampleX -= TWO_PI;
       let bestSampleF = current.area;
@@ -285,7 +260,7 @@ function optimizeNormalsCoordinateDescent(hull, initThetas) {
 
       const subLo = Math.max(lo, bestSampleX - step);
       const subHi = Math.min(hi, bestSampleX + step);
-      const refined = goldenSectionMinimize(evalTheta, subLo, subHi, 18);
+      const refined = goldenSectionMinimize(evalTheta, subLo, subHi, 16);
 
       const candVal = refined.f < bestSampleF ? refined.x : bestSampleX;
       const candArea = Math.min(refined.f, bestSampleF);
@@ -313,9 +288,14 @@ function optimizeNormalsCoordinateDescent(hull, initThetas) {
 /**
  * Compute an enclosing convex k-gon (vertices <= targetK) around points + buffer.
  */
-export function computeConvexEnclosingKgon(points, bufferMeters, targetK) {
-  const k = Math.max(3, Math.round(targetK));
-  const h0 = convexHull(points);
+export function computeConvexEnclosingKgon(
+  points,
+  bufferMeters,
+  targetK,
+  precomputed = null
+) {
+  const k = Math.max(3, Math.min(MAX_VERTICES, Math.round(targetK)));
+  const h0 = precomputed?.h0 || convexHull(points);
   const extent = h0.length >= 2 ? dist(h0[0], h0[Math.floor(h0.length / 2)]) : 0;
   const rEff =
     extent < 0.01 && bufferMeters <= 0 ? 5.0 : Math.max(bufferMeters, 0.05);
@@ -328,16 +308,20 @@ export function computeConvexEnclosingKgon(points, bufferMeters, targetK) {
 
   const candidates = [];
 
-  // Candidate A: Greedy edge elimination
   const greedyThetas = greedyEdgeEliminationNormals(bufferedHull, k);
   if (greedyThetas) {
     const res = polygonFromNormals(bufferedHull, greedyThetas);
     if (res) candidates.push({ tag: 'greedy', thetas: greedyThetas, ...res });
   }
 
-  // Candidate B: Rotating Calipers OBB for k = 4
+  // For high vertex counts (> 32), greedy edge elimination is already near-optimal and instantaneous
+  if (k > 32 && candidates.length > 0) {
+    const ccw = ensureCCW(candidates[0].poly);
+    return { poly: ccw, area: polygonArea(ccw), rEff };
+  }
+
   if (k === 4) {
-    const obb = minimumAreaOBB(h0);
+    const obb = precomputed?.obb || minimumAreaOBB(h0);
     const obbThetas = [
       obb.angle,
       obb.angle + Math.PI / 2,
@@ -350,9 +334,9 @@ export function computeConvexEnclosingKgon(points, bufferMeters, targetK) {
     if (res) candidates.push({ tag: 'obb', thetas: obbThetas, ...res });
   }
 
-  // Candidate C: 8 multi-start uniform angle families
-  for (let s = 0; s < 8; s++) {
-    const phase = (TWO_PI * s) / (8 * k);
+  const multiCount = k <= 24 ? 8 : 3;
+  for (let s = 0; s < multiCount; s++) {
+    const phase = (TWO_PI * s) / (multiCount * k);
     const thetas = [];
     for (let j = 0; j < k; j++) {
       thetas.push(normalizeAngle((TWO_PI * j) / k + phase));
@@ -362,7 +346,6 @@ export function computeConvexEnclosingKgon(points, bufferMeters, targetK) {
     if (res) candidates.push({ tag: `uniform-${s}`, thetas, ...res });
   }
 
-  // Pick top 3 candidates (always retaining greedy and obb if present)
   const prioritized = [];
   const greedyCand = candidates.find((c) => c.tag === 'greedy');
   const obbCand = candidates.find((c) => c.tag === 'obb');
@@ -377,19 +360,23 @@ export function computeConvexEnclosingKgon(points, bufferMeters, targetK) {
     prioritized.push(c);
   }
 
+  const maxPasses = k <= 12 ? 16 : k <= 24 ? 8 : 4;
   let best = null;
   for (const cand of prioritized) {
     if (!best || cand.area < best.area) {
       best = { poly: cand.poly, area: cand.area };
     }
-    const opt = optimizeNormalsCoordinateDescent(bufferedHull, cand.thetas);
+    const opt = optimizeNormalsCoordinateDescent(
+      bufferedHull,
+      cand.thetas,
+      maxPasses
+    );
     if (opt && (!best || opt.area < best.area)) {
       best = opt;
     }
   }
 
   if (!best) {
-    // Fallback to buffered hull (should never happen for valid k >= 3)
     const ccw = ensureCCW(bufferedHull);
     return { poly: ccw, area: polygonArea(ccw), rEff };
   }
@@ -400,13 +387,9 @@ export function computeConvexEnclosingKgon(points, bufferMeters, targetK) {
 
 /* ============================================================================
  * Tight-Fit (Concave) k-gon via 2D Felzenszwalb-Huttenlocher Squared EDT,
- * MST Bridging, Hole Flood-Fill, Marching Squares, and Exact Safe Simplification
+ * MST Bridging, Hole Flood-Fill, Marching Squares, and Min-Heap Simplifier
  * ========================================================================== */
 
-/**
- * Exact 1D Squared Euclidean Distance Transform (Felzenszwalb & Huttenlocher 2012).
- * Input f[0..n-1] (0 for seeds, INF for non-seeds), output d[0..n-1] in squared grid cells.
- */
 function edt1d(f, n, d, v, z) {
   let k = 0;
   v[0] = 0;
@@ -439,9 +422,6 @@ function edt1d(f, n, d, v, z) {
   }
 }
 
-/**
- * Exact 2D Euclidean Distance Transform in meters over boolean seed mask.
- */
 function computeEdt2D(seeds, width, height, cellSize) {
   const INF = 1e20;
   const total = width * height;
@@ -456,7 +436,6 @@ function computeEdt2D(seeds, width, height, cellSize) {
   const v = new Int32Array(maxDim);
   const z = new Float64Array(maxDim + 1);
 
-  // Transform along columns (y)
   for (let x = 0; x < width; x++) {
     for (let y = 0; y < height; y++) {
       f[y] = grid[y * width + x];
@@ -467,7 +446,6 @@ function computeEdt2D(seeds, width, height, cellSize) {
     }
   }
 
-  // Transform along rows (x)
   for (let y = 0; y < height; y++) {
     const rowOff = y * width;
     for (let x = 0; x < width; x++) {
@@ -482,9 +460,6 @@ function computeEdt2D(seeds, width, height, cellSize) {
   return grid;
 }
 
-/**
- * Rasterize a segment in grid coordinates (gx, gy) into boolean seeds array.
- */
 function rasterizeSegmentToSeeds(ax, ay, bx, by, width, height, seeds) {
   const len = Math.hypot(bx - ax, by - ay);
   const steps = Math.max(1, Math.ceil(len / 0.4));
@@ -498,10 +473,6 @@ function rasterizeSegmentToSeeds(ax, ay, bx, by, width, height, seeds) {
   }
 }
 
-/**
- * Find 4-connected components of `inside` mask and bridge disconnected islands
- * using Prim's MST over subsampled boundary cells.
- */
 function bridgeDisconnectedComponents(inside, width, height, seeds) {
   const total = width * height;
   const labels = new Int32Array(total);
@@ -569,7 +540,6 @@ function bridgeDisconnectedComponents(inside, width, height, seeds) {
       }
     }
 
-    // Subsample boundary cells up to 80 per component
     if (boundary.length > 80) {
       const step = boundary.length / 80;
       const sampled = [];
@@ -584,7 +554,6 @@ function bridgeDisconnectedComponents(inside, width, height, seeds) {
 
   if (components.length <= 1) return false;
 
-  // Prim's MST over components
   const numComp = components.length;
   const connected = new Uint8Array(numComp);
   connected[0] = 1;
@@ -643,9 +612,6 @@ function bridgeDisconnectedComponents(inside, width, height, seeds) {
   return true;
 }
 
-/**
- * Flood-fill exterior from grid boundary so interior holes are filled cleanly.
- */
 function fillInteriorHoles(distGrid, inside, width, height, thresholdR, cellSize) {
   const total = width * height;
   const exterior = new Uint8Array(total);
@@ -689,10 +655,6 @@ function fillInteriorHoles(distGrid, inside, width, height, thresholdR, cellSize
   return field;
 }
 
-/**
- * Extract closed iso-contour loops from scalar field `field <= level` via Marching Squares.
- * Uses linear edge interpolation and center-average saddle disambiguation.
- */
 function extractMarchingSquaresLoop(field, width, height, level) {
   const segments = [];
 
@@ -705,10 +667,10 @@ function extractMarchingSquaresLoop(field, width, height, level) {
 
   for (let y = 0; y < height - 1; y++) {
     for (let x = 0; x < width - 1; x++) {
-      const v0 = field[y * width + x]; // bottom-left (x, y)
-      const v1 = field[y * width + (x + 1)]; // bottom-right (x+1, y)
-      const v2 = field[(y + 1) * width + (x + 1)]; // top-right (x+1, y+1)
-      const v3 = field[(y + 1) * width + x]; // top-left (x, y+1)
+      const v0 = field[y * width + x];
+      const v1 = field[y * width + (x + 1)];
+      const v2 = field[(y + 1) * width + (x + 1)];
+      const v3 = field[(y + 1) * width + x];
 
       const b0 = v0 <= level ? 1 : 0;
       const b1 = v1 <= level ? 2 : 0;
@@ -793,7 +755,6 @@ function extractMarchingSquaresLoop(field, width, height, level) {
 
   if (segments.length === 0) return null;
 
-  // Chain segments into closed loops by snapped coordinate key
   const keyOf = (p) => `${Math.round(p.x * 1e5)},${Math.round(p.y * 1e5)}`;
   const adj = new Map();
   for (let i = 0; i < segments.length; i++) {
@@ -843,7 +804,6 @@ function extractMarchingSquaresLoop(field, width, height, level) {
 
   if (loops.length === 0) return null;
 
-  // Return largest-area loop in CCW order
   let bestLoop = null;
   let bestArea = -1;
   for (const loop of loops) {
@@ -857,18 +817,16 @@ function extractMarchingSquaresLoop(field, width, height, level) {
 }
 
 /**
- * Pre-decimate very long nearly-straight grid chains (collinear within 1e-6 * cellSize)
- * safely using SpatialIndex so Phase 1/2 starts from clean vertices.
+ * Fast pre-decimation of strictly collinear runs along the Marching Squares contour.
  */
 function decimateCollinearSafe(poly, spatialIndex, rEff) {
-  let pts = poly.slice();
-  if (pts.length <= 4) return pts;
+  if (poly.length <= 4) return poly;
   const out = [];
-  const n = pts.length;
+  const n = poly.length;
   for (let i = 0; i < n; i++) {
-    const prev = out.length > 0 ? out[out.length - 1] : pts[(i - 1 + n) % n];
-    const curr = pts[i];
-    const next = pts[(i + 1) % n];
+    const prev = out.length > 0 ? out[out.length - 1] : poly[(i - 1 + n) % n];
+    const curr = poly[i];
+    const next = poly[(i + 1) % n];
     const baseLenSq = distSq(prev, next);
     if (baseLenSq > 1e-12) {
       const area2 = Math.abs(cross(prev, curr, next));
@@ -876,292 +834,956 @@ function decimateCollinearSafe(poly, spatialIndex, rEff) {
       if (
         height < 1e-4 &&
         !spatialIndex.anyFeatureInTriangle(prev, curr, next) &&
-        spatialIndex.minDistToSegment(prev, next, rEff) >= rEff
+        spatialIndex.isSegmentClear(prev, next, rEff)
       ) {
         continue;
       }
     }
     out.push(curr);
   }
-  return out.length >= 3 ? out : pts;
+  return out.length >= 3 ? out : poly;
 }
 
 /**
- * Evaluate whether removing vertex `idx` (replacing vPrev -> vCurr -> vNext with vPrev -> vNext)
- * preserves polygon simplicity and optionally containment.
+ * Compact Binary Min-Heap ordered by `.cost`.
  */
-function canShortcutVertex(poly, idx, requireContainment, spatialIndex, rEff) {
-  const n = poly.length;
-  if (n <= 3) return false;
-  const iPrev = (idx - 1 + n) % n;
-  const iNext = (idx + 1) % n;
-  const vPrev = poly[iPrev];
-  const vCurr = poly[idx];
-  const vNext = poly[iNext];
-
-  // Ensure no other polygon vertex lies inside or on triangle (vPrev, vCurr, vNext)
-  for (let k = 0; k < n; k++) {
-    if (k === iPrev || k === idx || k === iNext) continue;
-    if (pointInTriangleInclusive(poly[k], vPrev, vCurr, vNext)) {
-      return false;
+class MinHeap {
+  constructor() {
+    this.items = [];
+  }
+  get size() {
+    return this.items.length;
+  }
+  push(item) {
+    const arr = this.items;
+    arr.push(item);
+    let i = arr.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (arr[p].cost <= arr[i].cost) break;
+      const tmp = arr[p];
+      arr[p] = arr[i];
+      arr[i] = tmp;
+      i = p;
     }
   }
-
-  // Ensure chord (vPrev, vNext) does not intersect or touch any non-adjacent polygon edge
-  for (let e = 0; e < n; e++) {
-    const eNext = (e + 1) % n;
-    if (
-      e === iPrev ||
-      e === idx ||
-      eNext === iPrev ||
-      eNext === idx ||
-      e === iNext ||
-      eNext === iNext
-    ) {
-      continue;
+  pop() {
+    const arr = this.items;
+    const top = arr[0];
+    const last = arr.pop();
+    if (arr.length > 0) {
+      arr[0] = last;
+      let i = 0;
+      const n = arr.length;
+      while (true) {
+        let best = i;
+        const l = i * 2 + 1;
+        const r = l + 1;
+        if (l < n && arr[l].cost < arr[best].cost) best = l;
+        if (r < n && arr[r].cost < arr[best].cost) best = r;
+        if (best === i) break;
+        const tmp = arr[i];
+        arr[i] = arr[best];
+        arr[best] = tmp;
+        i = best;
+      }
     }
-    if (segmentsIntersectOrTouch(vPrev, vNext, poly[e], poly[eNext], 1e-9)) {
-      return false;
-    }
+    return top;
   }
-
-  if (requireContainment) {
-    if (spatialIndex.anyFeatureInTriangle(vPrev, vCurr, vNext)) {
-      return false;
-    }
-    if (spatialIndex.minDistToSegment(vPrev, vNext, rEff) < rEff) {
-      return false;
-    }
-  }
-
-  return true;
 }
 
 /**
- * Evaluate whether convex edge (idx, idx+1) can be merged into intersection point v*
- * of forward ray (idx-1 -> idx) and backward ray (idx+2 -> idx+1), expanding outward.
+ * Build an O(M log M) Min-Heap linked-list simplification hierarchy from the initial
+ * Marching Squares contour down to 3 vertices, recording checkpoints & ops so any
+ * targetK in [3, M] can be queried in < 0.2 ms.
  */
-function evaluateConvexEdgeMerge(poly, idx) {
-  const n = poly.length;
-  if (n <= 4) return null;
-  const i0 = (idx - 1 + n) % n;
-  const i1 = idx;
-  const i2 = (idx + 1) % n;
-  const i3 = (idx + 2) % n;
+function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
+  const cleanPoly = decimateCollinearSafe(ensureCCW(initialPoly), spatialIndex, rEff);
+  const M = cleanPoly.length;
 
-  const p0 = poly[i0];
-  const p1 = poly[i1];
-  const p2 = poly[i2];
-  const p3 = poly[i3];
+  const xs = new Float64Array(M);
+  const ys = new Float64Array(M);
+  const prev = new Int32Array(M);
+  const next = new Int32Array(M);
+  const ver = new Int32Array(M);
+  const alive = new Uint8Array(M);
+  const eMinX = new Float64Array(M);
+  const eMaxX = new Float64Array(M);
+  const eMinY = new Float64Array(M);
+  const eMaxY = new Float64Array(M);
 
-  // Both corners should turn CCW (convex) or nearly straight
-  const d1x = p1.x - p0.x;
-  const d1y = p1.y - p0.y;
-  const d2x = p2.x - p3.x;
-  const d2y = p2.y - p3.y;
+  for (let i = 0; i < M; i++) {
+    xs[i] = cleanPoly[i].x;
+    ys[i] = cleanPoly[i].y;
+    prev[i] = (i - 1 + M) % M;
+    next[i] = (i + 1) % M;
+    alive[i] = 1;
+  }
 
-  // Solve p0 + t1 * d1 = p3 + t2 * d2 => t1 * d1 - t2 * d2 = p3 - p0
-  const det = -d1x * d2y + d1y * d2x;
-  if (Math.abs(det) <= 1e-9) return null;
+  const updateEdgeBox = (u) => {
+    const v = next[u];
+    const ax = xs[u];
+    const ay = ys[u];
+    const bx = xs[v];
+    const by = ys[v];
+    eMinX[u] = ax < bx ? ax : bx;
+    eMaxX[u] = ax > bx ? ax : bx;
+    eMinY[u] = ay < by ? ay : by;
+    eMaxY[u] = ay > by ? ay : by;
+  };
 
-  const rhsX = p3.x - p0.x;
-  const rhsY = p3.y - p0.y;
-  const t1 = (-rhsX * d2y + rhsY * d2x) / det;
-  const t2 = (d1x * rhsY - d1y * rhsX) / det;
+  for (let i = 0; i < M; i++) updateEdgeBox(i);
 
-  // v* must extend strictly past p1 (t1 > 1) and past p2 (t2 > 1)
-  if (t1 <= 1 + 1e-6 || t2 <= 1 + 1e-6) return null;
-  // Reject extreme needle spikes (> 25x edge length extension)
-  if (t1 > 25 || t2 > 25) return null;
+  let aliveCount = M;
+  let head = 0;
 
-  const vStar = { x: p0.x + t1 * d1x, y: p0.y + t1 * d1y };
-  // Must lie strictly on the exterior (right) side of edge (p1 -> p2) for CCW polygon:
-  // Wait: in CCW order p0 -> p1 -> p2 -> p3, exterior right side of p1->p2 has cross(p1, p2, vStar) < 0,
-  // equivalently cross(p1, vStar, p2) > 0!
-  const addedArea2 = cross(p1, vStar, p2);
-  if (addedArea2 <= 1e-12) return null;
+  const extractPolygonFromArrays = (cXs, cYs, cNext, cHead) => {
+    const out = [];
+    let cur = cHead;
+    do {
+      out.push({ x: cXs[cur], y: cYs[cur] });
+      cur = cNext[cur];
+    } while (cur !== cHead && out.length <= M);
+    return ensureCCW(out);
+  };
 
-  // No other polygon vertex inside triangle (p1, vStar, p2)
-  for (let k = 0; k < n; k++) {
-    if (k === i1 || k === i2) continue;
-    if (pointInTriangleInclusive(poly[k], p1, vStar, p2)) {
-      return null;
+  if (M <= 3) {
+    const snap = extractPolygonFromArrays(xs, ys, next, head);
+    return {
+      tightCount: snap.length,
+      getAtK: () => snap,
+    };
+  }
+
+  const canShortcutLinked = (u, requireContainment) => {
+    if (aliveCount <= 3) return false;
+    const uPrev = prev[u];
+    const uNext = next[u];
+
+    const vPrev = { x: xs[uPrev], y: ys[uPrev] };
+    const vCurr = { x: xs[u], y: ys[u] };
+    const vNext = { x: xs[uNext], y: ys[uNext] };
+
+    const tMinX = Math.min(vPrev.x, vCurr.x, vNext.x) - 1e-8;
+    const tMaxX = Math.max(vPrev.x, vCurr.x, vNext.x) + 1e-8;
+    const tMinY = Math.min(vPrev.y, vCurr.y, vNext.y) - 1e-8;
+    const tMaxY = Math.max(vPrev.y, vCurr.y, vNext.y) + 1e-8;
+
+    // 1. No other live vertex inside triangle (vPrev, vCurr, vNext)
+    for (let k = next[uNext]; k !== uPrev; k = next[k]) {
+      const kx = xs[k];
+      const ky = ys[k];
+      if (kx < tMinX || kx > tMaxX || ky < tMinY || ky > tMaxY) continue;
+      if (pointInTriangleInclusive({ x: kx, y: ky }, vPrev, vCurr, vNext)) {
+        return false;
+      }
+    }
+
+    // 2. Chord (vPrev, vNext) must not intersect/touch any non-adjacent edge
+    const cMinX = (vPrev.x < vNext.x ? vPrev.x : vNext.x) - 1e-8;
+    const cMaxX = (vPrev.x > vNext.x ? vPrev.x : vNext.x) + 1e-8;
+    const cMinY = (vPrev.y < vNext.y ? vPrev.y : vNext.y) - 1e-8;
+    const cMaxY = (vPrev.y > vNext.y ? vPrev.y : vNext.y) + 1e-8;
+
+    for (let e = next[uNext]; e !== prev[uPrev]; e = next[e]) {
+      if (
+        cMaxX < eMinX[e] ||
+        eMaxX[e] < cMinX ||
+        cMaxY < eMinY[e] ||
+        eMaxY[e] < cMinY
+      ) {
+        continue;
+      }
+      const en = next[e];
+      if (
+        segmentsIntersectOrTouch(
+          vPrev,
+          vNext,
+          { x: xs[e], y: ys[e] },
+          { x: xs[en], y: ys[en] },
+          1e-9
+        )
+      ) {
+        return false;
+      }
+    }
+
+    if (requireContainment) {
+      if (spatialIndex.anyFeatureInTriangle(vPrev, vCurr, vNext)) {
+        return false;
+      }
+      if (!spatialIndex.isSegmentClear(vPrev, vNext, rEff)) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+
+  const evaluateConvexEdgeMergeLinked = (u) => {
+    if (aliveCount <= 4) return null;
+    const i0 = prev[u];
+    const i1 = u;
+    const i2 = next[u];
+    const i3 = next[i2];
+
+    const p0x = xs[i0];
+    const p0y = ys[i0];
+    const p1x = xs[i1];
+    const p1y = ys[i1];
+    const p2x = xs[i2];
+    const p2y = ys[i2];
+    const p3x = xs[i3];
+    const p3y = ys[i3];
+
+    const d1x = p1x - p0x;
+    const d1y = p1y - p0y;
+    const d2x = p2x - p3x;
+    const d2y = p2y - p3y;
+
+    const det = -d1x * d2y + d1y * d2x;
+    if (Math.abs(det) <= 1e-9) return null;
+
+    const rhsX = p3x - p0x;
+    const rhsY = p3y - p0y;
+    const t1 = (-rhsX * d2y + rhsY * d2x) / det;
+    const t2 = (d1x * rhsY - d1y * rhsX) / det;
+
+    if (t1 <= 1 + 1e-6 || t2 <= 1 + 1e-6 || t1 > 25 || t2 > 25) return null;
+
+    const vx = p0x + t1 * d1x;
+    const vy = p0y + t1 * d1y;
+    const vStar = { x: vx, y: vy };
+    const p1 = { x: p1x, y: p1y };
+    const p2 = { x: p2x, y: p2y };
+
+    const addedArea2 = cross(p1, vStar, p2);
+    if (addedArea2 <= 1e-12) return null;
+
+    const tMinX = Math.min(p1x, vx, p2x) - 1e-8;
+    const tMaxX = Math.max(p1x, vx, p2x) + 1e-8;
+    const tMinY = Math.min(p1y, vy, p2y) - 1e-8;
+    const tMaxY = Math.max(p1y, vy, p2y) + 1e-8;
+
+    for (let k = next[i2]; k !== i1; k = next[k]) {
+      const kx = xs[k];
+      const ky = ys[k];
+      if (kx < tMinX || kx > tMaxX || ky < tMinY || ky > tMaxY) continue;
+      if (pointInTriangleInclusive({ x: kx, y: ky }, p1, vStar, p2)) {
+        return null;
+      }
+    }
+
+    const p0 = { x: p0x, y: p0y };
+    const p3 = { x: p3x, y: p3y };
+    const e1MinX = (p0x < vx ? p0x : vx) - 1e-8;
+    const e1MaxX = (p0x > vx ? p0x : vx) + 1e-8;
+    const e1MinY = (p0y < vy ? p0y : vy) - 1e-8;
+    const e1MaxY = (p0y > vy ? p0y : vy) + 1e-8;
+
+    const e2MinX = (p3x < vx ? p3x : vx) - 1e-8;
+    const e2MaxX = (p3x > vx ? p3x : vx) + 1e-8;
+    const e2MinY = (p3y < vy ? p3y : vy) - 1e-8;
+    const e2MaxY = (p3y > vy ? p3y : vy) + 1e-8;
+
+    const prevI0 = prev[i0];
+    for (let e = next[i3]; e !== i0; e = next[e]) {
+      const en = next[e];
+      const touches1 = e === i0 || e === i1 || en === i0 || e === prevI0;
+      if (
+        !touches1 &&
+        !(
+          e1MaxX < eMinX[e] ||
+          eMaxX[e] < e1MinX ||
+          e1MaxY < eMinY[e] ||
+          eMaxY[e] < e1MinY
+        )
+      ) {
+        if (
+          segmentsIntersectOrTouch(
+            p0,
+            vStar,
+            { x: xs[e], y: ys[e] },
+            { x: xs[en], y: ys[en] },
+            1e-9
+          )
+        ) {
+          return null;
+        }
+      }
+
+      const touches2 = e === i1 || e === i2 || e === i3 || en === i3;
+      if (
+        !touches2 &&
+        !(
+          e2MaxX < eMinX[e] ||
+          eMaxX[e] < e2MinX ||
+          e2MaxY < eMinY[e] ||
+          eMaxY[e] < e2MinY
+        )
+      ) {
+        if (
+          segmentsIntersectOrTouch(
+            vStar,
+            p3,
+            { x: xs[e], y: ys[e] },
+            { x: xs[en], y: ys[en] },
+            1e-9
+          )
+        ) {
+          return null;
+        }
+      }
+    }
+
+    return {
+      type: 'merge',
+      u: i1,
+      uNext: i2,
+      vx,
+      vy,
+      cost: 0.5 * addedArea2,
+      v0: ver[i0],
+      v1: ver[i1],
+      v2: ver[i2],
+      v3: ver[i3],
+    };
+  };
+
+  const computeMoveAtLinked = (u) => {
+    if (!alive[u] || aliveCount <= 3) return null;
+    const uPrev = prev[u];
+    const uNext = next[u];
+    const ax = xs[uPrev];
+    const ay = ys[uPrev];
+    const bx = xs[u];
+    const by = ys[u];
+    const cx = xs[uNext];
+    const cy = ys[uNext];
+
+    const c = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const dx = cx - ax;
+    const dy = cy - ay;
+    const baseLenSq = dx * dx + dy * dy;
+
+    let best = null;
+    const consider = (m) => {
+      if (m && (!best || m.cost < best.cost)) best = m;
+    };
+
+    if (Math.abs(c) < 1e-6 * Math.max(baseLenSq, 1)) {
+      if (canShortcutLinked(u, true)) {
+        consider({
+          type: 'remove',
+          u,
+          cost: 0,
+          requireContainment: true,
+          vPrev: ver[uPrev],
+          vCurr: ver[u],
+          vNext: ver[uNext],
+        });
+      } else if (c <= 0 && canShortcutLinked(u, false)) {
+        consider({
+          type: 'remove',
+          u,
+          cost: Math.max(0, -0.5 * c),
+          requireContainment: false,
+          vPrev: ver[uPrev],
+          vCurr: u ? ver[u] : ver[u],
+          vNext: ver[uNext],
+        });
+      }
+    } else if (c > 0) {
+      if (canShortcutLinked(u, true)) {
+        consider({
+          type: 'remove',
+          u,
+          cost: -0.5 * c,
+          requireContainment: true,
+          vPrev: ver[uPrev],
+          vCurr: ver[u],
+          vNext: ver[uNext],
+        });
+      }
+      consider(evaluateConvexEdgeMergeLinked(u));
+    } else {
+      if (canShortcutLinked(u, false)) {
+        consider({
+          type: 'remove',
+          u,
+          cost: -0.5 * c,
+          requireContainment: false,
+          vPrev: ver[uPrev],
+          vCurr: ver[u],
+          vNext: ver[uNext],
+        });
+      }
+    }
+    return best;
+  };
+
+  const heap = new MinHeap();
+  for (let i = 0; i < M; i++) {
+    const m = computeMoveAtLinked(i);
+    if (m) heap.push(m);
+  }
+
+  let tightSnapshot = null;
+  let tightCount = M;
+  const ops = [];
+  const checkpoints = [];
+  const checkpointStride = Math.max(12, Math.floor(M / 28));
+
+  const saveCheckpoint = () => {
+    checkpoints.push({
+      count: aliveCount,
+      head,
+      xs: xs.slice(),
+      ys: ys.slice(),
+      prev: prev.slice(),
+      next: next.slice(),
+      alive: alive.slice(),
+      opIndex: ops.length,
+    });
+  };
+
+  while (aliveCount > 3 && heap.size > 0) {
+    const m = heap.pop();
+    const u = m.u;
+    if (!alive[u]) continue;
+
+    if (m.type === 'remove') {
+      const uPrev = prev[u];
+      const uNext = next[u];
+      if (
+        ver[uPrev] !== m.vPrev ||
+        ver[u] !== m.vCurr ||
+        ver[uNext] !== m.vNext
+      ) {
+        continue;
+      }
+      // Re-validate right before commit in case a distant move affected simplicity
+      if (!canShortcutLinked(u, m.requireContainment)) {
+        const refreshed = computeMoveAtLinked(u);
+        if (refreshed) heap.push(refreshed);
+        continue;
+      }
+
+      if (!tightSnapshot && m.cost >= 0) {
+        tightSnapshot = extractPolygonFromArrays(xs, ys, next, head);
+        tightCount = aliveCount;
+        saveCheckpoint();
+      }
+
+      if (tightSnapshot) {
+        ops.push({ type: 'remove', u });
+      }
+
+      next[uPrev] = uNext;
+      prev[uNext] = uPrev;
+      alive[u] = 0;
+      aliveCount--;
+      if (head === u) head = uNext;
+      updateEdgeBox(uPrev);
+
+      if (tightSnapshot && aliveCount % checkpointStride === 0) {
+        saveCheckpoint();
+      }
+
+      const p2 = prev[uPrev];
+      const n2 = next[uNext];
+      ver[u]++;
+      ver[p2]++;
+      ver[uPrev]++;
+      ver[uNext]++;
+      ver[n2]++;
+
+      const m1 = computeMoveAtLinked(p2);
+      const m2 = computeMoveAtLinked(uPrev);
+      const m3 = computeMoveAtLinked(uNext);
+      const m4 = computeMoveAtLinked(n2);
+      if (m1) heap.push(m1);
+      if (m2) heap.push(m2);
+      if (m3) heap.push(m3);
+      if (m4) heap.push(m4);
+    } else if (m.type === 'merge') {
+      const i1 = u;
+      const i2 = next[i1];
+      if (i2 !== m.uNext || !alive[i2]) continue;
+      const i0 = prev[i1];
+      const i3 = next[i2];
+      if (
+        ver[i0] !== m.v0 ||
+        ver[i1] !== m.v1 ||
+        ver[i2] !== m.v2 ||
+        ver[i3] !== m.v3
+      ) {
+        continue;
+      }
+
+      // Re-validate merge simplicity right before commit
+      const recheck = evaluateConvexEdgeMergeLinked(i1);
+      if (!recheck) {
+        const refreshed = computeMoveAtLinked(i1);
+        if (refreshed) heap.push(refreshed);
+        continue;
+      }
+
+      if (!tightSnapshot) {
+        tightSnapshot = extractPolygonFromArrays(xs, ys, next, head);
+        tightCount = aliveCount;
+        saveCheckpoint();
+      }
+
+      ops.push({ type: 'merge', u: i1, uNext: i2, vx: recheck.vx, vy: recheck.vy });
+
+      xs[i1] = recheck.vx;
+      ys[i1] = recheck.vy;
+      next[i1] = i3;
+      prev[i3] = i1;
+      alive[i2] = 0;
+      aliveCount--;
+      if (head === i2) head = i1;
+      updateEdgeBox(i0);
+      updateEdgeBox(i1);
+
+      if (aliveCount % checkpointStride === 0) {
+        saveCheckpoint();
+      }
+
+      const prevI0 = prev[i0];
+      ver[i2]++;
+      ver[prevI0]++;
+      ver[i0]++;
+      ver[i1]++;
+      ver[i3]++;
+
+      const m1 = computeMoveAtLinked(prevI0);
+      const m2 = computeMoveAtLinked(i0);
+      const m3 = computeMoveAtLinked(i1);
+      const m4 = computeMoveAtLinked(i3);
+      if (m1) heap.push(m1);
+      if (m2) heap.push(m2);
+      if (m3) heap.push(m3);
+      if (m4) heap.push(m4);
     }
   }
 
-  // New edges (p0 -> vStar) and (vStar -> p3) must not intersect non-adjacent edges
-  for (let e = 0; e < n; e++) {
-    const eNext = (e + 1) % n;
-    // Skip edges touching i0, i1, i2, i3 appropriately
-    const touchesNew1 = e === i0 || e === i1 || eNext === i0 || e === (i0 - 1 + n) % n;
-    if (!touchesNew1 && segmentsIntersectOrTouch(p0, vStar, poly[e], poly[eNext], 1e-9)) {
-      return null;
-    }
-    const touchesNew2 = e === i1 || e === i2 || e === i3 || eNext === i3;
-    if (!touchesNew2 && segmentsIntersectOrTouch(vStar, p3, poly[e], poly[eNext], 1e-9)) {
-      return null;
-    }
+  if (!tightSnapshot) {
+    tightSnapshot = extractPolygonFromArrays(xs, ys, next, head);
+    tightCount = tightSnapshot.length;
+    saveCheckpoint();
   }
+  // Also save final checkpoint
+  saveCheckpoint();
 
   return {
-    type: 'merge',
-    idx: i1,
-    vStar,
-    cost: 0.5 * addedArea2,
+    tightCount,
+    minReachedCount: aliveCount,
+    getAtK: (targetK) => {
+      const k = Math.max(3, Math.round(targetK));
+      if (k >= tightCount) {
+        return tightSnapshot;
+      }
+      if (k < aliveCount) {
+        return null;
+      }
+
+      // Pick the checkpoint with smallest count >= k
+      let chosen = checkpoints[0];
+      for (let i = 1; i < checkpoints.length; i++) {
+        if (checkpoints[i].count >= k && checkpoints[i].count < chosen.count) {
+          chosen = checkpoints[i];
+        }
+      }
+
+      const cXs = chosen.xs.slice();
+      const cYs = chosen.ys.slice();
+      const cPrev = chosen.prev.slice();
+      const cNext = chosen.next.slice();
+      let curCount = chosen.count;
+      let curHead = chosen.head;
+
+      for (let i = chosen.opIndex; curCount > k && i < ops.length; i++) {
+        const op = ops[i];
+        if (op.type === 'remove') {
+          const ru = op.u;
+          const up = cPrev[ru];
+          const un = cNext[ru];
+          cNext[up] = un;
+          cPrev[un] = up;
+          if (curHead === ru) curHead = un;
+          curCount--;
+        } else if (op.type === 'merge') {
+          const ru = op.u;
+          const rn = op.uNext;
+          const r2 = cNext[rn];
+          cXs[ru] = op.vx;
+          cYs[ru] = op.vy;
+          cNext[ru] = r2;
+          cPrev[r2] = ru;
+          if (curHead === rn) curHead = ru;
+          curCount--;
+        }
+      }
+
+      return extractPolygonFromArrays(cXs, cYs, cNext, curHead);
+    },
   };
 }
 
 /**
- * Compute best valid reduction move centered at vertex/edge `idx` in `poly`.
+ * Compute initial OBB distance grid & Marching Squares contour, caching the base EDT
+ * across buffer changes inside `edtCache` when provided.
  */
-function computeMoveAt(poly, idx, spatialIndex, rEff) {
-  const n = poly.length;
-  const iPrev = (idx - 1 + n) % n;
-  const iNext = (idx + 1) % n;
-  const vPrev = poly[iPrev];
-  const vCurr = poly[idx];
-  const vNext = poly[iNext];
+function buildInitialContour(
+  segments,
+  points,
+  h0,
+  obb,
+  rEff,
+  spatialIndex,
+  edtCache = null
+) {
+  const W = obb.width;
+  const H = obb.height;
+  const maxDim = Math.max(W, H, rEff * 4, 1);
 
-  const c = cross(vPrev, vCurr, vNext);
-  const baseLenSq = distSq(vPrev, vNext);
+  let cellSize = maxDim / 260;
+  let basePad = Math.max(Math.min(maxDim * 0.18, 80), rEff) + 4 * cellSize;
+  let gridW = Math.ceil((W + 2 * basePad) / cellSize) + 2;
+  let gridH = Math.ceil((H + 2 * basePad) / cellSize) + 2;
 
-  let bestMove = null;
-  const consider = (m) => {
-    if (m && (!bestMove || m.cost < bestMove.cost)) {
-      bestMove = m;
-    }
-  };
+  if (gridW * gridH > 65000) {
+    const scale = Math.sqrt((gridW * gridH) / 65000);
+    cellSize *= scale;
+    basePad = Math.max(Math.min(maxDim * 0.18, 80), rEff) + 4 * cellSize;
+    gridW = Math.ceil((W + 2 * basePad) / cellSize) + 2;
+    gridH = Math.ceil((H + 2 * basePad) / cellSize) + 2;
+  }
 
-  if (Math.abs(c) < 1e-6 * Math.max(baseLenSq, 1)) {
-    // Near-collinear vertex
-    if (canShortcutVertex(poly, idx, true, spatialIndex, rEff)) {
-      consider({ type: 'remove', idx, cost: 0 });
-    } else if (c <= 0 && canShortcutVertex(poly, idx, false, spatialIndex, rEff)) {
-      consider({ type: 'remove', idx, cost: Math.max(0, -0.5 * c) });
-    }
-  } else if (c > 0) {
-    // Convex corner: try safe inward tightening first
-    if (canShortcutVertex(poly, idx, true, spatialIndex, rEff)) {
-      consider({ type: 'remove', idx, cost: -0.5 * c });
-    }
-    // Also evaluate convex edge merge of edge (idx, idx+1)
-    consider(evaluateConvexEdgeMerge(poly, idx));
+  let pad = basePad;
+  let baseSeeds;
+  let baseDistGrid;
+
+  if (edtCache && edtCache.baseDistGrid && rEff + 3 * edtCache.cellSize <= edtCache.pad) {
+    cellSize = edtCache.cellSize;
+    pad = edtCache.pad;
+    gridW = edtCache.gridW;
+    gridH = edtCache.gridH;
+    baseSeeds = edtCache.seeds;
+    baseDistGrid = edtCache.baseDistGrid;
   } else {
-    // Reflex corner (c < 0): chord (vPrev, vNext) expands polygon outward (cost = +area > 0)
-    if (canShortcutVertex(poly, idx, false, spatialIndex, rEff)) {
-      consider({ type: 'remove', idx, cost: -0.5 * c });
+    const seeds = new Uint8Array(gridW * gridH);
+    const invCell = 1 / cellSize;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      const dx = p.x - obb.origin.x;
+      const dy = p.y - obb.origin.y;
+      const u = dx * obb.ux + dy * obb.uy;
+      const v = dx * obb.vx + dy * obb.vy;
+      const ix = Math.round((u + pad) * invCell);
+      const iy = Math.round((v + pad) * invCell);
+      if (ix >= 0 && ix < gridW && iy >= 0 && iy < gridH) {
+        seeds[iy * gridW + ix] = 1;
+      }
+    }
+    for (let i = 0; i < segments.length; i++) {
+      const [a, b] = segments[i];
+      const dax = a.x - obb.origin.x;
+      const day = a.y - obb.origin.y;
+      const dbx = b.x - obb.origin.x;
+      const dby = b.y - obb.origin.y;
+      const gaX = (dax * obb.ux + day * obb.uy + pad) * invCell;
+      const gaY = (dax * obb.vx + day * obb.vy + pad) * invCell;
+      const gbX = (dbx * obb.ux + dby * obb.uy + pad) * invCell;
+      const gbY = (dbx * obb.vx + dby * obb.vy + pad) * invCell;
+      rasterizeSegmentToSeeds(gaX, gaY, gbX, gbY, gridW, gridH, seeds);
+    }
+
+    baseSeeds = seeds;
+    baseDistGrid = computeEdt2D(seeds, gridW, gridH, cellSize);
+    if (edtCache) {
+      edtCache.cellSize = cellSize;
+      edtCache.pad = pad;
+      edtCache.gridW = gridW;
+      edtCache.gridH = gridH;
+      edtCache.seeds = baseSeeds;
+      edtCache.baseDistGrid = baseDistGrid;
     }
   }
 
-  return bestMove;
+  let R = rEff + 0.85 * cellSize;
+  let distGrid = baseDistGrid;
+  const inside = new Uint8Array(gridW * gridH);
+  for (let i = 0; i < inside.length; i++) {
+    inside[i] = distGrid[i] <= R ? 1 : 0;
+  }
+
+  const bridgedSeeds = new Uint8Array(baseSeeds);
+  if (bridgeDisconnectedComponents(inside, gridW, gridH, bridgedSeeds)) {
+    distGrid = computeEdt2D(bridgedSeeds, gridW, gridH, cellSize);
+    for (let i = 0; i < inside.length; i++) {
+      inside[i] = distGrid[i] <= R ? 1 : 0;
+    }
+  }
+
+  const toLocal = (gx, gy) => {
+    const u = gx * cellSize - pad;
+    const v = gy * cellSize - pad;
+    return {
+      x: obb.origin.x + u * obb.ux + v * obb.vx,
+      y: obb.origin.y + u * obb.uy + v * obb.vy,
+    };
+  };
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const curInside = new Uint8Array(gridW * gridH);
+    for (let i = 0; i < curInside.length; i++) {
+      curInside[i] = distGrid[i] <= R ? 1 : 0;
+    }
+    const field = fillInteriorHoles(distGrid, curInside, gridW, gridH, R, cellSize);
+    const gridLoop = extractMarchingSquaresLoop(field, gridW, gridH, R);
+    if (gridLoop && gridLoop.length >= 3) {
+      const candidateLocal = ensureCCW(gridLoop.map((pt) => toLocal(pt.x, pt.y)));
+      const audit0 = verifyContainment(
+        candidateLocal,
+        segments,
+        points,
+        rEff - 1e-4,
+        spatialIndex
+      );
+      if (audit0.valid) {
+        return candidateLocal;
+      }
+    }
+    R += cellSize;
+  }
+
+  return null;
 }
 
 /**
- * Simplify simple CCW contour P down to <= targetK vertices while strictly maintaining
- * polygon simplicity and 100% feature containment + buffer clearance.
+ * Stateful optimization session that caches local projection, SpatialIndex,
+ * convex hull, OBB, base 2D EDT grid, and concave simplification hierarchy so
+ * dragging vertex or buffer sliders stays fast on 10,000+ point files.
  */
-function simplifyContourToK(initialPoly, segments, points, rEff, targetK) {
-  const spatialIndex = new SpatialIndex(segments, points);
-  let poly = decimateCollinearSafe(ensureCCW(initialPoly), spatialIndex, rEff);
-
-  if (poly.length <= targetK) {
-    return poly;
-  }
-
-  // Phase 1: Safe Inward Tightening (greedily trim convex ears that keep all features >= rEff inside)
-  while (poly.length > 3) {
-    const n = poly.length;
-    let bestIdx = -1;
-    let bestDelta = 0; // negative area change (most negative = largest shrinkage)
-
-    for (let i = 0; i < n; i++) {
-      const vPrev = poly[(i - 1 + n) % n];
-      const vCurr = poly[i];
-      const vNext = poly[(i + 1) % n];
-      const c = cross(vPrev, vCurr, vNext);
-      if (c <= 1e-12) continue;
-      const delta = -0.5 * c;
-      if (delta < bestDelta && canShortcutVertex(poly, i, true, spatialIndex, rEff)) {
-        bestDelta = delta;
-        bestIdx = i;
-      }
+export class OptimizerSession {
+  constructor(includedFeatures) {
+    if (!includedFeatures || includedFeatures.length === 0) {
+      throw new Error('No features are selected to enclose.');
     }
 
-    if (bestIdx === -1) break;
-    poly.splice(bestIdx, 1);
-  }
-
-  if (poly.length <= targetK) {
-    return poly;
-  }
-
-  // Phase 2: Exact Outward / Minimum-Area Reduction down to targetK
-  let moves = new Array(poly.length);
-  for (let i = 0; i < poly.length; i++) {
-    moves[i] = computeMoveAt(poly, i, spatialIndex, rEff);
-  }
-
-  while (poly.length > targetK) {
-    let bestPos = -1;
-    let bestMove = null;
-    for (let i = 0; i < moves.length; i++) {
-      const m = moves[i];
-      if (m && (!bestMove || m.cost < bestMove.cost)) {
-        bestMove = m;
-        bestPos = i;
+    const rawCoords = [];
+    for (const f of includedFeatures) {
+      for (const pl of f.polylines) {
+        for (const c of pl) rawCoords.push(c);
       }
+      for (const c of f.points) rawCoords.push(c);
     }
 
-    if (!bestMove) break;
+    if (rawCoords.length === 0) {
+      throw new Error('Selected features contain no valid coordinates.');
+    }
 
-    if (bestMove.type === 'remove') {
-      const nOld = poly.length;
-      poly.splice(bestPos, 1);
-      moves.splice(bestPos, 1);
-      const nNew = poly.length;
-      if (nNew <= targetK) break;
-      // Refresh affected local neighborhood around removal point
-      for (let d = -2; d <= 1; d++) {
-        const j = (bestPos + d + nNew) % nNew;
-        moves[j] = computeMoveAt(poly, j, spatialIndex, rEff);
+    this.featureCount = includedFeatures.length;
+    this.proj = new LocalProjection(rawCoords);
+    this.localSegments = [];
+    this.localPoints = [];
+    const seenPointKeys = new Set();
+
+    const addLocalPoint = (pt) => {
+      const key = `${Math.round(pt.x * 1e5)},${Math.round(pt.y * 1e5)}`;
+      if (!seenPointKeys.has(key)) {
+        seenPointKeys.add(key);
+        this.localPoints.push(pt);
       }
-      // Also guard if very small polygon
-      if (nOld <= 8) {
-        for (let j = 0; j < nNew; j++) {
-          moves[j] = computeMoveAt(poly, j, spatialIndex, rEff);
+    };
+
+    for (const f of includedFeatures) {
+      for (const pl of f.polylines) {
+        const projected = pl.map(([lon, lat]) => this.proj.toLocal(lon, lat));
+        for (let i = 0; i < projected.length; i++) {
+          addLocalPoint(projected[i]);
+          if (i + 1 < projected.length) {
+            const a = projected[i];
+            const b = projected[i + 1];
+            if (distSq(a, b) > 1e-12) {
+              this.localSegments.push([a, b]);
+            }
+          }
         }
       }
-    } else if (bestMove.type === 'merge') {
-      const nOld = poly.length;
-      const i1 = bestPos;
-      const i2 = (i1 + 1) % nOld;
-      poly[i1] = bestMove.vStar;
-      poly.splice(i2, 1);
-      moves.splice(i2, 1);
-      const nNew = poly.length;
-      if (nNew <= targetK) break;
-      const anchor = i2 < i1 ? i1 - 1 : i1;
-      for (let d = -2; d <= 2; d++) {
-        const j = (anchor + d + nNew) % nNew;
-        moves[j] = computeMoveAt(poly, j, spatialIndex, rEff);
-      }
-      if (nOld <= 10) {
-        for (let j = 0; j < nNew; j++) {
-          moves[j] = computeMoveAt(poly, j, spatialIndex, rEff);
-        }
+      for (const [lon, lat] of f.points) {
+        addLocalPoint(this.proj.toLocal(lon, lat));
       }
     }
+
+    this.spatialIndex = new SpatialIndex(this.localSegments, this.localPoints);
+    this.h0 = convexHull(this.localPoints);
+    this.obb = minimumAreaOBB(this.h0);
+    this.extent =
+      this.h0.length >= 2
+        ? dist(this.h0[0], this.h0[Math.floor(this.h0.length / 2)])
+        : 0;
+
+    this._edtCache = {};
+    this._hierarchyCache = new Map();
+    this._bufferedHullCache = new Map();
   }
 
-  return ensureCCW(poly);
+  _getEffectiveBuffer(bufferMeters) {
+    const buf = Math.max(0, Number.isFinite(bufferMeters) ? bufferMeters : 0);
+    return this.extent < 0.01 && buf <= 0 ? 5.0 : Math.max(buf, 0.05);
+  }
+
+  _getBufferedHull(rEff) {
+    const key = rEff.toFixed(4);
+    let hull = this._bufferedHullCache.get(key);
+    if (!hull) {
+      hull = ensureCCW(buildBufferedConvexHull(this.h0, rEff));
+      this._bufferedHullCache.set(key, hull);
+    }
+    return hull;
+  }
+
+  _getHierarchy(rEff) {
+    const key = rEff.toFixed(4);
+    if (this._hierarchyCache.has(key)) {
+      return this._hierarchyCache.get(key);
+    }
+    const contourLocal = buildInitialContour(
+      this.localSegments,
+      this.localPoints,
+      this.h0,
+      this.obb,
+      rEff,
+      this.spatialIndex,
+      this._edtCache
+    );
+    const hierarchy = contourLocal
+      ? buildSimplificationHierarchy(contourLocal, this.spatialIndex, rEff)
+      : null;
+    if (this._hierarchyCache.size >= 6) {
+      const oldest = this._hierarchyCache.keys().next().value;
+      this._hierarchyCache.delete(oldest);
+    }
+    this._hierarchyCache.set(key, hierarchy);
+    return hierarchy;
+  }
+
+  compute({ mode = 'concave', targetK = 12, bufferMeters = 5 } = {}) {
+    const t0 = performance.now();
+    const k = Math.max(3, Math.min(MAX_VERTICES, Math.round(targetK)));
+    const buf = Math.max(0, Number.isFinite(bufferMeters) ? bufferMeters : 0);
+    const rEff = this._getEffectiveBuffer(buf);
+
+    let finalLocal = null;
+    let finalVerification = null;
+    let usedFallback = false;
+    let convexPoly = null;
+    let convexArea = 0;
+
+    if (mode === 'convex' || k <= 3 || this.localPoints.length <= 2) {
+      const res = computeConvexEnclosingKgon(this.localPoints, buf, k, {
+        h0: this.h0,
+        obb: this.obb,
+      });
+      finalLocal = res.poly;
+      convexPoly = res.poly;
+      convexArea = res.area;
+      finalVerification = verifyContainment(
+        finalLocal,
+        this.localSegments,
+        this.localPoints,
+        Math.max(0, rEff - 1e-2),
+        this.spatialIndex
+      );
+    } else {
+      // Fast exact buffered convex hull for ghost comparison & area savings
+      const bufferedHull = this._getBufferedHull(rEff);
+      const bufferedHullArea = polygonArea(bufferedHull);
+      convexPoly = bufferedHull;
+      convexArea = bufferedHullArea;
+
+      const hierarchy = this._getHierarchy(rEff);
+      const candidate = hierarchy ? hierarchy.getAtK(k) : null;
+
+      if (candidate && candidate.length <= k) {
+        const candArea = polygonArea(candidate);
+        const audit = verifyContainment(
+          candidate,
+          this.localSegments,
+          this.localPoints,
+          Math.max(0, rEff - 1e-2),
+          this.spatialIndex
+        );
+        if (audit.valid && candArea < bufferedHullArea) {
+          finalLocal = candidate;
+          finalVerification = audit;
+        }
+      }
+
+      if (!finalLocal) {
+        const convexSafe = computeConvexEnclosingKgon(this.localPoints, buf, k, {
+          h0: this.h0,
+          obb: this.obb,
+        });
+        finalLocal = convexSafe.poly;
+        convexPoly = convexSafe.poly;
+        convexArea = convexSafe.area;
+        finalVerification = verifyContainment(
+          finalLocal,
+          this.localSegments,
+          this.localPoints,
+          Math.max(0, convexSafe.rEff - 1e-2),
+          this.spatialIndex
+        );
+        usedFallback = true;
+      }
+    }
+
+    const ringWgs84 = finalLocal.map((p) => this.proj.toWgs84(p.x, p.y));
+    const convexRingWgs84 = convexPoly.map((p) => this.proj.toWgs84(p.x, p.y));
+    const areaSqMeters = polygonArea(finalLocal);
+    const perimeterMeters = polygonPerimeter(finalLocal);
+    const savingsPercent =
+      convexArea > 0
+        ? Math.max(0, ((convexArea - areaSqMeters) / convexArea) * 100)
+        : 0;
+
+    return {
+      mode,
+      targetK: k,
+      requestedBufferMeters: buf,
+      effectiveBufferMeters: rEff,
+      ringLocal: finalLocal,
+      ringWgs84,
+      convexRingWgs84,
+      areaSqMeters,
+      perimeterMeters,
+      convexAreaSqMeters: convexArea,
+      savingsPercent,
+      usedConvexFallback: usedFallback,
+      verification: finalVerification,
+      inputCounts: {
+        features: this.featureCount,
+        segments: this.localSegments.length,
+        points: this.localPoints.length,
+      },
+      computeMs: performance.now() - t0,
+    };
+  }
 }
 
 /**
  * Compute tight-fit (potentially concave) enclosing k-gon around segments and points.
  */
 export function computeConcaveEnclosingKgon(segments, points, bufferMeters, targetK) {
-  const k = Math.max(3, Math.round(targetK));
-  const convexResult = computeConvexEnclosingKgon(points, bufferMeters, k);
+  const k = Math.max(3, Math.min(MAX_VERTICES, Math.round(targetK)));
+  const h0 = convexHull(points);
+  const obb = minimumAreaOBB(h0);
+  const convexResult = computeConvexEnclosingKgon(points, bufferMeters, k, { h0, obb });
   const rEff = convexResult.rEff;
 
   if (k <= 3 || points.length <= 2) {
@@ -1173,93 +1795,15 @@ export function computeConcaveEnclosingKgon(segments, points, bufferMeters, targ
     };
   }
 
-  const h0 = convexHull(points);
-  const obb = minimumAreaOBB(h0);
-  const W = obb.width;
-  const H = obb.height;
-  const maxDim = Math.max(W, H, rEff * 4, 1);
-
-  let cellSize = maxDim / 180;
-  let pad = rEff + 3.5 * cellSize;
-  let gridW = Math.ceil((W + 2 * pad) / cellSize) + 2;
-  let gridH = Math.ceil((H + 2 * pad) / cellSize) + 2;
-
-  if (gridW * gridH > 40000) {
-    const scale = Math.sqrt((gridW * gridH) / 40000);
-    cellSize *= scale;
-    pad = rEff + 3.5 * cellSize;
-    gridW = Math.ceil((W + 2 * pad) / cellSize) + 2;
-    gridH = Math.ceil((H + 2 * pad) / cellSize) + 2;
-  }
-
-  const toGrid = (p) => {
-    const dx = p.x - obb.origin.x;
-    const dy = p.y - obb.origin.y;
-    const u = dx * obb.ux + dy * obb.uy;
-    const v = dx * obb.vx + dy * obb.vy;
-    return {
-      gx: (u + pad) / cellSize,
-      gy: (v + pad) / cellSize,
-    };
-  };
-
-  const toLocal = (gx, gy) => {
-    const u = gx * cellSize - pad;
-    const v = gy * cellSize - pad;
-    return {
-      x: obb.origin.x + u * obb.ux + v * obb.vx,
-      y: obb.origin.y + u * obb.uy + v * obb.vy,
-    };
-  };
-
-  const seeds = new Uint8Array(gridW * gridH);
-  for (const p of points) {
-    const { gx, gy } = toGrid(p);
-    const ix = Math.round(gx);
-    const iy = Math.round(gy);
-    if (ix >= 0 && ix < gridW && iy >= 0 && iy < gridH) {
-      seeds[iy * gridW + ix] = 1;
-    }
-  }
-  for (const [a, b] of segments) {
-    const ga = toGrid(a);
-    const gb = toGrid(b);
-    rasterizeSegmentToSeeds(ga.gx, ga.gy, gb.gx, gb.gy, gridW, gridH, seeds);
-  }
-
-  let R = rEff + 0.85 * cellSize;
-  let distGrid = computeEdt2D(seeds, gridW, gridH, cellSize);
-  let inside = new Uint8Array(gridW * gridH);
-  for (let i = 0; i < inside.length; i++) {
-    inside[i] = distGrid[i] <= R ? 1 : 0;
-  }
-
-  if (bridgeDisconnectedComponents(inside, gridW, gridH, seeds)) {
-    distGrid = computeEdt2D(seeds, gridW, gridH, cellSize);
-    for (let i = 0; i < inside.length; i++) {
-      inside[i] = distGrid[i] <= R ? 1 : 0;
-    }
-  }
-
-  let contourLocal = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const curInside = new Uint8Array(gridW * gridH);
-    for (let i = 0; i < curInside.length; i++) {
-      curInside[i] = distGrid[i] <= R ? 1 : 0;
-    }
-    const field = fillInteriorHoles(distGrid, curInside, gridW, gridH, R, cellSize);
-    const gridLoop = extractMarchingSquaresLoop(field, gridW, gridH, R);
-    if (gridLoop && gridLoop.length >= 3) {
-      const candidateLocal = ensureCCW(gridLoop.map((pt) => toLocal(pt.x, pt.y)));
-      const audit0 = verifyContainment(candidateLocal, segments, points, rEff - 1e-4);
-      if (audit0.valid) {
-        contourLocal = candidateLocal;
-        break;
-      }
-    }
-    R += cellSize;
-  }
-
+  const spatialIndex = new SpatialIndex(segments, points);
+  const contourLocal = buildInitialContour(
+    segments,
+    points,
+    h0,
+    obb,
+    rEff,
+    spatialIndex
+  );
   if (!contourLocal) {
     return {
       ...convexResult,
@@ -1269,20 +1813,32 @@ export function computeConcaveEnclosingKgon(segments, points, bufferMeters, targ
     };
   }
 
-  const simplified = simplifyContourToK(contourLocal, segments, points, rEff, k);
-  const finalAudit = verifyContainment(simplified, segments, points, rEff - 1e-3);
-  const simplifiedArea = polygonArea(simplified);
-
-  if (
-    !finalAudit.valid ||
-    simplified.length > k ||
-    simplifiedArea >= convexResult.area
-  ) {
+  const hierarchy = buildSimplificationHierarchy(contourLocal, spatialIndex, rEff);
+  const simplified = hierarchy.getAtK(k);
+  if (!simplified || simplified.length > k) {
     return {
       ...convexResult,
       convexArea: convexResult.area,
       convexPoly: convexResult.poly,
-      usedConvexFallback: simplifiedArea >= convexResult.area && finalAudit.valid ? false : true,
+      usedConvexFallback: true,
+    };
+  }
+
+  const finalAudit = verifyContainment(
+    simplified,
+    segments,
+    points,
+    rEff - 1e-3,
+    spatialIndex
+  );
+  const simplifiedArea = polygonArea(simplified);
+
+  if (!finalAudit.valid || simplifiedArea >= convexResult.area) {
+    return {
+      ...convexResult,
+      convexArea: convexResult.area,
+      convexPoly: convexResult.poly,
+      usedConvexFallback: !(simplifiedArea >= convexResult.area && finalAudit.valid),
     };
   }
 
@@ -1297,134 +1853,12 @@ export function computeConcaveEnclosingKgon(segments, points, bufferMeters, targ
 }
 
 /**
- * Top-level entry point: takes included KML features and computes the verified
- * enclosing polygon in both local ENU meters and WGS84 [lon, lat] degrees.
- *
- * @param {Array} includedFeatures
- * @param {{ mode?: 'concave'|'convex', targetK?: number, bufferMeters?: number }} options
+ * Top-level one-shot helper wrapping OptimizerSession.
  */
 export function computeBoundingPolygon(
   includedFeatures,
   { mode = 'concave', targetK = 12, bufferMeters = 5 } = {}
 ) {
-  if (!includedFeatures || includedFeatures.length === 0) {
-    throw new Error('No features are selected to enclose.');
-  }
-
-  const rawCoords = [];
-  for (const f of includedFeatures) {
-    for (const pl of f.polylines) {
-      for (const c of pl) rawCoords.push(c);
-    }
-    for (const c of f.points) rawCoords.push(c);
-  }
-
-  if (rawCoords.length === 0) {
-    throw new Error('Selected features contain no valid coordinates.');
-  }
-
-  const proj = new LocalProjection(rawCoords);
-  const localSegments = [];
-  const localPoints = [];
-  const seenPointKeys = new Set();
-
-  const addLocalPoint = (pt) => {
-    const key = `${Math.round(pt.x * 1e5)},${Math.round(pt.y * 1e5)}`;
-    if (!seenPointKeys.has(key)) {
-      seenPointKeys.add(key);
-      localPoints.push(pt);
-    }
-  };
-
-  for (const f of includedFeatures) {
-    for (const pl of f.polylines) {
-      const projected = pl.map(([lon, lat]) => proj.toLocal(lon, lat));
-      for (let i = 0; i < projected.length; i++) {
-        addLocalPoint(projected[i]);
-        if (i + 1 < projected.length) {
-          const a = projected[i];
-          const b = projected[i + 1];
-          if (distSq(a, b) > 1e-12) {
-            localSegments.push([a, b]);
-          }
-        }
-      }
-    }
-    for (const [lon, lat] of f.points) {
-      addLocalPoint(proj.toLocal(lon, lat));
-    }
-  }
-
-  const k = Math.max(3, Math.min(100, Math.round(targetK)));
-  const buf = Math.max(0, Number.isFinite(bufferMeters) ? bufferMeters : 0);
-
-  let result;
-  if (mode === 'convex') {
-    const res = computeConvexEnclosingKgon(localPoints, buf, k);
-    result = {
-      ...res,
-      convexArea: res.area,
-      convexPoly: res.poly,
-      usedConvexFallback: false,
-    };
-  } else {
-    result = computeConcaveEnclosingKgon(localSegments, localPoints, buf, k);
-  }
-
-  const polyLocal = ensureCCW(result.poly);
-  const verification = verifyContainment(
-    polyLocal,
-    localSegments,
-    localPoints,
-    Math.max(0, result.rEff - 1e-2)
-  );
-
-  // Absolute safety net: if anything ever failed verification, fall back to convex hull buffer
-  let finalLocal = polyLocal;
-  let finalVerification = verification;
-  let usedFallback = result.usedConvexFallback;
-
-  if (!finalVerification.valid) {
-    const convexSafe = computeConvexEnclosingKgon(localPoints, buf, k);
-    finalLocal = ensureCCW(convexSafe.poly);
-    finalVerification = verifyContainment(
-      finalLocal,
-      localSegments,
-      localPoints,
-      Math.max(0, convexSafe.rEff - 1e-2)
-    );
-    usedFallback = true;
-  }
-
-  const ringWgs84 = finalLocal.map((p) => proj.toWgs84(p.x, p.y));
-  const convexRingWgs84 = result.convexPoly.map((p) => proj.toWgs84(p.x, p.y));
-  const areaSqMeters = polygonArea(finalLocal);
-  const perimeterMeters = polygonPerimeter(finalLocal);
-  const convexAreaSqMeters = result.convexArea;
-  const savingsPercent =
-    convexAreaSqMeters > 0
-      ? Math.max(0, ((convexAreaSqMeters - areaSqMeters) / convexAreaSqMeters) * 100)
-      : 0;
-
-  return {
-    mode,
-    targetK: k,
-    requestedBufferMeters: buf,
-    effectiveBufferMeters: result.rEff,
-    ringLocal: finalLocal,
-    ringWgs84,
-    convexRingWgs84,
-    areaSqMeters,
-    perimeterMeters,
-    convexAreaSqMeters,
-    savingsPercent,
-    usedConvexFallback: usedFallback,
-    verification: finalVerification,
-    projection: proj,
-    inputCounts: {
-      features: includedFeatures.length,
-      segments: localSegments.length,
-      points: localPoints.length,
-    },
-  };
+  const session = new OptimizerSession(includedFeatures);
+  return session.compute({ mode, targetK, bufferMeters });
 }
