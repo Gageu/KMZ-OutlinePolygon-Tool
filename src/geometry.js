@@ -547,15 +547,15 @@ export class SpatialIndex {
     const width = Math.max(maxX - minX, 1);
     const height = Math.max(maxY - minY, 1);
     const totalItems = Math.max(1, nSegs + nPts);
-    const targetMaxCells = Math.max(8, Math.min(128, Math.round(Math.sqrt(totalItems) * 1.4)));
+    const targetMaxCells = Math.max(8, Math.min(256, Math.round(Math.sqrt(totalItems) * 2.2)));
     const cellSize = Math.max(width / targetMaxCells, height / targetMaxCells, 1e-3);
 
     this.cellSize = cellSize;
     this.invCellSize = 1 / cellSize;
     this.minX = minX;
     this.minY = minY;
-    this.gridW = Math.max(1, Math.min(128, Math.ceil(width / cellSize) + 1));
-    this.gridH = Math.max(1, Math.min(128, Math.ceil(height / cellSize) + 1));
+    this.gridW = Math.max(1, Math.min(256, Math.ceil(width / cellSize) + 1));
+    this.gridH = Math.max(1, Math.min(256, Math.ceil(height / cellSize) + 1));
 
     const numCells = this.gridW * this.gridH;
     const ptCounts = new Int32Array(numCells);
