@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "figure": {
+    "title": "Existing Land Uses",
+    "number": "1",
+    "date": "",
+    "credit": "",
+    "format": "letter",
+    "frame": {
+      "name": "Report exhibit",
+      "font": "Arial",
+      "accent": "#163b57",
+      "elements": [
+        {
+          "type": "text",
+          "rect": [
+            5,
+            1.6,
+            90,
+            3.5
+          ],
+          "text": "{{project}}",
+          "align": "center",
+          "size": 22,
+          "bold": true
+        },
+        {
+          "type": "text",
+          "rect": [
+            5,
+            5,
+            90,
+            2.8
+          ],
+          "text": "Environmental review",
+          "align": "center",
+          "size": 17
+        },
+        {
+          "type": "box",
+          "rect": [
+            3,
+            8.8,
+            94,
+            76.8
+          ]
+        },
+        {
+          "type": "map",
+          "rect": [
+            3.2,
+            9.1,
+            93.6,
+            76.2
+          ]
+        },
+        {
+          "type": "logo",
+          "rect": [
+            3,
+            86.6,
+            15,
+            8.6
+          ]
+        },
+        {
+          "type": "legend",
+          "rect": [
+            20,
+            86.6,
+            46,
+            8.6
+          ],
+          "columns": 2,
+          "size": 15
+        },
+        {
+          "type": "text",
+          "rect": [
+            68,
+            86,
+            29,
+            4
+          ],
+          "text": "Figure {{figure}}",
+          "align": "right",
+          "bold": true,
+          "size": 22
+        },
+        {
+          "type": "text",
+          "rect": [
+            68,
+            90.2,
+            29,
+            5
+          ],
+          "text": "{{title}}",
+          "align": "right",
+          "size": 19
+        }
+      ]
+    }
+  },
+  "doc": {
+    "title": "Environmental review memo",
+    "sections": [
+      {
+        "heading": "Project overview",
+        "kind": "text",
+        "text": "{{project}} · {{location}}\nReview area {{area}}"
+      },
+      {
+        "heading": "Project setting",
+        "kind": "map",
+        "text": ""
+      },
+      {
+        "heading": "Screening observations",
+        "kind": "results",
+        "text": ""
+      },
+      {
+        "heading": "Data sources",
+        "kind": "sources",
+        "text": ""
+      },
+      {
+        "heading": "Next steps",
+        "kind": "text",
+        "text": ""
+      }
+    ]
+  }
+}

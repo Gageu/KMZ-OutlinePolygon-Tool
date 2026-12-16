@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "figure": {
+    "title": "Site Plan",
+    "number": "1",
+    "date": "",
+    "credit": "",
+    "format": "letter",
+    "frame": {
+      "name": "Full sheet",
+      "font": "Georgia",
+      "accent": "#283e39",
+      "elements": [
+        {
+          "type": "text",
+          "text": "Figure {{figure}} · {{title}}",
+          "rect": [
+            3,
+            1,
+            94,
+            6
+          ],
+          "align": "right",
+          "size": 24,
+          "bold": true
+        },
+        {
+          "type": "map",
+          "rect": [
+            3,
+            8,
+            94,
+            88
+          ]
+        }
+      ]
+    },
+    "legend": false
+  },
+  "doc": {
+    "title": "Environmental review memo",
+    "sections": [
+      {
+        "heading": "Project overview",
+        "kind": "text",
+        "text": "{{project}} · {{location}}\nReview area {{area}}"
+      },
+      {
+        "heading": "Project setting",
+        "kind": "map",
+        "text": ""
+      },
+      {
+        "heading": "Screening observations",
+        "kind": "results",
+        "text": ""
+      },
+      {
+        "heading": "Data sources",
+        "kind": "sources",
+        "text": ""
+      },
+      {
+        "heading": "Next steps",
+        "kind": "text",
+        "text": ""
+      }
+    ]
+  }
+}

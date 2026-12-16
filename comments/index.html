@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Public comments · NEPA / SEPA</title>
+    <link rel="icon" href="../mark.svg" />
+    <link rel="stylesheet" href="../styles.css" />
+    <link rel="stylesheet" href="./review.css" />
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="../"><img src="../mark.svg" width="38" alt="" />NEPA / SEPA</a>
+      <h1>Comment review</h1>
+      <span class="badge" id="mode" hidden></span>
+      <div class="actions">
+        <small id="saved" role="status">Local only</small>
+        <button class="outline" id="open" disabled><i data-i="folder"></i>Open batch</button>
+        <button class="primary" id="export" title="Save the approved PDFs into an empty folder" disabled>
+          <i data-i="download"></i>Save approved
+        </button>
+      </div>
+    </header>
+    <div id="alert" role="alert" hidden></div>
+    <section id="welcome">
+      <div>
+        <h2>Review handwritten assignments</h2>
+        <p>
+          Compare each scanned comment with its original Outlook message. Check the marked lines and
+          assignment numbers before saving approved PDFs.
+        </p>
+        <div id="boot">Loading local tools…</div>
+        <label class="check"
+          ><input id="sampleCodes" type="checkbox" />Include firm codes in the sample</label
+        >
+        <div class="line" id="start" hidden>
+          <button id="begin" class="primary"><i data-i="folder"></i>Choose folders</button>
+          <button id="sample" class="outline">Try 3 sample comments<i data-i="right"></i></button>
+        </div>
+        <p class="hint">
+          Files stay on this computer. Use desktop Chrome or Edge to save a batch to a folder.
+        </p>
+      </div>
+      <img
+        src="./samples/Comment-001.png"
+        alt="Fictional comment with three handwritten margin assignments"
+      />
+    </section>
+    <dialog id="folders">
+      <form>
+        <h2>Open a local batch</h2>
+        <p>
+          Select the folders containing the original messages and marked scans. They can be the same folder.
+          Subfolders are included.
+        </p>
+        <label
+          >Outlook messages (.msg)<input type="file" id="messages" webkitdirectory multiple required
+        /></label>
+        <label
+          >Scanned comments (.pdf)<input type="file" id="scans" webkitdirectory multiple required
+        /></label>
+        <label class="check"
+          ><input id="includeCodes" type="checkbox" />Include firm abbreviations in drafts and exports</label
+        >
+        <p class="hint">
+          Leave unchecked for numbers only. Each mode has separate approvals. This setting applies only to
+          margin marks. Original message text is unchanged.
+        </p>
+        <p>
+          One PDF per comment, with all pages together. The digital copy uses message headers and plain text.
+          Attachments and rich formatting are excluded. Save approved copies to an empty folder outside the
+          inputs.
+        </p>
+        <p class="hint">
+          Reopen the same folders here to resume. This browser stores review choices, filenames, recognition
+          results and notes locally. Clearing site data removes them.
+        </p>
+        <div class="end">
+          <button type="button" id="cancel">Cancel</button><button class="primary">Start review</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="workspaceReview" hidden>
+      <div id="queue" class="line">
+        <select id="filter" aria-label="Filter comments"></select>
+        <button id="prev" aria-label="Previous comment" title="Previous comment (Alt + left)">
+          <i data-i="right"></i>
+        </button>
+        <select id="jump" aria-label="Jump to scan"></select>
+        <button id="next" aria-label="Next comment" title="Next comment (Alt + right)">
+          <i data-i="right"></i>
+        </button>
+        <div id="progress"></div>
+        <div class="line zoom">
+          <button id="minus" aria-label="Zoom out"><i data-i="minus"></i></button>
+          <button id="fit" title="Fit width">100%</button>
+          <button id="plus" aria-label="Zoom in"><i data-i="plus"></i></button>
+        </div>
+      </div>
+      <div id="compare">
+        <section class="pane">
+          <div class="paneHead">
+            <i data-i="scan"></i><strong>Original scan</strong><span id="scanPages"></span>
+          </div>
+          <div id="source" class="scroll"></div>
+        </section>
+        <section class="pane">
+          <div class="paneHead">
+            <i data-i="doc"></i><strong>Digital copy</strong><span id="draftPages"></span>
+          </div>
+          <div id="draft" class="scroll"></div>
+        </section>
+        <section id="review">
+          <div id="details">
+            <div class="line">
+              <h2>Review</h2>
+              <span class="badge" id="status"></span>
+            </div>
+            <label>Original message<select id="pair"></select></label>
+            <p id="info" class="hint"></p>
+            <div class="line">
+              <h2>Assignments</h2>
+              <button id="add" class="outline"><i data-i="plus"></i>Add</button>
+            </div>
+            <p class="hint" id="tip">
+              Click or drag across digital lines to add a mark. Select a range below to locate it.
+            </p>
+            <div id="marks"></div>
+            <p class="warning" id="warning"></p>
+            <label
+              >Follow-up notes<textarea rows="2" id="notes" placeholder="What needs another look?"></textarea>
+            </label>
+          </div>
+          <div id="decision">
+            <label class="check"
+              ><input type="checkbox" id="checked" />I verified the message, all pages and every
+              assignment.</label
+            >
+            <button class="primary wide" id="approve"><i data-i="check"></i>Approve &amp; next</button>
+            <button class="outline wide" id="flag">Flag for follow-up &amp; next</button>
+          </div>
+        </section>
+      </div>
+    </div>
+    <dialog id="busy">
+      <h2 id="activity"></h2>
+      <p id="step"></p>
+    </dialog>
+    <script type="module" src="./boot.js"></script>
+  </body>
+</html>

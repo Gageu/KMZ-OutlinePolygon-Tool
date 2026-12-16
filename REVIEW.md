@@ -1,0 +1,16 @@
+# Review references and map checkpoint
+
+## Where to resume
+
+The local editor, query exports, reference screening and draft composer are connected. See the [template guide](templates/README.md). Browser checks covered the sample, a narrow viewport, vicinity template import, freezing a figure, Word download and the USFWS wetlands request. The downloaded Word package was readable with an embedded map. Next verify the newest local raster and topo capture paths, real project round-trips, logo and inset placement, print dimensions, and service limits. The supplied figure examples are private references and are not shipped with the app.
+
+## Agency starting points
+
+- **Washington SEPA** — Check the entire proposal, exemptions, lead agency, prior reviews, likely impacts and mitigation. The lead agency handles the threshold determination. Use its current form and notice procedures. See [RCW 43.21C](https://app.leg.wa.gov/RCW/default.aspx?cite=43.21C), [Ecology’s handbook](https://apps.ecology.wa.gov/publications/documents/2506009.pdf), [checklist](https://app.leg.wa.gov/Wac/default.aspx?cite=197-11-960) and [SEPA Register](https://apps.ecology.wa.gov/separ/Main/SEPA/Search.aspx).
+- **Federal NEPA** — Identify the federal action and decision maker. Confirm the applicable review path with that agency using the [statute](https://nepa.gov/law-and-guidance/law), [agency procedures](https://nepa.gov/agency-nepa-implementation/agency-nepa-procedures-and-contacts) and [process diagram](https://nepa.gov/sites/default/files/documents/THE%20NEPA%20PROCESS-Jan2026.pdf). Check the [history of rescinded CEQ regulations](https://nepa.gov/additional-resources/history-ceqs-nepa-regulations) when reading older examples.
+- **Joint work** — Confirm whether existing analysis can be adopted under [WAC 197-11-610](https://app.leg.wa.gov/wAC/default.aspx?cite=197-11-610). Keep separate records of each agency’s decisions.
+- **Evidence** — The Resources tab links to screening portals. Also check [Washington geology and hazards](https://dnr.wa.gov/washington-geological-survey/publications-and-data/geologic-information-portal), [Ecology cleanup records](https://apps.ecology.wa.gov/cleanupsearch) and [DAHP access requirements](https://dahp.wa.gov/project-review/wisaard-washington-information-system-for-architectural-and-archaeological-records-data). Record source, date, coverage, uncertainty and follow-up. Verify local rules and consultation needs independently.
+
+## Public planning examples
+
+The [consultant profile](https://eaest.com/about/) and [natural resources practice](https://eaest.com/service/natural-resources-management/) describe work across planning, science and permitting. The [Seattle floodplain amendments checklist](https://seattle.gov/documents/departments/sdci/codes/changestocodes/floodplain%20regulations/2024floodplainreglationssepachecklist.pdf) pairs citywide maps with numbered focus-area figures and sources. The [Port Orchard Downtown Subarea Plan EIS](https://www.ezview.wa.gov/Portals/_1976/Documents/Planned-Draft/Port%20Orchard_Downtown%20Subarea%20Plan%20EIS_Final%20Draft.pdf) identifies the city lead and consultant roles. Use these for presentation patterns only. No agency decision is automated.

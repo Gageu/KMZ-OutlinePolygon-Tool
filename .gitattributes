@@ -1,0 +1,3 @@
+comments/vendor/** -text linguist-vendored
+comments/samples/*.msg binary
+*.pdf binary

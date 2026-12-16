@@ -5,6 +5,7 @@
  * and strictly opt-in OSM basemap tiles (OFF by default for maximum privacy).
  */
 
+import { colors } from './layers.js';
 import { METERS_PER_FOOT } from './geo.js';
 
 const MAX_MERC_LAT = 85.05112878;
@@ -84,15 +85,10 @@ export class MapCanvas {
     this._rafScheduled = false;
 
     this._bindEvents();
-    this.resize();
+    this.resize(1056, 680);
   }
 
-  setData({
-    includedFeatures = [],
-    excludedFeatures = [],
-    polygonWgs84 = null,
-    convexGhostWgs84 = null,
-  }) {
+  setData({ includedFeatures = [], excludedFeatures = [], polygonWgs84 = null, convexGhostWgs84 = null }) {
     this.includedFeatures = includedFeatures;
     this.excludedFeatures = excludedFeatures;
     this.polygonWgs84 = polygonWgs84;
@@ -106,23 +102,12 @@ export class MapCanvas {
     this.scheduleRender();
   }
 
-  resize() {
-    const rect = this.canvas.parentElement.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    const width = Math.max(100, Math.floor(rect.width));
-    const height = Math.max(100, Math.floor(rect.height));
-    if (
-      this.canvas.width !== Math.floor(width * dpr) ||
-      this.canvas.height !== Math.floor(height * dpr)
-    ) {
-      this.canvas.width = Math.floor(width * dpr);
-      this.canvas.height = Math.floor(height * dpr);
-      this.canvas.style.width = `${width}px`;
-      this.canvas.style.height = `${height}px`;
-    }
+  resize(width, height) {
     this.cssWidth = width;
     this.cssHeight = height;
-    this.dpr = dpr;
+    this.dpr = 2;
+    this.canvas.width = width * 2;
+    this.canvas.height = height * 2;
     this.scheduleRender();
   }
 
@@ -166,7 +151,7 @@ export class MapCanvas {
 
     const spanX = Math.max(maxX - minX, 1e-6);
     const spanY = Math.max(maxY - minY, 1e-6);
-    const pad = 0.72;
+    const pad = this.base === 'sample' ? 0.46 : 0.68;
     const scaleX = (this.cssWidth * pad) / spanX;
     const scaleY = (this.cssHeight * pad) / spanY;
     this.worldPx = Math.max(256, Math.min(256 * Math.pow(2, 22), Math.min(scaleX, scaleY)));
@@ -180,10 +165,7 @@ export class MapCanvas {
     const beforeMx = this.centerX + (cx - this.cssWidth / 2) / this.worldPx;
     const beforeMy = this.centerY + (cy - this.cssHeight / 2) / this.worldPx;
 
-    const nextWorldPx = Math.max(
-      256,
-      Math.min(256 * Math.pow(2, 23), this.worldPx * factor)
-    );
+    const nextWorldPx = Math.max(256, Math.min(256 * Math.pow(2, 23), this.worldPx * factor));
     this.worldPx = nextWorldPx;
 
     this.centerX = beforeMx - (cx - this.cssWidth / 2) / this.worldPx;
@@ -224,71 +206,64 @@ export class MapCanvas {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // 1. Background & coordinate grid (or optional OSM basemap)
-    ctx.fillStyle = '#f8fafc';
+    ctx.fillStyle = '#f5f6f3';
     ctx.fillRect(0, 0, w, h);
-
-    if (this.showBasemap) {
-      this._drawOsmTiles(ctx, w, h);
-    } else {
-      this._drawBlueprintGrid(ctx, w, h);
+    this.missing = this.loading = false;
+    if (this.base === 'grid') this._drawBlueprintGrid(ctx, w, h);
+    else if (this.base === 'raster') {
+      const [west, south, east, north] = this.raster.bounds;
+      const a = this.toScreen(west, north),
+        b = this.toScreen(east, south);
+      ctx.drawImage(this.raster.image, a.x, a.y, b.x - a.x, b.y - a.y);
+      this.missing = a.x > 0.1 || a.y > 0.1 || b.x < w - 0.1 || b.y < h - 0.1;
+    } else this._drawTiles(ctx, w, h);
+    for (const layer of this.layers || []) {
+      if (!layer.visible) continue;
+      const color = colors[layer.kind];
+      this._drawFeatures(ctx, layer.features, {
+        stroke: color,
+        fill: hatch(ctx, color),
+        pointFill: color,
+        lineWidth: 1.7,
+      });
     }
-
-    // 2. Convex comparison ghost
-    if (
-      this.showConvexGhost &&
-      this.convexGhostWgs84 &&
-      this.convexGhostWgs84.length >= 3
-    ) {
+    if (this.showConvexGhost && this.convexGhostWgs84)
       this._drawPolygonOutline(ctx, this.convexGhostWgs84, {
-        stroke: 'rgba(100, 116, 139, 0.75)',
-        lineWidth: 1.5,
-        dash: [6, 5],
-        fill: null,
+        stroke: '#465361',
+        lineWidth: 2,
+        dash: [7, 5],
       });
+    if (this.polygonWgs84 && this.outline) {
+      this._drawPolygonOutline(ctx, this.polygonWgs84, { stroke: '#fff', lineWidth: 6, fill: '#ff742329' });
+      this._drawPolygonOutline(ctx, this.polygonWgs84, { stroke: '#df4e13', lineWidth: 3.9 });
+      if (this.showVertexNumbers) this._drawVertices(ctx, this.polygonWgs84);
     }
-
-    // 3. Generated bounding polygon
-    if (this.polygonWgs84 && this.polygonWgs84.length >= 3) {
-      this._drawPolygonOutline(ctx, this.polygonWgs84, {
-        stroke: '#2563eb',
-        lineWidth: 2.5,
-        dash: null,
-        fill: 'rgba(37, 99, 235, 0.14)',
-      });
-    }
-
-    // 4. Excluded / filtered KMZ features
-    if (this.showExcluded && this.excludedFeatures.length > 0) {
+    if (this.showExcluded)
       this._drawFeatures(ctx, this.excludedFeatures, {
-        stroke: 'rgba(148, 163, 184, 0.7)',
-        fill: 'rgba(148, 163, 184, 0.10)',
-        pointFill: 'rgba(148, 163, 184, 0.75)',
-        lineWidth: 1.25,
-        dash: [4, 4],
+        stroke: '#828282',
+        fill: '#82828220',
+        pointFill: '#828282',
+        lineWidth: 2,
+        dash: [5, 5],
       });
-    }
-
-    // 5. Included KMZ features
-    if (this.includedFeatures.length > 0) {
+    if (this.sites)
       this._drawFeatures(ctx, this.includedFeatures, {
-        stroke: '#ea580c',
-        fill: 'rgba(234, 88, 12, 0.14)',
-        pointFill: '#ea580c',
-        lineWidth: 2.2,
-        dash: null,
+        stroke: this.siteColor,
+        fill: this.siteColor + '18',
+        pointFill: this.siteColor,
+        lineWidth: 3,
+        site: true,
       });
-    }
-
-    // 6. Bounding polygon vertices + optional vertex labels + hover tooltip
-    if (this.polygonWgs84 && this.polygonWgs84.length >= 3) {
-      this._drawVertices(ctx, this.polygonWgs84);
-    }
-
-    // 7. HUD: Scale bar & North arrow
     this._drawHud(ctx, w, h);
-
+    if (this.measure?.length && !this.exporting)
+      this._drawFeatures(ctx, [{ type: 'line', polylines: [this.measure], points: this.measure }], {
+        stroke: '#1b2527',
+        lineWidth: 3,
+        dash: [7, 4],
+        pointFill: '#1b2527',
+      });
     ctx.restore();
+    this.callbacks.onRender?.(this);
   }
 
   _drawBlueprintGrid(ctx, w, h) {
@@ -337,11 +312,36 @@ export class MapCanvas {
     }
   }
 
-  _drawOsmTiles(ctx, w, h) {
-    const zoom = Math.max(
-      1,
-      Math.min(19, Math.round(Math.log2(this.worldPx / 256)))
-    );
+  viewBounds() {
+    return [...this.toWgs84(0, this.cssHeight), ...this.toWgs84(this.cssWidth, 0)];
+  }
+
+  saveTopo() {
+    if (this.base !== 'topo') throw Error('Choose USGS Topo first.');
+    this.render();
+    if (this.loading || this.missing) throw Error('Wait for full USGS coverage in this view.');
+    const canvas = document.createElement('canvas');
+    canvas.width = this.canvas.width;
+    canvas.height = this.canvas.height;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(this.dpr, this.dpr);
+    this._drawTiles(ctx, this.cssWidth, this.cssHeight);
+    return {
+      bounds: this.viewBounds(),
+      src: canvas.toDataURL('image/jpeg', 0.95),
+      source:
+        'USGS Topo · U.S. Geological Survey, National Geospatial Program · ' +
+        new Date().toISOString().slice(0, 10),
+    };
+  }
+
+  _drawTiles(ctx, w, h) {
+    const zoom =
+      this.base === 'sample'
+        ? this.worldPx < 5e6
+          ? 14
+          : 15
+        : Math.max(1, Math.min(this.base === 'topo' ? 16 : 19, Math.round(Math.log2(this.worldPx / 256))));
     const numTiles = Math.pow(2, zoom);
     const tileScreenPx = this.worldPx / numTiles;
 
@@ -358,10 +358,20 @@ export class MapCanvas {
     for (let ty = yMin; ty <= yMax; ty++) {
       for (let tx = xMin; tx <= xMax; tx++) {
         const wrappedTx = ((tx % numTiles) + numTiles) % numTiles;
-        const key = `${zoom}/${wrappedTx}/${ty}`;
+        const key = this.base + `${zoom}/${wrappedTx}/${ty}`;
         const sx = (tx / numTiles - this.centerX) * this.worldPx + w / 2;
         const sy = (ty / numTiles - this.centerY) * this.worldPx + h / 2;
 
+        if (
+          this.base === 'sample' &&
+          (tx < (zoom === 15 ? 5292 : 2646) ||
+            tx > (zoom === 15 ? 5299 : 2649) ||
+            ty < (zoom === 15 ? 11452 : 5726) ||
+            ty > (zoom === 15 ? 11457 : 5729))
+        ) {
+          this.missing = true;
+          continue;
+        }
         let entry = this.tileCache.get(key);
         if (!entry) {
           const img = new Image();
@@ -379,34 +389,28 @@ export class MapCanvas {
           img.onerror = () => {
             entry.failed = true;
           };
-          img.src = `https://tile.openstreetmap.org/${zoom}/${wrappedTx}/${ty}.png`;
+          img.referrerPolicy = this.base === 'osm' ? 'strict-origin' : 'no-referrer';
+          img.src =
+            this.base === 'sample'
+              ? `./maps/${zoom}-${tx}-${ty}.jpg`
+              : this.base === 'topo'
+                ? `https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/${zoom}/${ty}/${wrappedTx}`
+                : `https://tile.openstreetmap.org/${zoom}/${wrappedTx}/${ty}.png`;
         }
 
         if (entry.loaded) {
-          ctx.drawImage(
-            entry.img,
-            sx,
-            sy,
-            tileScreenPx + 0.5,
-            tileScreenPx + 0.5
-          );
+          ctx.drawImage(entry.img, sx, sy, tileScreenPx + 0.5, tileScreenPx + 0.5);
         } else {
-          ctx.fillStyle = '#e2e8f0';
+          if (entry.failed) this.missing = true;
+          else this.loading = true;
+          ctx.fillStyle = '#edf0ec';
           ctx.fillRect(sx, sy, tileScreenPx, tileScreenPx);
         }
       }
     }
 
-    // Subtle veil to keep foreground lines crisp over map labels
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.fillStyle = '#ffffff18';
     ctx.fillRect(0, 0, w, h);
-
-    // OSM attribution
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.fillRect(w - 176, h - 20, 172, 16);
-    ctx.fillStyle = '#334155';
-    ctx.font = '10px system-ui, sans-serif';
-    ctx.fillText('© OpenStreetMap contributors', w - 170, h - 8);
   }
 
   _getMercCoords(coordArray) {
@@ -464,20 +468,22 @@ export class MapCanvas {
 
     for (const f of features) {
       if (f.type === 'polygon' || f.type === 'overlay') {
-        for (const ring of f.polylines) {
-          if (ring.length < 2) continue;
-          const merc = this._getMercCoords(ring);
+        for (const [idx, outer] of f.polylines.entries()) {
           ctx.beginPath();
-          for (let i = 0; i < merc.length; i += 2) {
-            const sx = merc[i] * wp + ox;
-            const sy = merc[i + 1] * wp + oy;
-            if (i === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
+          for (const ring of [outer, ...(f.holes?.[idx] || [])]) {
+            if (ring.length < 2) continue;
+            const merc = this._getMercCoords(ring);
+            for (let i = 0; i < merc.length; i += 2) {
+              const sx = merc[i] * wp + ox;
+              const sy = merc[i + 1] * wp + oy;
+              if (i === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            }
+            ctx.closePath();
           }
-          ctx.closePath();
           if (style.fill) {
             ctx.fillStyle = style.fill;
-            ctx.fill();
+            ctx.fill('evenodd');
           }
           ctx.stroke();
         }
@@ -503,10 +509,10 @@ export class MapCanvas {
           const sx = mercPts[i] * wp + ox;
           const sy = mercPts[i + 1] * wp + oy;
           ctx.beginPath();
-          ctx.arc(sx, sy, 4, 0, Math.PI * 2);
+          ctx.arc(sx, sy, style.site ? 8.5 : 5, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.2;
+          ctx.lineWidth = style.site ? 3 : 1.4;
           ctx.stroke();
           ctx.strokeStyle = style.stroke;
           ctx.lineWidth = style.lineWidth;
@@ -531,7 +537,7 @@ export class MapCanvas {
     for (let i = 0; i < n; i++) {
       const sx = merc[i * 2] * wp + ox;
       const sy = merc[i * 2 + 1] * wp + oy;
-      const isHovered = i === this.hoveredVertexIdx;
+      const isHovered = !this.exporting && i === this.hoveredVertexIdx;
       const radius = isHovered ? 6.5 : baseRadius;
 
       ctx.beginPath();
@@ -545,9 +551,7 @@ export class MapCanvas {
       if (isHovered || (this.showVertexNumbers && i % labelStep === 0)) {
         ctx.font = '600 11px system-ui, sans-serif';
         const [lon, lat] = ringWgs84[i];
-        const label = isHovered
-          ? `#${i + 1}: ${lat.toFixed(6)}, ${lon.toFixed(6)}`
-          : `${i + 1}`;
+        const label = isHovered ? `#${i + 1}: ${lat.toFixed(6)}, ${lon.toFixed(6)}` : `${i + 1}`;
         if (isHovered) {
           const tw = ctx.measureText(label).width;
           const bx = Math.min(this.cssWidth - tw - 16, sx + 10);
@@ -570,8 +574,7 @@ export class MapCanvas {
   _drawHud(ctx, w, h) {
     // Dynamic Scale Bar (bottom-left)
     const centerLat = mercYToLat(this.centerY);
-    const metersPerWorldPx =
-      (40075016.686 * Math.cos((centerLat * Math.PI) / 180)) / this.worldPx;
+    const metersPerWorldPx = (40075016.686 * Math.cos((centerLat * Math.PI) / 180)) / this.worldPx;
     const targetMeters = Math.max(0.1, metersPerWorldPx * 110);
 
     let barLabel = '';
@@ -599,74 +602,57 @@ export class MapCanvas {
       }
     }
 
-    barPx = Math.max(24, Math.min(180, barPx));
-    const bx = 14;
-    const by = h - 18;
-
     ctx.save();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-    ctx.beginPath();
-    ctx.roundRect(bx - 6, by - 22, barPx + 14, 28, 6);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(bx, by - 4);
-    ctx.lineTo(bx, by);
-    ctx.lineTo(bx + barPx, by);
-    ctx.lineTo(bx + barPx, by - 4);
-    ctx.stroke();
-
-    ctx.fillStyle = '#0f172a';
-    ctx.font = '600 11px system-ui, sans-serif';
-    ctx.fillText(barLabel, bx + 2, by - 8);
-
-    // North Arrow (bottom-right above attribution)
-    const nx = w - 26;
-    const ny = h - 46;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-    ctx.beginPath();
-    ctx.arc(nx, ny, 14, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.fillStyle = '#dc2626';
-    ctx.beginPath();
-    ctx.moveTo(nx, ny - 9);
-    ctx.lineTo(nx + 4, ny + 1);
-    ctx.lineTo(nx, ny - 1);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#334155';
-    ctx.beginPath();
-    ctx.moveTo(nx, ny - 9);
-    ctx.lineTo(nx - 4, ny + 1);
-    ctx.lineTo(nx, ny - 1);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.font = '700 9px system-ui, sans-serif';
+    ctx.font = '600 14px Arial';
+    ctx.fillStyle = '#ffffffed';
+    ctx.fillRect(17, h - 65, barPx + 26, 48);
+    ctx.fillStyle = ctx.strokeStyle = '#222e34';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(30, h - 34, barPx, 6);
+    ctx.fillRect(30, h - 34, barPx / 2, 6);
+    ctx.fillText('0', 27, h - 41);
+    ctx.textAlign = 'right';
+    ctx.fillText(barLabel, 32 + barPx, h - 41);
+    ctx.translate(w - 47, 54);
     ctx.textAlign = 'center';
-    ctx.fillText('N', nx, ny + 10);
+    ctx.font = 'bold 19px Arial';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#fff';
+    ctx.strokeText('N', 0, -12);
+    ctx.fillText('N', 0, -12);
+    ctx.beginPath();
+    ctx.moveTo(0, -5);
+    ctx.lineTo(15, 40);
+    ctx.lineTo(0, 31);
+    ctx.lineTo(-15, 40);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.moveTo(0, 3);
+    ctx.lineTo(11, 35);
+    ctx.lineTo(0, 28);
+    ctx.fill();
     ctx.restore();
   }
 
   _bindEvents() {
     const getPos = (e) => {
       const rect = this.canvas.getBoundingClientRect();
-      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      return {
+        x: ((e.clientX - rect.left) * this.cssWidth) / rect.width,
+        y: ((e.clientY - rect.top) * this.cssHeight) / rect.height,
+      };
     };
 
     this.canvas.addEventListener('pointerdown', (e) => {
       this.canvas.setPointerCapture(e.pointerId);
       const pos = getPos(e);
+      if (this.tool !== 'pan' && this.tool) {
+        this.callbacks.onPlace?.(this.toWgs84(pos.x, pos.y));
+        return;
+      }
       this.pointers.set(e.pointerId, pos);
       if (this.pointers.size === 1) {
         this.isDragging = true;
@@ -718,7 +704,7 @@ export class MapCanvas {
       }
 
       let foundIdx = -1;
-      if (this.polygonWgs84) {
+      if (this.showVertexNumbers && this.polygonWgs84) {
         let bestDist = 11;
         for (let i = 0; i < this.polygonWgs84.length; i++) {
           const v = this.toScreen(this.polygonWgs84[i][0], this.polygonWgs84[i][1]);
@@ -742,8 +728,7 @@ export class MapCanvas {
       if (this.pointers.size === 0) {
         this.isDragging = false;
         this.lastPan = null;
-        this.canvas.style.cursor =
-          this.hoveredVertexIdx >= 0 ? 'pointer' : 'grab';
+        this.canvas.style.cursor = this.hoveredVertexIdx >= 0 ? 'pointer' : 'grab';
       }
     };
 
@@ -758,12 +743,29 @@ export class MapCanvas {
         const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
         this.zoomBy(factor, pos);
       },
-      { passive: false }
+      { passive: false },
     );
 
     this.canvas.addEventListener('dblclick', (e) => {
       const pos = getPos(e);
-      this.zoomBy(1.6, pos);
+      if (this.tool === 'pan') this.zoomBy(1.6, pos);
     });
   }
+}
+
+export function hatch(ctx, color) {
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = 10;
+  const pen = tile.getContext('2d');
+  pen.fillStyle = color + '41';
+  pen.fillRect(0, 0, 10, 10);
+  pen.strokeStyle = color + 'b0';
+  pen.lineWidth = 1.6;
+  pen.beginPath();
+  for (let i = -10; i <= 10; i += 10) {
+    pen.moveTo(i, 10);
+    pen.lineTo(i + 10, 0);
+  }
+  pen.stroke();
+  return ctx.createPattern(tile, 'repeat');
 }

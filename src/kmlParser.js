@@ -286,7 +286,7 @@ function extractGeometries(node, out, warnings) {
     if (coordNode) {
       const pts = parseCoordinatesText(getAllText(coordNode), warnings);
       if (pts.length >= 2) {
-        out.polygons.push(pts);
+          out.polygons.push(pts);
       }
     }
     return;
@@ -301,6 +301,14 @@ function extractGeometries(node, out, warnings) {
         if (coordNode) {
           const pts = parseCoordinatesText(getAllText(coordNode), warnings);
           if (pts.length >= 3) {
+              out.holes[out.polygons.length] = node.children
+                .filter(c => c.localName.toLowerCase() === 'innerboundaryis')
+                .map(c => getDirectChild(c,'linearring'))
+                .filter(Boolean)
+                .map(c => getDirectChild(c,'coordinates'))
+                .filter(Boolean)
+                .map(c => parseCoordinatesText(getAllText(c), warnings))
+                .filter(h => h.length >= 3);
             out.polygons.push(pts);
           }
         }
@@ -501,7 +509,7 @@ export function parseKmlText(xmlText, sourceName = 'doc.kml') {
       const vis = resolveVisibility(node, parentVisible);
       const name = getChildText(node, 'name') || `Placemark ${featureSeq + 1}`;
       const folderId = folderPath.join(' / ') || 'Root';
-      const buckets = { lines: [], polygons: [], points: [] };
+      const buckets = { lines: [], polygons: [], points: [], holes: [] };
 
       for (const child of node.children) {
         extractGeometries(child, buckets, warnings);
@@ -535,6 +543,7 @@ export function parseKmlText(xmlText, sourceName = 'doc.kml') {
           type: 'polygon',
           visible: vis,
           polylines: buckets.polygons,
+          holes: buckets.holes,
           points: [],
           vertexCount,
           sourceFile: sourceName,

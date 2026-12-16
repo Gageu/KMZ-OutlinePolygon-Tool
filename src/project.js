@@ -1,0 +1,93 @@
+import { draft, validateTemplate } from './documents.js';
+import { colors, validateFeature } from './layers.js';
+
+export function createProject(data = {}) {
+  return {
+    version: 1,
+    name: 'Untitled project',
+    location: '',
+    file: 'Manual input',
+    sample: false,
+    base: 'grid',
+    buffer: 15,
+    mode: 'concave',
+    units: 'imperial',
+    vertices: 12,
+    features: [],
+    layers: [],
+    types: ['point', 'line', 'polygon'],
+    hidden: false,
+    foldersOff: [],
+    sites: true,
+    outline: true,
+    labels: false,
+    ghost: false,
+    excluded: false,
+    figure: {
+      title: 'Environmental Constraints',
+      number: '1',
+      date: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
+      credit: '',
+      format: 'tabloid',
+    },
+    doc: draft(),
+    ...data,
+  };
+}
+export function readProject(data) {
+  validateTemplate(data);
+  if (data.raster) {
+    const { bounds, source, src } = data.raster;
+    if (
+      !Array.isArray(bounds) ||
+      bounds.length !== 4 ||
+      !bounds.every(Number.isFinite) ||
+      bounds[0] >= bounds[2] ||
+      bounds[1] >= bounds[3] ||
+      bounds[0] < -180 ||
+      bounds[2] > 180 ||
+      bounds[1] < -85.05113 ||
+      bounds[3] > 85.05113 ||
+      typeof source !== 'string' ||
+      !src
+    )
+      throw Error('Invalid local map extent.');
+  }
+  if (
+    data.version !== 1 ||
+    !Array.isArray(data.features) ||
+    !Array.isArray(data.layers) ||
+    !Array.isArray(data.foldersOff) ||
+    !Array.isArray(data.types) ||
+    !['imperial', 'metric'].includes(data.units) ||
+    !['convex', 'concave'].includes(data.mode) ||
+    !Number.isFinite(data.buffer) ||
+    data.buffer < 0 ||
+    data.buffer > 40000 ||
+    !Number.isInteger(data.vertices) ||
+    data.vertices < 3 ||
+    data.vertices > 1000 ||
+    ['name', 'location', 'file'].some((k) => typeof data[k] !== 'string') ||
+    (data.view &&
+      (!Array.isArray(data.view) ||
+        data.view.length !== 3 ||
+        !data.view.every(Number.isFinite) ||
+        data.view[2] < 256 ||
+        data.view[2] > 256 * 2 ** 23 ||
+        data.view.slice(0, 2).some((v) => Math.abs(v) > 2)))
+  )
+    throw Error('Invalid project file.');
+  data.features.forEach(validateFeature);
+  for (const l of data.layers) {
+    if (typeof l.name !== 'string' || typeof l.source !== 'string' || !Object.hasOwn(colors, l.kind))
+      throw Error('Invalid reference layer.');
+    l.features.forEach(validateFeature);
+  }
+  return createProject({
+    ...data,
+    base: data.base === 'sample' ? 'sample' : data.base === 'raster' && data.raster ? 'raster' : 'grid',
+  });
+}
+export function selected(p, f) {
+  return (p.hidden || f.visible) && p.types.includes(f.type) && !p.foldersOff.includes(f.folderId);
+}

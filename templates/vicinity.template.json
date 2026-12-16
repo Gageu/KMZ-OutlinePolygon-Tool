@@ -1,0 +1,164 @@
+{
+  "version": 1,
+  "figure": {
+    "title": "Vicinity Map",
+    "number": "1",
+    "date": "",
+    "credit": "",
+    "format": "letter",
+    "frame": {
+      "name": "Vicinity with locator",
+      "font": "Arial",
+      "accent": "#1b3742",
+      "elements": [
+        {
+          "type": "text",
+          "rect": [
+            4,
+            2,
+            92,
+            4
+          ],
+          "size": 22,
+          "bold": true,
+          "align": "center",
+          "text": "{{project}}"
+        },
+        {
+          "type": "box",
+          "rect": [
+            3.8,
+            7.8,
+            92.4,
+            75.4
+          ]
+        },
+        {
+          "type": "map",
+          "rect": [
+            4,
+            8,
+            68,
+            75
+          ]
+        },
+        {
+          "type": "text",
+          "rect": [
+            74,
+            10,
+            20,
+            4
+          ],
+          "text": "Legend",
+          "bold": true
+        },
+        {
+          "type": "legend",
+          "rect": [
+            74,
+            15,
+            21,
+            31
+          ]
+        },
+        {
+          "type": "inset",
+          "rect": [
+            74,
+            49,
+            20,
+            27
+          ]
+        },
+        {
+          "type": "text",
+          "rect": [
+            74,
+            78,
+            20,
+            3
+          ],
+          "text": "{{location}}",
+          "size": 14,
+          "align": "center"
+        },
+        {
+          "type": "logo",
+          "rect": [
+            4,
+            85,
+            18,
+            9
+          ]
+        },
+        {
+          "type": "text",
+          "rect": [
+            25,
+            87,
+            44,
+            4
+          ],
+          "text": "{{credit}}",
+          "size": 16
+        },
+        {
+          "type": "text",
+          "rect": [
+            70,
+            85,
+            26,
+            4
+          ],
+          "text": "Figure {{figure}}",
+          "align": "right",
+          "size": 22,
+          "bold": true
+        },
+        {
+          "type": "text",
+          "rect": [
+            70,
+            90,
+            26,
+            4
+          ],
+          "text": "{{title}}",
+          "align": "right",
+          "size": 20
+        }
+      ]
+    }
+  },
+  "doc": {
+    "title": "Environmental review memo",
+    "sections": [
+      {
+        "heading": "Project overview",
+        "kind": "text",
+        "text": "{{project}} · {{location}}\nReview area {{area}}"
+      },
+      {
+        "heading": "Project setting",
+        "kind": "map",
+        "text": ""
+      },
+      {
+        "heading": "Screening observations",
+        "kind": "results",
+        "text": ""
+      },
+      {
+        "heading": "Data sources",
+        "kind": "sources",
+        "text": ""
+      },
+      {
+        "heading": "Next steps",
+        "kind": "text",
+        "text": ""
+      }
+    ]
+  }
+}

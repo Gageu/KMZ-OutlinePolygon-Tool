@@ -415,24 +415,24 @@ export function isSimplePolygon(poly) {
     eMaxY[i] = a.y > b.y ? a.y : b.y;
   }
 
+  // Sweep the edge boxes in X order. A long river contour can have thousands
+  // of edges before simplification, most of which cannot possibly intersect.
+  const order = Array.from({length:n}, (_,i)=>i);
+  order.sort((i,j)=>eMinX[i]-eMinX[j]);
   const eps = 1e-9;
-  for (let i = 0; i < n; i++) {
+  for (let u = 0; u < n; u++) {
+    const i = order[u];
     const a = poly[i];
     const b = poly[(i + 1) % n];
-    const minXi = eMinX[i] - eps;
     const maxXi = eMaxX[i] + eps;
     const minYi = eMinY[i] - eps;
     const maxYi = eMaxY[i] + eps;
-    for (let j = i + 2; j < n; j++) {
-      if (i === 0 && j === n - 1) continue;
-      if (
-        maxXi < eMinX[j] ||
-        eMaxX[j] < minXi ||
-        maxYi < eMinY[j] ||
-        eMaxY[j] < minYi
-      ) {
-        continue;
-      }
+    for (let v = u + 1; v < n; v++) {
+      const j = order[v];
+      if (maxXi < eMinX[j]) break;
+      if (maxYi < eMinY[j] || eMaxY[j] < minYi) continue;
+      const gap = Math.abs(j-i);
+      if (gap === 1 || gap === n-1) continue;
       if (segmentsIntersectOrTouch(a, b, poly[j], poly[(j + 1) % n], eps)) {
         return false;
       }
@@ -782,7 +782,39 @@ export class SpatialIndex {
    * Fast boolean check: true iff segment [a, b] maintains >= minClearance to all features.
    */
   isSegmentClear(a, b, minClearance) {
-    return this.minDistToSegment(a, b, minClearance) >= minClearance;
+    if (minClearance <= 0) return true;
+    // For this Boolean query only features in the expanded segment box can
+    // violate clearance. Avoid a nearest-neighbour search and its extra rings.
+    const left = Math.min(a.x,b.x)-minClearance;
+    const right = Math.max(a.x,b.x)+minClearance;
+    const bottom = Math.min(a.y,b.y)-minClearance;
+    const top = Math.max(a.y,b.y)+minClearance;
+    const x0 = Math.max(0, Math.floor((left-this.minX)*this.invCellSize));
+    const x1 = Math.min(this.gridW-1, Math.floor((right-this.minX)*this.invCellSize));
+    const y0 = Math.max(0, Math.floor((bottom-this.minY)*this.invCellSize));
+    const y1 = Math.min(this.gridH-1, Math.floor((top-this.minY)*this.invCellSize));
+    const stamp = this._nextStamp();
+    const limit = minClearance*minClearance;
+    for (let y=y0; y<=y1; y++) {
+      for (let x=x0; x<=x1; x++) {
+        const cell = y*this.gridW+x;
+        for(let k=this.ptOffsets[cell]; k<this.ptOffsets[cell+1]; k++){
+          const i=this.ptIds[k], px=this.ptX[i], py=this.ptY[i];
+          if(px<left || px>right || py<bottom || py>top)continue;
+          if(pointToSegDistSqXY(px,py,a.x,a.y,b.x,b.y)<limit)return false;
+        }
+        for(let k=this.segOffsets[cell]; k<this.segOffsets[cell+1]; k++){
+          const i=this.segIds[k];
+          if(this._segSeen[i]===stamp)continue;
+          this._segSeen[i]=stamp;
+          const ax=this.segAx[i], bx=this.segBx[i], ay=this.segAy[i], by=this.segBy[i];
+          if(Math.max(ax,bx)<left || Math.min(ax,bx)>right ||
+             Math.max(ay,by)<bottom || Math.min(ay,by)>top)continue;
+          if(segToSegDistSqXY(ax,ay,bx,by,a.x,a.y,b.x,b.y)<limit)return false;
+        }
+      }
+    }
+    return true;
   }
 
   /**
