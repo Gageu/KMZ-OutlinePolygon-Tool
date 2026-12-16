@@ -434,6 +434,27 @@ dialog {
 dialog label {
   margin-top: 18px;
 }
+.dirRow {
+  margin-top: 14px;
+}
+.dirRow strong {
+  display: block;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.dirRow .line {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dirRow button {
+  flex: none;
+  min-height: 34px;
+  padding: 5px 12px;
+  font-size: 13px;
+}
+.dirRow .hint {
+  overflow-wrap: anywhere;
+}
 #busy {
   min-width: 310px;
 }

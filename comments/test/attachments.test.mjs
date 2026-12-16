@@ -8,7 +8,7 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { burn } from '@kenjiuno/msgreader/lib/Burner.js';
 import { fontkit } from '../vendor/tools.js';
 import { openMessage, readAttachmentBytes } from '../message.js';
-import { plainText } from '../loader.js';
+import { collectDirectory, plainText, resolveEntryFile } from '../loader.js';
 import {
   align,
   approval,
@@ -778,4 +778,47 @@ test('file number is extracted from filename, stamped on page 1 top right only, 
   const reloaded = { path: 'Comment-042.pdf', includeCodes: false };
   assert.equal(restore(reloaded, saved, [msg], font), true);
   assert.equal(reloaded.fileNumber, '042-A');
+});
+
+test('collectDirectory walks nested folders lazily without calling getFile upfront and preserves relative paths', async () => {
+  let getFileCalls = 0;
+  const makeFile = (name) => ({
+    kind: 'file',
+    async getFile() {
+      getFileCalls++;
+      return { name };
+    },
+  });
+  const makeDir = (entries) => ({
+    kind: 'directory',
+    async *entries() {
+      for (const pair of entries) yield pair;
+    },
+  });
+  const root = makeDir([
+    ['Comment-001.pdf', makeFile('Comment-001.pdf')],
+    ['Thumbs.db', makeFile('Thumbs.db')],
+    ['notes.txt', makeFile('notes.txt')],
+    [
+      'sub',
+      makeDir([
+        ['Comment-002.PDF', makeFile('Comment-002.PDF')],
+        ['Photo.jpg', makeFile('Photo.jpg')],
+      ]),
+    ],
+  ]);
+
+  const found = await collectDirectory(root, /\.pdf$/i);
+  assert.equal(getFileCalls, 0);
+  assert.deepEqual(
+    found.map((e) => e.path),
+    ['Comment-001.pdf', 'sub/Comment-002.PDF'],
+  );
+
+  // Lazy resolution fetches File only when requested, and caches it.
+  const first = await resolveEntryFile(found[0]);
+  assert.equal(first.name, 'Comment-001.pdf');
+  assert.equal(getFileCalls, 1);
+  await resolveEntryFile(found[0]);
+  assert.equal(getFileCalls, 1);
 });

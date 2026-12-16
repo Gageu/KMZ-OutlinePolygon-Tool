@@ -57,12 +57,30 @@
           Select the folders containing the original messages and marked scans. They can be the same folder.
           Subfolders are included.
         </p>
-        <label
-          >Outlook messages (.msg)<input type="file" id="messages" webkitdirectory multiple required
-        /></label>
-        <label
-          >Scanned comments (.pdf)<input type="file" id="scans" webkitdirectory multiple required
-        /></label>
+        <div id="dirPickers" hidden>
+          <div class="dirRow">
+            <strong>Outlook messages (.msg)</strong>
+            <div class="line">
+              <button type="button" class="outline" id="pickMsgDir">Choose folder…</button>
+              <span class="hint" id="msgDirInfo">No folder selected</span>
+            </div>
+          </div>
+          <div class="dirRow">
+            <strong>Scanned comments (.pdf)</strong>
+            <div class="line">
+              <button type="button" class="outline" id="pickScanDir">Choose folder…</button>
+              <span class="hint" id="scanDirInfo">No folder selected</span>
+            </div>
+          </div>
+        </div>
+        <div id="filePickers">
+          <label
+            >Outlook messages (.msg)<input type="file" id="messages" webkitdirectory multiple required
+          /></label>
+          <label
+            >Scanned comments (.pdf)<input type="file" id="scans" webkitdirectory multiple required
+          /></label>
+        </div>
         <label class="check"
           ><input id="pickFiles" type="checkbox" />Choose individual files instead of folders</label
         >

@@ -1,7 +1,11 @@
-import { readFile } from './message.js';
+import { hashFileBytes, readFile } from './message.js';
 
-self.onmessage = async ({ data: { file, index } }) => {
+self.onmessage = async ({ data: { file, index, hashOnly } }) => {
   try {
+    if (hashOnly) {
+      self.postMessage({ result: await hashFileBytes(file) });
+      return;
+    }
     const result = await readFile(file, index);
     const transfer = index != null && result instanceof Uint8Array ? [result.buffer] : [];
     self.postMessage({ result }, transfer);

@@ -1,4 +1,4 @@
-import { readerLane, loadMessage, loadAttachment } from './loader.js';
+import { collectDirectory, loadAttachment, loadMessage, readerLane, resolveEntryFile } from './loader.js';
 import {
   attachmentParts,
   changePart,
@@ -42,6 +42,8 @@ import { record, restore, hash, access } from './store.js';
 import { documentSheets, fileStamp, approvedPDF, writeApproved } from './output.js';
 
 const $ = (selector) => document.querySelector(selector);
+const collator = new Intl.Collator(undefined, { numeric: true });
+const supportsDirPicker = typeof window.showDirectoryPicker === 'function';
 const esc = (s) =>
   String(s ?? '')
     .replaceAll('&', '&amp;')
@@ -114,27 +116,86 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 
-$('#begin').onclick = $('#open').onclick = () => $('#folders').showModal();
-$('#cancel').onclick = () => $('#folders').close();
-$('#pickFiles').onchange = () => {
+const pickedDirs = { messages: null, scans: null };
+const dirScanToken = { messages: 0, scans: 0 };
+
+function syncPickerMode() {
   const filesMode = $('#pickFiles').checked;
+  const useNativeDir = supportsDirPicker && !filesMode;
+  $('#dirPickers').hidden = !useNativeDir;
+  $('#filePickers').hidden = useNativeDir;
   for (const [id, accept] of [
     ['#messages', '.msg'],
     ['#scans', '.pdf'],
   ]) {
     const el = $(id);
-    el.value = '';
-    if (filesMode) {
-      el.removeAttribute('webkitdirectory');
-      el.accept = accept;
-    } else {
-      el.setAttribute('webkitdirectory', '');
-      el.removeAttribute('accept');
+    el.required = !useNativeDir;
+    if (!useNativeDir) {
+      el.value = '';
+      if (filesMode) {
+        el.removeAttribute('webkitdirectory');
+        el.accept = accept;
+      } else {
+        el.setAttribute('webkitdirectory', '');
+        el.removeAttribute('accept');
+      }
     }
   }
+}
+syncPickerMode();
+
+async function pickFolder(kind) {
+  const isMsg = kind === 'messages';
+  const infoEl = $(isMsg ? '#msgDirInfo' : '#scanDirInfo');
+  const pattern = isMsg ? /\.msg$/i : /\.pdf$/i;
+  const unit = isMsg ? '.msg' : '.pdf';
+  try {
+    const dir = await window.showDirectoryPicker({
+      mode: 'read',
+      id: isMsg ? 'comment-messages' : 'comment-scans',
+    });
+    const token = ++dirScanToken[kind];
+    infoEl.textContent = 'Scanning ' + dir.name + '…';
+    const entries = await collectDirectory(
+      dir,
+      pattern,
+      (count) => {
+        if (dirScanToken[kind] === token)
+          infoEl.textContent = 'Scanning ' + dir.name + '… (' + count + ' ' + unit + ' found)';
+      },
+      () => dirScanToken[kind] !== token,
+    );
+    if (dirScanToken[kind] !== token) return;
+    pickedDirs[kind] = { name: dir.name, entries };
+    infoEl.textContent =
+      dir.name + ' · ' + entries.length + ' ' + unit + ' file' + (entries.length === 1 ? '' : 's');
+  } catch (e) {
+    if (e.name !== 'AbortError') alertUser(e.message || 'Could not open folder.');
+  }
+}
+$('#pickMsgDir').onclick = () => pickFolder('messages');
+$('#pickScanDir').onclick = () => pickFolder('scans');
+
+$('#begin').onclick = $('#open').onclick = () => {
+  syncPickerMode();
+  $('#folders').showModal();
 };
+$('#cancel').onclick = () => $('#folders').close();
+$('#pickFiles').onchange = syncPickerMode;
 $('#folders form').onsubmit = (e) => {
   e.preventDefault();
+  const useNativeDir = supportsDirPicker && !$('#pickFiles').checked;
+  if (useNativeDir) {
+    const msgEntries = pickedDirs.messages?.entries || [];
+    const scanEntries = pickedDirs.scans?.entries || [];
+    if (!msgEntries.length || !scanEntries.length) {
+      alertUser('Choose both an MSG folder and a scanned PDF folder with at least one matching file each.');
+      return;
+    }
+    $('#folders').close();
+    start(msgEntries, scanEntries, false);
+    return;
+  }
   $('#folders').close();
   start(
     [...$('#messages').files].filter((f) => /\.msg$/i.test(f.name)),
@@ -163,16 +224,16 @@ async function start(msgFiles, scans, demo) {
   if (!msgFiles.length || !scans.length)
     return alertUser('Select folders with at least one MSG and one PDF.');
   if (storageError && batch && !confirm('Unsaved work will be lost. Open another batch?')) return;
-  const sort = (a, b) => a.path.localeCompare(b.path, undefined, { numeric: true });
+  const sort = (a, b) => collator.compare(a.path, b.path);
+  const toEntry = (item) => (item instanceof File ? { file: item, path: pathOf(item) } : { ...item });
   const includeCodes = $(demo ? '#sampleCodes' : '#includeCodes').checked;
-  const messages = msgFiles.map((file) => ({ file, path: pathOf(file) })).sort(sort);
+  const messages = msgFiles.map(toEntry).sort(sort);
   const items = scans
-    .map((file) => {
-      const path = pathOf(file);
+    .map((raw) => {
+      const entry = toEntry(raw);
       return {
-        file,
-        path,
-        fileNumber: fileNumberFromPath(path),
+        ...entry,
+        fileNumber: fileNumberFromPath(entry.path),
         status: 'waiting',
         notes: '',
         marks: [],
@@ -182,6 +243,7 @@ async function start(msgFiles, scans, demo) {
     .sort(sort);
   batch?.foreground.close();
   batch?.background.close();
+  batch?.hasher.close();
   previewCleanup?.();
   previewCleanup = null;
   clearSource();
@@ -192,6 +254,7 @@ async function start(msgFiles, scans, demo) {
     indexing: true,
     background: readerLane(),
     foreground: readerLane(),
+    hasher: readerLane(),
     active: 0,
     indexed: 0,
     jumpOptions: [],
@@ -215,6 +278,7 @@ async function start(msgFiles, scans, demo) {
 // The selected scan can jump ahead of both background passes. Neither pass
 // gates the scan viewer, manual pairing or a filename-based draft.
 async function indexMessages(run) {
+  await new Promise((r) => setTimeout(r, 0));
   for (const [i, message] of run.messages.entries()) {
     if (batch !== run) return;
     await loadMessage(message, run.background);
@@ -233,12 +297,11 @@ function inspect(run, s) {
   s.inspecting = (async () => {
     const candidate = byName(s, run.messages);
     if (s === current && candidate) loadMessage(candidate, run.foreground);
-    s.key =
-      'v1/' +
-      (s.includeCodes ? 'codes/' : 'numbers/') +
-      s.path +
-      '/' +
-      (await hash(await s.file.arrayBuffer()));
+    const file = await resolveEntryFile(s);
+    if (run !== batch) return;
+    const digest = await (s === current ? run.foreground : run.hasher).hash(file);
+    if (run !== batch) return;
+    s.key = 'v1/' + (s.includeCodes ? 'codes/' : 'numbers/') + s.path + '/' + digest;
     const saved = run.demo ? null : await access(s.key).catch(failedSave);
     if (run !== batch) return;
     if (saved?.message) {
@@ -274,9 +337,11 @@ function inspect(run, s) {
 }
 
 async function resume(run) {
+  await new Promise((r) => setTimeout(r, 0));
   for (const s of run.items) {
     if (batch !== run) return;
     await inspect(run, s);
+    await new Promise((r) => setTimeout(r, 0));
   }
   if (batch === run) {
     run.indexing = false;
@@ -333,8 +398,10 @@ async function processScan(run, s) {
   const candidate = byName(s, run.messages);
   const named = candidate ? loadMessage(candidate, s === current ? run.foreground : run.background) : null;
   try {
+    const file = await resolveEntryFile(s);
+    if (!valid()) return;
     const pages = await recognize(
-      s.file,
+      file,
       (n, total) => {
         s.count = total;
         s.progress = 'Reading page ' + n + ' of ' + total + '…';
@@ -555,7 +622,9 @@ async function preview(s, id) {
   s.visible = false;
   buttons();
   try {
-    const handle = await openScan(s.file);
+    const file = await resolveEntryFile(s);
+    if (id !== view) return;
+    const handle = await openScan(file);
     if (id !== view) {
       handle.close();
       return;

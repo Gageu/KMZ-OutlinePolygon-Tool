@@ -7,11 +7,11 @@ export function readerLane() {
     tail = Promise.resolve(),
     cancel,
     closed = false;
-  function request(file, index) {
+  function request(payload) {
     if (closed) return Promise.reject(Error('Batch closed.'));
     worker ??= new Worker(new URL('./messageWorker.js', import.meta.url), { type: 'module' });
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => cancel('Reading this MSG timed out.'), 60000);
+      const timer = setTimeout(() => cancel('Reading this file timed out.'), 60000);
       cancel = (reason) => {
         clearTimeout(timer);
         cancel = null;
@@ -19,21 +19,27 @@ export function readerLane() {
         worker = null;
         reject(Error(reason));
       };
-      worker.onerror = (e) => cancel?.(e.message || 'Message reader unavailable.');
+      worker.onerror = (e) => cancel?.(e.message || 'File reader unavailable.');
       worker.onmessage = ({ data }) => {
         clearTimeout(timer);
         cancel = null;
         if (data.error) reject(Error(data.error));
         else resolve(data.result);
       };
-      worker.postMessage({ file, index });
+      worker.postMessage(payload);
     });
+  }
+  function enqueue(payload) {
+    const result = tail.then(() => request(payload));
+    tail = result.catch(() => {});
+    return result;
   }
   return {
     read(file, index) {
-      const result = tail.then(() => request(file, index));
-      tail = result.catch(() => {});
-      return result;
+      return enqueue({ file, index });
+    },
+    hash(file) {
+      return enqueue({ file, hashOnly: true });
     },
     close() {
       closed = true;
@@ -42,6 +48,38 @@ export function readerLane() {
       worker = null;
     },
   };
+}
+
+export async function resolveEntryFile(entry) {
+  if (!entry) return null;
+  if (!entry.file && entry.handle) entry.file = await entry.handle.getFile();
+  return entry.file || null;
+}
+
+// Walk a FileSystemDirectoryHandle without calling getFile() upfront so large
+// folders open rapidly and keep relative paths identical to webkitdirectory.
+export async function collectDirectory(directory, pattern, onProgress, isCancelled = () => false) {
+  const results = [];
+  let scanned = 0;
+  async function walk(dir, prefix) {
+    for await (const [name, handle] of dir.entries()) {
+      if (isCancelled()) return;
+      const rel = prefix ? prefix + '/' + name : name;
+      if (handle.kind === 'directory') {
+        await walk(handle, rel);
+      } else if (handle.kind === 'file' && pattern.test(name)) {
+        results.push({ handle, path: rel });
+      }
+      scanned++;
+      if (scanned % 80 === 0) {
+        onProgress?.(results.length);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+  }
+  await walk(directory, '');
+  onProgress?.(results.length);
+  return results;
 }
 
 export function plainText(html) {
@@ -78,8 +116,11 @@ export function plainText(html) {
 export function loadMessage(entry, lane) {
   if (!entry) return Promise.resolve(null);
   if (!entry.promise) {
-    entry.promise = lane
-      .read(entry.file)
+    entry.promise = resolveEntryFile(entry)
+      .then((file) => {
+        if (!file) throw Error('Original MSG file unavailable.');
+        return lane.read(file);
+      })
       .then((data) => {
         const fromHtml = !data.body?.trim() && !!data.html;
         if (fromHtml) data.body = plainText(data.html);
@@ -94,7 +135,8 @@ export function loadMessage(entry, lane) {
   return entry.promise;
 }
 
-export function loadAttachment(entry, index, lane) {
-  if (!entry?.file) return Promise.reject(Error('Original MSG file unavailable.'));
-  return lane.read(entry.file, index);
+export async function loadAttachment(entry, index, lane) {
+  const file = await resolveEntryFile(entry);
+  if (!file) throw Error('Original MSG file unavailable.');
+  return lane.read(file, index);
 }

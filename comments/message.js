@@ -30,6 +30,10 @@ export function readAttachmentBytes(bytes, index) {
   return view.byteOffset === 0 && view.byteLength === view.buffer.byteLength ? view : view.slice();
 }
 
+export async function hashFileBytes(file) {
+  return hash(await file.arrayBuffer());
+}
+
 export async function readFile(file, index) {
   const bytes = await file.arrayBuffer();
   if (index != null) return readAttachmentBytes(bytes, index);
