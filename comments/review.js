@@ -1657,7 +1657,7 @@ function buttons() {
   $('#status').dataset.status = s.status;
   $('#warning').textContent =
     s.error ||
-    (s.layout && !s.provisional
+    (s.layout
       ? problem ||
         (!s.visible
           ? 'Opening scan preview…'

@@ -430,6 +430,13 @@ small,
   padding: 15px 18px;
   border-top: 1px solid var(--line);
 }
+#decision .warning:empty {
+  display: none;
+}
+#decision .warning:not(:empty) {
+  margin: 0 0 10px;
+  border-radius: 4px;
+}
 #decision button {
   margin-bottom: 0;
 }
