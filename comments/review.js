@@ -820,7 +820,7 @@ async function hydrateItemParts(run, item, lane = run.foreground) {
 function details() {
   const s = current;
   active = null;
-  check.checked = false;
+  check.checked = s.status === 'approved';
   pair.value = s.message ? String(batch.messages.indexOf(s.message)) : '';
   pair.disabled = !s.available || !!s.error || !!s.loading;
   $('#fileNumber').value = s.fileNumber ?? '';
@@ -1658,12 +1658,18 @@ function buttons() {
   $('#warning').textContent =
     s.error ||
     (s.layout && !s.provisional
-      ? problem || (!countAllMarks(s) ? 'No marks. Verify the scan before approving an unmarked copy.' : '')
+      ? problem ||
+        (!s.visible
+          ? 'Opening scan preview…'
+          : !countAllMarks(s)
+            ? 'No marks. Verify the scan before approving an unmarked copy.'
+            : '')
       : '');
   const canEdit = !!s.layout && !s.provisional && !s.loading && !s.error;
   $('#add').disabled =
     !canEdit ||
     (!hasEmailSection(s) && !attachmentParts(s).some((p) => ['pdf', 'docx'].includes(effectiveKind(p))));
+  if (s.status === 'approved') check.checked = true;
   check.disabled = !s.visible || !canEdit || !!problem || s.status === 'approved';
   $('#approve').disabled = check.disabled || !check.checked;
   $('#flag').disabled = !s.available || !!s.loading;

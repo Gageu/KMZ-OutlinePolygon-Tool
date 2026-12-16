@@ -23,6 +23,18 @@ export function fileNumberFromPath(path) {
   return matches[0];
 }
 
+export function normalizeText(text) {
+  return String(text || '')
+    .replace(/\r\n?|\u2028|\u2029/g, '\n')
+    .replace(/\t/g, '    ')
+    .replace(/\0+$/g, '')
+    .replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '')
+    .replace(/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/g, ' ')
+    .replace(/[\u2010-\u2012]/g, '-')
+    .replace(/\u2015/g, '—')
+    .replace(/[\uf0b7\uf0a7\uf076\uf0d8\u25aa\u25ab\u25cf\u25cb\u25a0\u25a1\u2023\u2043]/g, '•');
+}
+
 export function readMessage(m) {
   if (!m.body?.trim() && !m.attachments?.length) throw Error('No readable body in this MSG.');
   const header = (name) =>
@@ -45,11 +57,8 @@ export function readMessage(m) {
     ['Subject', m.subject || header('Subject')],
   ]
     .filter(([, v]) => v)
-    .map(([k, v]) => k + ': ' + v.replace(/[\0\r\n\t]/g, ' '));
-  const body = (m.body || '')
-    .replace(/\r\n?|\u2028|\u2029/g, '\n')
-    .replace(/\t/g, '    ')
-    .replace(/\0+$/, '');
+    .map(([k, v]) => k + ': ' + normalizeText(v).replace(/[\0\r\n\t]/g, ' '));
+  const body = normalizeText(m.body || '');
   const words = tokenize(body);
   const files = (m.attachments || []).map((a, i) => {
     const name = a.name || a.fileName || a.fileNameShort || 'Attachment ' + (i + 1) + (a.extension || '');
@@ -367,7 +376,12 @@ export function issue(item) {
 
   if (includeEmail) {
     const { body, unsupported } = item.layout;
-    if (unsupported.length) return 'Font cannot reproduce some characters. Flag for follow-up.';
+    if (unsupported.length)
+      return (
+        'Font cannot reproduce some characters (' +
+        unsupported.slice(0, 5).join(' ') +
+        '). Flag for follow-up.'
+      );
     if (!body.length && !attached.length) return 'Missing message text.';
     const emailError = validateLineMarks(item.marks, body.length, item.includeCodes);
     if (emailError) return emailError;

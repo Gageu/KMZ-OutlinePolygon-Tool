@@ -1,5 +1,5 @@
 import { readZipEntry } from '../src/zip.js';
-import { align, layout, phrases, tokenize } from './model.js';
+import { align, layout, normalizeText, phrases, tokenize } from './model.js';
 import { normalizeCrop } from './parts.js';
 
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -68,10 +68,7 @@ export function parseDocxXml(xml) {
       if (local === 't') {
         inText = false;
       } else if (local === 'p' && pStack.length) {
-        const raw = pStack
-          .pop()
-          .replace(/\r\n?|\u2028|\u2029/g, '\n')
-          .replace(/\0+$/g, '');
+        const raw = normalizeText(pStack.pop());
         if (raw.trim()) paragraphs.push(raw);
       }
     }

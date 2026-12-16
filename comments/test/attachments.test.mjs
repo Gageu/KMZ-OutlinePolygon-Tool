@@ -902,4 +902,42 @@ test('byName matches unique file numbers across differing stems, cover emails ma
   assert.ok(!cleanFromHtmlRtf.includes('HYPERLINK'));
   assert.ok(!cleanFromHtmlRtf.includes('safelinks'));
   assert.ok(!cleanFromHtmlRtf.includes('margin:0'));
+
+  // Invisible Outlook/HTML Unicode controls (&zwnj;, narrow space, em space, Symbol bullets) never falsely block approval.
+  const messyMsg = readMessage({
+    headers: 'Date: Wed, 10 Jun 2026 9:17\u202fAM\r\n',
+    subject: 'Comment\u200c with\u2011hyphen',
+    body: 'Preheader\u200c\u200d\u200b\ufeff\u00ad text.\n\uf0b7 First bullet\u2003item\n\u25cf Second bullet at 9:17\u202fAM.',
+  });
+  const messyLayout = layout(messyMsg, { breaks: [], pageStarts: [], spans: [] }, font);
+  assert.deepEqual(messyLayout.unsupported, []);
+  const messyItem = {
+    path: 'Comment-009.pdf',
+    fileNumber: '009',
+    message: messyMsg,
+    layout: messyLayout,
+    alignment: { breaks: [], pageStarts: [], spans: [], matchedPages: [1] },
+    marks: [{ first: 1, last: 1, number: '4' }],
+    includeCodes: false,
+  };
+  assert.equal(issue(messyItem), '');
+
+  // Restoring an approved item whose saved line numbers are out of range after formatting updates returns it to review.
+  const shortMsg = { ...messyMsg, path: 'Short.msg', digest: 'abc123' };
+  const staleApproved = {
+    message: shortMsg.path,
+    digest: shortMsg.digest,
+    status: 'approved',
+    approvedAt: '2026-06-11T00:00:00.000Z',
+    includeCodes: false,
+    marks: [{ first: 1, last: 99, number: '4' }],
+    alignment: { breaks: [], pageStarts: [], spans: [], matchedPages: [1] },
+    parts: [{ scanPage: 1, source: 'email' }],
+    count: 1,
+  };
+  const reopened = { path: 'Short.pdf', includeCodes: false };
+  assert.equal(restore(reopened, staleApproved, [shortMsg], font), true);
+  assert.equal(reopened.status, 'ready');
+  assert.equal(reopened.approvedAt, undefined);
+  assert.match(reopened.warning, /Review saved marks/i);
 });

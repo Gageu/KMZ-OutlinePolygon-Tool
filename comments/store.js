@@ -1,4 +1,4 @@
-import { fileNumberFromPath, invalidate, layout } from './model.js';
+import { fileNumberFromPath, invalidate, issue, layout } from './model.js';
 import { normalizeCrop, sanitizeMark, serializeParts } from './parts.js';
 
 export async function hash(bytes) {
@@ -81,6 +81,22 @@ export function restore(s, data, messages, font) {
   } else {
     const total = Math.max(data.count || 0, 0);
     s.parts = Array.from({ length: total }, (_, i) => ({ scanPage: i + 1, source: 'email' }));
+  }
+
+  // If saved marks or characters no longer validate against the refreshed message
+  // layout (e.g. after upgrading HTML/RTF extraction), return to review so the
+  // reviewer can check line ranges and re-approve instead of locking the checkbox.
+  if (s.status === 'approved') {
+    const hasUnhydratedDocx = (s.parts || []).some(
+      (p) => p.source === 'attachment' && (p.replacementKind || p.kind) === 'docx' && !p.layout,
+    );
+    if (!hasUnhydratedDocx) {
+      const problem = issue(s);
+      if (problem) {
+        invalidate(s, 'ready');
+        s.warning = 'Review saved marks after update: ' + problem;
+      }
+    }
   }
 
   return true;
