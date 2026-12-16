@@ -124,7 +124,11 @@ export function loadMessage(entry, lane) {
       .then((data) => {
         const fromHtml = !data.body?.trim() && !!data.html;
         if (fromHtml) data.body = plainText(data.html);
-        Object.assign(entry, readMessage(data), { digest: data.digest, fromHtml });
+        Object.assign(entry, readMessage(data), {
+          digest: data.digest,
+          fromHtml,
+          fromRtf: !!data.fromRtf,
+        });
         return entry;
       })
       .catch((e) => {

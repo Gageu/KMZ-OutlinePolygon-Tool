@@ -34,6 +34,163 @@ export async function hashFileBytes(file) {
   return hash(await file.arrayBuffer());
 }
 
+const RTF_DICT =
+  '{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss \\fmodern \\fscript ' +
+  '\\fdecor MS Sans SerifSymbolArialTimes New RomanCourier{\\colortbl\\red0\\green0\\blue0\r\n' +
+  '\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx';
+
+export function decompressRtf(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.length < 16) return '';
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const compSize = view.getUint32(0, true);
+  const rawSize = view.getUint32(4, true);
+  const magic = view.getUint32(8, true);
+  const end = Math.min(bytes.length, compSize + 4);
+  if (magic === 0x414c454d) {
+    return new TextDecoder('latin1').decode(bytes.subarray(16, Math.min(bytes.length, 16 + rawSize)));
+  }
+  if (magic !== 0x75465a4c || rawSize > 20 * 1024 * 1024) return '';
+  const dict = new Uint8Array(4096);
+  for (let i = 0; i < RTF_DICT.length; i++) dict[i] = RTF_DICT.charCodeAt(i);
+  let writePos = RTF_DICT.length;
+  const out = new Uint8Array(rawSize);
+  let outPos = 0;
+  let src = 16;
+  while (src < end && outPos < rawSize) {
+    const control = bytes[src++];
+    for (let bit = 0; bit < 8 && src < end && outPos < rawSize; bit++) {
+      if ((control >> bit) & 1) {
+        if (src + 1 >= end) break;
+        const ref = (bytes[src] << 8) | bytes[src + 1];
+        src += 2;
+        const offset = ref >> 4;
+        const len = (ref & 0x0f) + 2;
+        if (offset === (writePos & 4095)) {
+          src = end;
+          break;
+        }
+        for (let k = 0; k < len && outPos < rawSize; k++) {
+          const b = dict[(offset + k) & 4095];
+          out[outPos++] = b;
+          dict[writePos++ & 4095] = b;
+        }
+      } else {
+        const b = bytes[src++];
+        out[outPos++] = b;
+        dict[writePos++ & 4095] = b;
+      }
+    }
+  }
+  return new TextDecoder('latin1').decode(out.subarray(0, outPos));
+}
+
+export function rtfToText(rtf) {
+  if (!rtf) return '';
+  const skipGroups = new Set([
+    'fonttbl',
+    'colortbl',
+    'stylesheet',
+    'info',
+    'pict',
+    'object',
+    'listtable',
+    'listoverridetable',
+    'generator',
+    'mhtmltag',
+    'htmlrtf',
+  ]);
+  let out = '';
+  let depth = 0;
+  let skipDepth = 0;
+  let inHtmlRtf = false;
+  let uc = 1;
+  const ucStack = [];
+  for (let i = 0; i < rtf.length; i++) {
+    const ch = rtf[i];
+    if (ch === '{') {
+      depth++;
+      ucStack.push(uc);
+      if (!skipDepth) {
+        if (rtf.slice(i + 1, i + 3) === '\\*') {
+          const dest = rtf
+            .slice(i + 3)
+            .match(/^\\([a-z]+)/i)?.[1]
+            ?.toLowerCase();
+          if (dest === 'htmltag') {
+            const tagChunk = rtf.slice(i, rtf.indexOf('}', i) + 1);
+            if (/<\s*(br|\/p|\/div|\/tr|\/li)\b/i.test(tagChunk)) out += '\n';
+          }
+          skipDepth = depth;
+        } else {
+          const dest = rtf
+            .slice(i + 1)
+            .match(/^\\([a-z]+)/i)?.[1]
+            ?.toLowerCase();
+          if (dest && skipGroups.has(dest)) skipDepth = depth;
+        }
+      }
+    } else if (ch === '}') {
+      if (skipDepth === depth) skipDepth = 0;
+      depth = Math.max(0, depth - 1);
+      uc = ucStack.pop() ?? 1;
+    } else if (ch === '\r' || ch === '\n') {
+      continue;
+    } else if (ch === '\\') {
+      const next = rtf[i + 1];
+      if (!next) break;
+      if (next === '\\' || next === '{' || next === '}') {
+        if (!skipDepth && !inHtmlRtf) out += next;
+        i++;
+      } else if (next === '~') {
+        if (!skipDepth && !inHtmlRtf) out += ' ';
+        i++;
+      } else if (next === "'") {
+        const hex = rtf.slice(i + 2, i + 4);
+        if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+          if (!skipDepth && !inHtmlRtf) out += String.fromCharCode(parseInt(hex, 16));
+          i += 3;
+        }
+      } else {
+        const m = rtf.slice(i + 1).match(/^([a-z]+)(-?\d+)? ?/i);
+        if (!m) {
+          i++;
+          continue;
+        }
+        const word = m[1].toLowerCase();
+        const param = m[2] != null ? parseInt(m[2], 10) : null;
+        i += m[0].length;
+        if (word === 'htmlrtf') {
+          inHtmlRtf = param !== 0;
+        } else if (word === 'uc' && param != null) {
+          uc = Math.max(0, param);
+        } else if (!skipDepth && !inHtmlRtf) {
+          if (word === 'par' || word === 'line') out += '\n';
+          else if (word === 'tab') out += '    ';
+          else if (word === 'u' && param != null) {
+            const code = param < 0 ? param + 65536 : param;
+            out += String.fromCodePoint(code);
+            // Skip fallback ANSI characters following \uN
+            let skipped = 0;
+            while (skipped < uc && i + 1 < rtf.length) {
+              if (rtf[i + 1] === '\\' && rtf[i + 2] === "'") i += 4;
+              else i++;
+              skipped++;
+            }
+          }
+        }
+      }
+    } else if (!skipDepth && !inHtmlRtf) {
+      out += ch;
+    }
+  }
+  return out
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export async function readFile(file, index) {
   const bytes = await file.arrayBuffer();
   if (index != null) return readAttachmentBytes(bytes, index);
@@ -49,6 +206,12 @@ export async function readFile(file, index) {
     messageDeliveryTime,
   } = m;
   const html = body?.trim() ? '' : m.bodyHtml || (m.html && new TextDecoder().decode(m.html));
+  let rtfText = '';
+  if (!body?.trim() && !html && m.compressedRtf) {
+    try {
+      rtfText = rtfToText(decompressRtf(m.compressedRtf));
+    } catch {}
+  }
   const attachments = (m.attachments || []).map((a, i) => {
     const name = a.fileName || a.fileNameShort || a.name || 'Attachment ' + (i + 1) + (a.extension || '');
     const kind =
@@ -63,7 +226,8 @@ export async function readFile(file, index) {
   });
   return {
     digest: await hash(bytes),
-    body,
+    body: body?.trim() ? body : rtfText,
+    fromRtf: !body?.trim() && !html && !!rtfText,
     html,
     headers,
     subject,

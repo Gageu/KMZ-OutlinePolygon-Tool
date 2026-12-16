@@ -7,12 +7,13 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { burn } from '@kenjiuno/msgreader/lib/Burner.js';
 import { fontkit } from '../vendor/tools.js';
-import { openMessage, readAttachmentBytes } from '../message.js';
+import { decompressRtf, openMessage, readAttachmentBytes, rtfToText } from '../message.js';
 import { collectDirectory, plainText, resolveEntryFile } from '../loader.js';
 import {
   align,
   approval,
   byContent,
+  byName,
   fileNumberFromPath,
   invalidate,
   issue,
@@ -821,4 +822,56 @@ test('collectDirectory walks nested folders lazily without calling getFile upfro
   assert.equal(getFileCalls, 1);
   await resolveEntryFile(found[0]);
   assert.equal(getFileCalls, 1);
+});
+
+test('byName matches unique file numbers across differing stems, cover emails match page 1, and RTF fallback extracts text', () => {
+  const msgs = [
+    { path: '001 - Jane Doe.msg' },
+    { path: '2_Bob_Lee.msg' },
+    { path: '003_A.msg' },
+    { path: '003_B.msg' },
+  ];
+  assert.equal(byName({ path: '001.pdf' }, msgs), msgs[0]);
+  assert.equal(byName({ path: 'Comment_002_Marked.pdf' }, msgs), msgs[1]);
+  assert.equal(byName({ path: '003.pdf' }, msgs), null);
+
+  // Short cover email ("See attached.") with attachment still recognizes page 1 as email.
+  const coverMsg = readMessage({
+    subject: 'Cedar Bend Trail Comments',
+    senderName: 'Jordan Rivera',
+    body: 'See attached.',
+    attachments: [{ name: 'Letter.pdf' }],
+  });
+  const alignment = align(
+    [
+      {
+        lines: [
+          { text: 'From: Jordan Rivera' },
+          { text: 'Subject: Cedar Bend Trail Comments' },
+          { text: 'See attached.' },
+        ],
+        marks: [],
+      },
+      { lines: [{ text: 'Attached PDF page two content unrelated to cover.' }], marks: [] },
+    ],
+    coverMsg,
+  );
+  assert.deepEqual(alignment.matchedPages, [1]);
+
+  // Uncompressed (MELA) RTF fallback extracts readable text while skipping header/htmltag groups.
+  const rawRtf =
+    '{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}{\\*\\htmltag19 <p>}Hello from RTF body.\\par Second line\\tab tabbed.}';
+  const buf = new Uint8Array(16 + rawRtf.length);
+  const view = new DataView(buf.buffer);
+  view.setUint32(0, rawRtf.length + 12, true);
+  view.setUint32(4, rawRtf.length, true);
+  view.setUint32(8, 0x414c454d, true);
+  for (let i = 0; i < rawRtf.length; i++) buf[16 + i] = rawRtf.charCodeAt(i);
+  const decompressed = decompressRtf(buf);
+  assert.equal(decompressed, rawRtf);
+  const text = rtfToText(decompressed);
+  assert.match(text, /Hello from RTF body\./);
+  assert.match(text, /Second line    tabbed\./);
+  assert.ok(!text.includes('Arial'));
+  assert.ok(!text.includes('<p>'));
 });

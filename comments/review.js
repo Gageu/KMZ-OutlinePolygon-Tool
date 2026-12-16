@@ -39,7 +39,7 @@ import {
 } from './model.js';
 import { makeCanvas, openScan, withScan, render, recognize } from './scan.js';
 import { record, restore, hash, access } from './store.js';
-import { documentSheets, fileStamp, approvedPDF, writeApproved } from './output.js';
+import { documentSheets, fileStamp, sheet, approvedPDF, writeApproved } from './output.js';
 
 const $ = (selector) => document.querySelector(selector);
 const collator = new Intl.Collator(undefined, { numeric: true });
@@ -285,7 +285,10 @@ async function indexMessages(run) {
     if (batch !== run) return;
     run.indexed++;
     if (message.error && pair.options[i + 1]) pair.options[i + 1].text += ' · unreadable';
-    if (i % 10 === 0 || run.indexed === run.messages.length) progress();
+    if (i % 10 === 0 || run.indexed === run.messages.length) {
+      progress();
+      if (current?.waitingForIndex && !current.layout) digital();
+    }
   }
   const failed = run.messages.filter((m) => m.error);
   if (failed.length)
@@ -299,7 +302,7 @@ function inspect(run, s) {
     if (s === current && candidate) loadMessage(candidate, run.foreground);
     const file = await resolveEntryFile(s);
     if (run !== batch) return;
-    const digest = await (s === current ? run.foreground : run.hasher).hash(file);
+    const digest = await run.hasher.hash(file);
     if (run !== batch) return;
     s.key = 'v1/' + (s.includeCodes ? 'codes/' : 'numbers/') + s.path + '/' + digest;
     const saved = run.demo ? null : await access(s.key).catch(failedSave);
@@ -421,10 +424,15 @@ async function processScan(run, s) {
   let match = named ? await named : null;
   if (!valid()) return;
   if (!match) {
+    if (candidate?.error) {
+      s.warning = 'Could not read ' + candidate.path + ' · ' + candidate.error;
+    }
+    s.waitingForIndex = true;
     s.progress = 'Matching text once messages finish indexing. You can select the MSG now.';
     if (current === s) details();
     // Do not occupy an OCR slot while the remaining messages are indexed.
     run.index.then(() => {
+      s.waitingForIndex = false;
       if (!valid()) return;
       match = byContent(s.analysis, run.messages);
       if (match) draft(s, match, 'Text match');
@@ -443,6 +451,7 @@ function draft(s, message, method) {
   s.message = message;
   s.method = method;
   s.provisional = false;
+  s.waitingForIndex = false;
   s.legacyAttachments = false;
   s.alignment = align(s.analysis || [], message);
   s.layout = layout(message, s.alignment, font);
@@ -842,6 +851,7 @@ function details() {
         : s.method + ' · Check the pairing.',
     );
     if (s.message.fromHtml) infoParts.push('Text extracted from HTML body.');
+    if (s.message.fromRtf) infoParts.push('Text extracted from RTF body.');
     if (fileCount && !attachedCount) infoParts.push(fileCount + ' attachment(s) ignored by default.');
     else if (attachedCount) {
       infoParts.push(
@@ -1434,21 +1444,55 @@ function digital() {
   const s = current;
   if (!s.layout) {
     $('#draftPages').textContent = '';
-    $('#draft').textContent =
-      s.error ||
-      (s.status === 'unpaired'
-        ? 'Choose an original message to build the draft.'
-        : 'Preparing the digital copy…');
+    const lines = [];
+    if (s.error) {
+      lines.push(s.error);
+    } else if (s.waitingForIndex) {
+      lines.push(
+        'Matching scan text against Outlook messages (' +
+          batch.indexed +
+          ' / ' +
+          batch.messages.length +
+          ' indexed)…',
+      );
+      lines.push('You can select the original MSG manually in the Review panel at any time.');
+    } else if (s.status === 'unpaired') {
+      lines.push('No unique automatic match. Choose the original message in the Review panel.');
+    } else {
+      lines.push(s.progress || 'Preparing the digital copy…');
+    }
+    if (s.warning) lines.push(s.warning);
+    $('#draft').innerHTML =
+      '<div class="draftNotice">' + lines.map((line) => '<p>' + esc(line) + '</p>').join('') + '</div>';
     return;
   }
-  const sheets = documentSheets(s, font);
-  $('#draftPages').textContent = pages(sheets.length);
+  let sheets = documentSheets(s, font);
+  let banner = '';
+  const hasReview = s.parts?.some((p) => p.source === 'review');
   if (!sheets.length) {
-    $('#draft').textContent = 'Select at least one email or attachment page to build the digital copy.';
-    return;
+    if (hasReview && s.layout.rows.length) {
+      banner =
+        '<div class="draftBanner">Choose Email, Skip, or an attachment for each scan page in the Review panel. Showing the paired message preview below.</div>';
+      sheets = Array.from({ length: s.layout.pages }, (_, idx) => {
+        const p = idx + 1;
+        const { rows, labels } = sheet(s, p, font);
+        return { kind: 'email', partKey: 'email', localPage: p, rows, labels };
+      });
+    } else {
+      $('#draftPages').textContent = pages(0);
+      const files = s.message?.files || [];
+      $('#draft').innerHTML =
+        '<div class="draftNotice"><p>Select at least one email or attachment page in the Review panel to build the digital copy.</p>' +
+        (files.length
+          ? '<p>Attachments in this MSG: ' + esc(files.map((f) => f.name).join(', ')) + '</p>'
+          : '') +
+        '</div>';
+      return;
+    }
   }
+  $('#draftPages').textContent = pages(sheets.length);
 
-  const result = [];
+  const result = banner ? [banner] : [];
   sheets.forEach((entry, idx) => {
     const p = idx + 1;
     let svg =

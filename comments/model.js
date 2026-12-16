@@ -89,8 +89,22 @@ export function phrases(words) {
 export function byName(scan, messages) {
   const same = messages.filter((m) => stem(m.path) === stem(scan.path));
   if (same.length === 1) return same[0];
-  const exact = same.filter((m) => keyOf(m.path.slice(0, -4)) === keyOf(scan.path.slice(0, -4)));
-  return exact.length === 1 ? exact[0] : null;
+  if (same.length > 1) {
+    const exact = same.filter((m) => keyOf(m.path.slice(0, -4)) === keyOf(scan.path.slice(0, -4)));
+    return exact.length === 1 ? exact[0] : null;
+  }
+  const num = fileNumberFromPath(scan.path);
+  if (!num) return null;
+  const byExactNum = messages.filter((m) => fileNumberFromPath(m.path) === num);
+  if (byExactNum.length === 1) return byExactNum[0];
+  if (byExactNum.length > 1) return null;
+  const target = Number(num);
+  if (!Number.isFinite(target)) return null;
+  const byValue = messages.filter((m) => {
+    const other = fileNumberFromPath(m.path);
+    return other && Number(other) === target;
+  });
+  return byValue.length === 1 ? byValue[0] : null;
 }
 
 // Prefer leaving ambiguous scans unpaired. Common phrases in form letters
@@ -153,7 +167,22 @@ export function align(pages, message) {
       matched.push({ ...line, from, to });
       cursor = last + 1;
     }
-    if (matched.length) matchedPages.push(index + 1);
+    if (matched.length) {
+      matchedPages.push(index + 1);
+    } else if (index === 0 && message.body?.trim()) {
+      const pageWords = new Set(lines.flatMap((l) => tokenize(l.text).map((t) => t.key)).filter(Boolean));
+      const bodyKeys = message.words.map((w) => w.key).filter((k) => k.length >= 2);
+      const headerKeys = new Set(
+        (message.headers || [])
+          .flatMap((h) => tokenize(h.replace(/^[^:]+:/, '')).map((t) => t.key))
+          .filter((k) => k.length >= 3),
+      );
+      let headerHits = 0;
+      for (const k of headerKeys) if (pageWords.has(k)) headerHits++;
+      const shortBodyHit =
+        bodyKeys.length > 0 && bodyKeys.length <= 6 && bodyKeys.every((k) => pageWords.has(k));
+      if (shortBodyHit || headerHits >= 2) matchedPages.push(1);
+    }
     for (const { number, code, page, top, bottom, center, raw, startPct, endPct } of marks) {
       const hit = matched.filter((l) => l.y >= top - 4 && l.y <= bottom + 4);
       spans.push({
