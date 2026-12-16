@@ -89,18 +89,35 @@ export function plainText(html) {
     const template = document.createElement('template');
     template.innerHTML = html;
     const fragment = template.content;
-    fragment.querySelectorAll('script,style,head,title,noscript').forEach((el) => el.remove());
-    fragment
-      .querySelectorAll('br,p,div,tr,li,h1,h2,h3,h4,h5,h6,blockquote,hr')
-      .forEach((el) => el.after('\n'));
+    fragment.querySelectorAll('script,style,head,title,noscript,xml').forEach((el) => el.remove());
+    // Collapse HTML source whitespace inside normal text nodes (outside <pre>)
+    // before inserting block-level line breaks, matching browser/Outlook rendering.
+    const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!node.parentElement?.closest('pre')) {
+        node.nodeValue = node.nodeValue.replace(/\u00a0/g, ' ').replace(/[ \t\r\n]+/g, ' ');
+      }
+    }
+    fragment.querySelectorAll('td,th').forEach((el) => el.after('  '));
+    fragment.querySelectorAll('br,div,tr,li,hr').forEach((el) => el.after('\n'));
+    fragment.querySelectorAll('p,h1,h2,h3,h4,h5,h6,blockquote').forEach((el) => {
+      el.before('\n');
+      el.after('\n\n');
+    });
     return fragment.textContent
       .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n[ \t]+/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
   }
   return html
-    .replace(/<(script|style|head|title|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<\/?(br|p|div|tr|li|h[1-6]|blockquote|hr)\b[^>]*>/gi, '\n')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style|head|title|noscript|xml)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/<\/?(p|h[1-6]|blockquote)\b[^>]*>/gi, '\n\n')
+    .replace(/<\/?(br|div|tr|li|hr)\b[^>]*>/gi, '\n')
+    .replace(/<\/(td|th)\s*>/gi, '  ')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -108,7 +125,9 @@ export function plainText(html) {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/[ \t]+/g, ' ')
     .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

@@ -85,6 +85,132 @@ export function decompressRtf(input) {
   return new TextDecoder('latin1').decode(out.subarray(0, outPos));
 }
 
+const win1252 = new TextDecoder('windows-1252');
+function decodeWin1252Hex(hex) {
+  return win1252.decode(Uint8Array.of(parseInt(hex, 16)));
+}
+
+function decodeHtmlBytes(bytes) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return win1252.decode(bytes);
+  }
+}
+
+// MS-OXRTFEX de-encapsulation: Outlook stores original HTML inside \fromhtml1
+// RTF using {\*\htmltagN ...} groups and \htmlrtf ... \htmlrtf0 wrappers.
+// Extracting the HTML and passing it to plainText() avoids ugly HYPERLINK
+// field instructions and preserves clean paragraph and link formatting.
+export function extractHtmlFromRtf(rtf) {
+  if (!rtf || !/\\fromhtml\d*\b/i.test(rtf.slice(0, 2048))) return '';
+  const skipGroups = new Set([
+    'fonttbl',
+    'colortbl',
+    'stylesheet',
+    'info',
+    'pict',
+    'object',
+    'listtable',
+    'listoverridetable',
+    'generator',
+    'mhtmltag',
+    'fldinst',
+    'datafield',
+    'xmlnstbl',
+    'themedata',
+    'colorschememapping',
+    'datastore',
+    'latentstyles',
+  ]);
+  let out = '';
+  let depth = 0;
+  let skipDepth = 0;
+  let htmlTagDepth = 0;
+  let inHtmlRtf = false;
+  let uc = 1;
+  const ucStack = [];
+
+  for (let i = 0; i < rtf.length; i++) {
+    const ch = rtf[i];
+    if (ch === '{') {
+      depth++;
+      ucStack.push(uc);
+      if (!skipDepth) {
+        if (rtf.slice(i + 1, i + 3) === '\\*') {
+          const tagMatch = rtf.slice(i + 3).match(/^\\htmltag\d* ?/i);
+          if (tagMatch) {
+            if (!htmlTagDepth) htmlTagDepth = depth;
+            i += 2 + tagMatch[0].length;
+          } else {
+            skipDepth = depth;
+          }
+        } else {
+          const dest = rtf
+            .slice(i + 1)
+            .match(/^\\([a-z]+)/i)?.[1]
+            ?.toLowerCase();
+          if (dest && skipGroups.has(dest)) skipDepth = depth;
+        }
+      }
+    } else if (ch === '}') {
+      if (skipDepth === depth) skipDepth = 0;
+      if (htmlTagDepth === depth) htmlTagDepth = 0;
+      depth = Math.max(0, depth - 1);
+      uc = ucStack.pop() ?? 1;
+    } else if (ch === '\r' || ch === '\n') {
+      continue;
+    } else if (ch === '\\') {
+      const next = rtf[i + 1];
+      if (!next) break;
+      const emit = !skipDepth && (htmlTagDepth > 0 || !inHtmlRtf);
+      if (next === '\\' || next === '{' || next === '}') {
+        if (emit) out += next;
+        i++;
+      } else if (next === '~') {
+        if (emit) out += '\u00a0';
+        i++;
+      } else if (next === "'") {
+        const hex = rtf.slice(i + 2, i + 4);
+        if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+          if (emit) out += decodeWin1252Hex(hex);
+          i += 3;
+        }
+      } else {
+        const m = rtf.slice(i + 1).match(/^([a-z]+)(-?\d+)? ?/i);
+        if (!m) {
+          i++;
+          continue;
+        }
+        const word = m[1].toLowerCase();
+        const param = m[2] != null ? parseInt(m[2], 10) : null;
+        i += m[0].length;
+        if (word === 'htmlrtf') {
+          inHtmlRtf = param !== 0;
+        } else if (word === 'uc' && param != null) {
+          uc = Math.max(0, param);
+        } else if (emit) {
+          if (word === 'par' || word === 'line') out += '\n';
+          else if (word === 'tab') out += '\t';
+          else if (word === 'u' && param != null) {
+            const code = param < 0 ? param + 65536 : param;
+            out += String.fromCodePoint(code);
+            let skipped = 0;
+            while (skipped < uc && i + 1 < rtf.length) {
+              if (rtf[i + 1] === '\\' && rtf[i + 2] === "'") i += 4;
+              else i++;
+              skipped++;
+            }
+          }
+        }
+      }
+    } else if (!skipDepth && (htmlTagDepth > 0 || !inHtmlRtf)) {
+      out += ch;
+    }
+  }
+  return out.trim();
+}
+
 export function rtfToText(rtf) {
   if (!rtf) return '';
   const skipGroups = new Set([
@@ -99,6 +225,18 @@ export function rtfToText(rtf) {
     'generator',
     'mhtmltag',
     'htmlrtf',
+    'fldinst',
+    'datafield',
+    'xmlnstbl',
+    'themedata',
+    'colorschememapping',
+    'datastore',
+    'latentstyles',
+    'bkmkstart',
+    'bkmkend',
+    'xe',
+    'tc',
+    'rxe',
   ]);
   let out = '';
   let depth = 0;
@@ -148,7 +286,7 @@ export function rtfToText(rtf) {
       } else if (next === "'") {
         const hex = rtf.slice(i + 2, i + 4);
         if (/^[0-9a-fA-F]{2}$/.test(hex)) {
-          if (!skipDepth && !inHtmlRtf) out += String.fromCharCode(parseInt(hex, 16));
+          if (!skipDepth && !inHtmlRtf) out += decodeWin1252Hex(hex);
           i += 3;
         }
       } else {
@@ -185,6 +323,7 @@ export function rtfToText(rtf) {
     }
   }
   return out
+    .replace(/\u00a0/g, ' ')
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -205,11 +344,13 @@ export async function readFile(file, index) {
     clientSubmitTime,
     messageDeliveryTime,
   } = m;
-  const html = body?.trim() ? '' : m.bodyHtml || (m.html && new TextDecoder().decode(m.html));
+  let html = body?.trim() ? '' : m.bodyHtml || (m.html ? decodeHtmlBytes(m.html) : '');
   let rtfText = '';
   if (!body?.trim() && !html && m.compressedRtf) {
     try {
-      rtfText = rtfToText(decompressRtf(m.compressedRtf));
+      const rtf = decompressRtf(m.compressedRtf);
+      html = extractHtmlFromRtf(rtf);
+      if (!html) rtfText = rtfToText(rtf);
     } catch {}
   }
   const attachments = (m.attachments || []).map((a, i) => {

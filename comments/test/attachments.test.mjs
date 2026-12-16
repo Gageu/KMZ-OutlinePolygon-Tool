@@ -7,7 +7,13 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { burn } from '@kenjiuno/msgreader/lib/Burner.js';
 import { fontkit } from '../vendor/tools.js';
-import { decompressRtf, openMessage, readAttachmentBytes, rtfToText } from '../message.js';
+import {
+  decompressRtf,
+  extractHtmlFromRtf,
+  openMessage,
+  readAttachmentBytes,
+  rtfToText,
+} from '../message.js';
 import { collectDirectory, plainText, resolveEntryFile } from '../loader.js';
 import {
   align,
@@ -858,9 +864,9 @@ test('byName matches unique file numbers across differing stems, cover emails ma
   );
   assert.deepEqual(alignment.matchedPages, [1]);
 
-  // Uncompressed (MELA) RTF fallback extracts readable text while skipping header/htmltag groups.
+  // Uncompressed (MELA) RTF fallback extracts readable text while skipping header/htmltag/fldinst groups.
   const rawRtf =
-    '{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}{\\*\\htmltag19 <p>}Hello from RTF body.\\par Second line\\tab tabbed.}';
+    '{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}{\\field{\\fldinst HYPERLINK "https://safelinks.example/?url=ugly"}{\\fldrslt Clean Link}} \\\'93quoted\\\'94\\par Second line\\tab tabbed.}';
   const buf = new Uint8Array(16 + rawRtf.length);
   const view = new DataView(buf.buffer);
   view.setUint32(0, rawRtf.length + 12, true);
@@ -870,8 +876,30 @@ test('byName matches unique file numbers across differing stems, cover emails ma
   const decompressed = decompressRtf(buf);
   assert.equal(decompressed, rawRtf);
   const text = rtfToText(decompressed);
-  assert.match(text, /Hello from RTF body\./);
+  assert.match(text, /Clean Link “quoted”/);
   assert.match(text, /Second line    tabbed\./);
+  assert.ok(!text.includes('HYPERLINK'));
+  assert.ok(!text.includes('safelinks'));
   assert.ok(!text.includes('Arial'));
-  assert.ok(!text.includes('<p>'));
+
+  // Outlook \fromhtml1 RTF de-encapsulates cleanly to HTML -> clean plain text with no ugly HYPERLINKs.
+  const outlookHtmlRtf =
+    '{\\rtf1\\ansi\\ansicpg1252\\fromhtml1{\\fonttbl{\\f0 Arial;}}' +
+    '{\\*\\htmltag19 <html>}{\\*\\htmltag34 <head>}{\\*\\htmltag177 <style>p \\{ margin:0; \\}</style>}{\\*\\htmltag41 </head>}' +
+    "{\\*\\htmltag50 <body>}{\\*\\htmltag64 <p>}\\htmlrtf {\\f0 \\htmlrtf0 Dear team, we\\'92re visiting " +
+    '{\\*\\htmltag84 <a href="https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.org">' +
+    '}\\htmlrtf {\\field{\\*\\fldinst{HYPERLINK "https://nam12.safelinks.protection.outlook.com/"}}{\\fldrslt\\cf1\\ul \\htmlrtf0 Cedar Bend Trail\\htmlrtf }\\htmlrtf0 \\htmlrtf }\\htmlrtf0 ' +
+    '{\\*\\htmltag92 </a>} soon.\\htmlrtf\\par}\\htmlrtf0 {\\*\\htmltag72 </p>}' +
+    "{\\*\\htmltag64 <p>}Second paragraph\\'96details.{\\*\\htmltag72 </p>}" +
+    '{\\*\\htmltag58 </body>}{\\*\\htmltag27 </html>}}';
+  const extractedHtml = extractHtmlFromRtf(outlookHtmlRtf);
+  assert.match(extractedHtml, /<a href="https:\/\/nam12\.safelinks/);
+  const cleanFromHtmlRtf = plainText(extractedHtml);
+  assert.equal(
+    cleanFromHtmlRtf,
+    'Dear team, we’re visiting Cedar Bend Trail soon.\n\nSecond paragraph–details.',
+  );
+  assert.ok(!cleanFromHtmlRtf.includes('HYPERLINK'));
+  assert.ok(!cleanFromHtmlRtf.includes('safelinks'));
+  assert.ok(!cleanFromHtmlRtf.includes('margin:0'));
 });
