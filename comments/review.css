@@ -27,6 +27,9 @@ h1 {
 h2 {
   font-size: 16px;
 }
+p {
+  white-space: normal;
+}
 small,
 .hint,
 #progress,
@@ -79,6 +82,7 @@ small,
 }
 #welcome img,
 .scroll > canvas,
+.scroll > .scanPage,
 .scroll > svg {
   box-shadow:
     0 1px 4px #16343826,
@@ -86,6 +90,20 @@ small,
   display: block;
   width: var(--zoom, 100%);
   background: white;
+}
+.scroll > .scanPage {
+  margin-bottom: 15px;
+  min-height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.scroll > .scanPage canvas {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 #welcome img {
   transform: rotate(3deg);
@@ -170,7 +188,8 @@ small,
   font-variant-ligatures: none;
   user-select: none;
 }
-[data-row] {
+[data-row],
+.pdfHit {
   cursor: crosshair;
 }
 [data-row]:hover rect {
@@ -190,13 +209,141 @@ small,
 #details > label {
   margin: 15px 0 6px;
 }
-#details > label select {
+#details > label select,
+#details > label input {
   font-size: 13px;
 }
+.fileNumField {
+  margin-top: 8px;
+}
+.fileNumField input {
+  padding: 6px 8px;
+}
 #info {
-  margin: 0 0 17px;
-  padding-bottom: 15px;
+  margin: 0 0 12px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--line);
+}
+#manualRow {
+  margin: -4px 0 14px;
+}
+#manualRow button {
+  width: 100%;
+  min-height: 32px;
+  font-size: 13px;
+}
+#pagesBox {
+  margin: 0 0 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+#partsHint {
+  margin: 6px 0 8px;
+}
+.smallBtn {
+  min-height: 27px;
+  padding: 3px 8px;
+  font-size: 12px;
+  gap: 4px;
+}
+.partRow {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.partHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.partJump {
+  padding: 2px 4px;
+  min-height: 24px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--green);
+  background: transparent;
+  border: 0;
+}
+.partBadge {
+  margin-left: auto;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #fff0d5;
+  color: #93570c;
+}
+.partRow select {
+  width: 100%;
+  font-size: 12px;
+}
+.partControls {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cropGrid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.paraGrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.partControls label {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 500;
+}
+.partControls input[type='number'] {
+  padding: 4px;
+  font-size: 12px;
+  margin-top: 2px;
+  appearance: textfield;
+}
+.partControls input[type='number']::-webkit-inner-spin-button {
+  appearance: none;
+}
+.partActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.partError {
+  color: #93570c;
+  background: #fff2d8;
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+#wordPicker {
+  max-width: min(680px, 94vw);
+  width: min(680px, 94vw);
+}
+#wordBody {
+  margin: 10px 0;
+  padding: 12px;
+  max-height: 52vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fbfcfc;
+  font:
+    13px/1.55 Comment,
+    sans-serif;
+  white-space: pre-wrap;
+  user-select: text;
+}
+#wordBody mark {
+  background: #dcf2e5;
+  color: inherit;
+  border-radius: 2px;
 }
 #add {
   min-height: 29px;

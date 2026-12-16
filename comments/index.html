@@ -64,6 +64,9 @@
           >Scanned comments (.pdf)<input type="file" id="scans" webkitdirectory multiple required
         /></label>
         <label class="check"
+          ><input id="pickFiles" type="checkbox" />Choose individual files instead of folders</label
+        >
+        <label class="check"
           ><input id="includeCodes" type="checkbox" />Include firm abbreviations in drafts and exports</label
         >
         <p class="hint">
@@ -71,9 +74,10 @@
           margin marks. Original message text is unchanged.
         </p>
         <p>
-          One PDF per comment, with all pages together. The digital copy uses message headers and plain text.
-          Attachments and rich formatting are excluded. Save approved copies to an empty folder outside the
-          inputs.
+          One PDF per comment, with all pages together. The digital copy uses message headers and plain text,
+          ignoring attachments by default. When a scan includes pages from a PDF or Word (.docx) attachment,
+          choose only the scanned pages or text span during review. Rich formatting is omitted for Word text.
+          Save approved copies to an empty folder outside the inputs.
         </p>
         <p class="hint">
           Reopen the same folders here to resume. This browser stores review choices, filenames, recognition
@@ -121,7 +125,25 @@
               <span class="badge" id="status"></span>
             </div>
             <label>Original message<select id="pair"></select></label>
+            <label class="fileNumField"
+              >File number (p. 1 top right)<input
+                id="fileNumber"
+                type="text"
+                maxlength="32"
+                placeholder="None"
+            /></label>
             <p id="info" class="hint"></p>
+            <div class="line" id="manualRow" hidden>
+              <button id="manual" class="outline" type="button">Review manually</button>
+            </div>
+            <div id="pagesBox" hidden>
+              <div class="line">
+                <h2>Scan pages</h2>
+                <button id="toggleParts" class="outline smallBtn" type="button" hidden>Edit pages</button>
+              </div>
+              <p class="hint" id="partsHint"></p>
+              <div id="parts"></div>
+            </div>
             <div class="line">
               <h2>Assignments</h2>
               <button id="add" class="outline"><i data-i="plus"></i>Add</button>
@@ -149,6 +171,20 @@
     <dialog id="busy">
       <h2 id="activity"></h2>
       <p id="step"></p>
+    </dialog>
+    <dialog id="wordPicker">
+      <h2 id="wordTitle">Select Word text</h2>
+      <p class="hint" id="wordHelp">
+        Highlight the exact text shown on the scan, then choose Use selection. Only the selected portion is
+        included in the digital copy and exported PDF.
+      </p>
+      <div id="wordBody" tabindex="0"></div>
+      <p class="hint" id="wordStatus"></p>
+      <div class="end">
+        <button type="button" id="wordCancel">Cancel</button>
+        <button type="button" class="outline" id="wordAll">Full document</button>
+        <button type="button" class="primary" id="wordApply">Use selection</button>
+      </div>
     </dialog>
     <script type="module" src="./boot.js"></script>
   </body>

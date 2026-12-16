@@ -1,4 +1,5 @@
-import { layout } from './model.js';
+import { fileNumberFromPath, invalidate, layout } from './model.js';
+import { normalizeCrop, sanitizeMark, serializeParts } from './parts.js';
 
 export async function hash(bytes) {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -6,19 +7,21 @@ export async function hash(bytes) {
 }
 
 export function record(s) {
-  const safe = (mark) =>
-    s.includeCodes ? mark : { ...mark, code: undefined, raw: mark.raw?.match(/^\d+$/)?.[0] };
+  const safe = (mark) => sanitizeMark(mark, s.includeCodes);
+  const stable = !!s.alignment && !s.provisional;
   return {
-    message: s.message?.path,
-    digest: s.message?.digest,
+    message: stable ? s.message?.path : undefined,
+    digest: stable ? s.message?.digest : undefined,
     status: s.status,
     includeCodes: s.includeCodes,
-    approvedAt: s.approvedAt,
-    marks: s.marks.map(safe),
-    alignment: s.alignment && { ...s.alignment, spans: s.alignment.spans.map(safe) },
+    approvedAt: stable ? s.approvedAt : undefined,
+    marks: stable ? (s.marks || []).map(safe) : [],
+    alignment: stable ? { ...s.alignment, spans: s.alignment.spans.map(safe) } : undefined,
+    parts: stable ? serializeParts(s) : undefined,
+    fileNumber: s.fileNumber,
     notes: s.notes,
     count: s.count,
-    method: s.method,
+    method: stable ? s.method : undefined,
     warning: s.warning,
   };
 }
@@ -33,7 +36,53 @@ export function restore(s, data, messages, font) {
     }
     return false;
   }
-  Object.assign(s, data, { message, layout: layout(message, data.alignment, font) });
+  const built = layout(message, data.alignment, font);
+  Object.assign(s, data, {
+    message,
+    layout: built,
+    provisional: false,
+    legacyAttachments: false,
+    fileNumber:
+      data.fileNumber !== undefined ? data.fileNumber : (s.fileNumber ?? fileNumberFromPath(s.path)),
+  });
+
+  if (Array.isArray(data.parts)) {
+    let needsReplacement = false;
+    s.parts = data.parts.map((part) => {
+      const copy = { ...part };
+      if (copy.crop) copy.crop = normalizeCrop(copy.crop);
+      if (Array.isArray(copy.marks)) copy.marks = copy.marks.map((m) => sanitizeMark(m, s.includeCodes));
+      if (copy.replacementName) {
+        copy.replacementReady = false;
+        needsReplacement = true;
+      }
+      return copy;
+    });
+    if (needsReplacement && s.status === 'approved') {
+      invalidate(s, 'flagged');
+      s.warning = 'Re-select the local replacement attachment file before re-approving.';
+    }
+  } else if (message.files?.length) {
+    // Legacy v1 save on a message that has attachments: preserve edits and flag for review.
+    const total = Math.max(data.count || 0, built.pages || 1);
+    const hasBody = !!message.body.trim();
+    s.parts = [];
+    for (let p = 1; p <= total; p++) {
+      s.parts.push({ scanPage: p, source: hasBody && p <= built.pages ? 'email' : 'review' });
+    }
+    s.legacyAttachments = true;
+    const note = 'Saved before attachment support. Verify attached files and re-approve.';
+    if (s.status === 'approved') {
+      invalidate(s, 'flagged');
+      s.warning = note;
+    } else if (!s.warning) {
+      s.warning = note;
+    }
+  } else {
+    const total = Math.max(data.count || 0, 0);
+    s.parts = Array.from({ length: total }, (_, i) => ({ scanPage: i + 1, source: 'email' }));
+  }
+
   return true;
 }
 

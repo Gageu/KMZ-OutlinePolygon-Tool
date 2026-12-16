@@ -107,30 +107,26 @@ function decodeUtf8(bytes) {
 }
 
 /**
- * Extract all KML documents and inventory any non-KML assets inside a KMZ archive.
- * @param {ArrayBuffer|Uint8Array} inputBuffer
- * @returns {Promise<{ kmlFiles: Array<{ name: string, text: string }>, otherFiles: Array<{ name: string, size: number }> }>}
+ * Parse Central Directory entries from a ZIP buffer.
+ * @param {Uint8Array} bytes
+ * @param {string} label
+ * @returns {{ view: DataView, entries: Array<object> }}
  */
-export async function extractKmz(inputBuffer) {
-  const bytes =
-    inputBuffer instanceof Uint8Array
-      ? inputBuffer
-      : new Uint8Array(inputBuffer);
-
+function parseZipDirectory(bytes, label = 'ZIP') {
   if (!isZipBytes(bytes)) {
-    throw new Error('File is not a valid KMZ (ZIP) archive.');
+    throw new Error(`File is not a valid ${label} archive.`);
   }
 
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const eocdOffset = findEocdOffset(bytes, view);
   if (eocdOffset < 0) {
-    throw new Error('Invalid KMZ archive: End of Central Directory record not found.');
+    throw new Error(`Invalid ${label} archive: End of Central Directory record not found.`);
   }
 
   const diskNumber = view.getUint16(eocdOffset + 4, true);
   const cdDisk = view.getUint16(eocdOffset + 6, true);
   if (diskNumber !== 0 || cdDisk !== 0) {
-    throw new Error('Multi-disk KMZ archives are not supported.');
+    throw new Error(`Multi-disk ${label} archives are not supported.`);
   }
 
   const entryCount = view.getUint16(eocdOffset + 10, true);
@@ -138,20 +134,18 @@ export async function extractKmz(inputBuffer) {
   const cdOffset = view.getUint32(eocdOffset + 16, true);
 
   if (cdOffset === 0xffffffff || cdSize === 0xffffffff || entryCount === 0xffff) {
-    throw new Error('ZIP64 KMZ archives are not supported.');
+    throw new Error(`ZIP64 ${label} archives are not supported.`);
   }
   if (cdOffset + cdSize > bytes.length) {
-    throw new Error('Corrupt KMZ archive: Central Directory extends past end of file.');
+    throw new Error(`Corrupt ${label} archive: Central Directory extends past end of file.`);
   }
 
   const nameDecoder = new TextDecoder('utf-8', { fatal: false });
-  const kmlFiles = [];
-  const otherFiles = [];
-
+  const entries = [];
   let cursor = cdOffset;
   for (let i = 0; i < entryCount; i++) {
     if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== SIG_CENTRAL_DIR) {
-      throw new Error('Corrupt KMZ archive: invalid Central Directory entry.');
+      throw new Error(`Corrupt ${label} archive: invalid Central Directory entry.`);
     }
 
     const flags = view.getUint16(cursor + 8, true);
@@ -166,6 +160,100 @@ export async function extractKmz(inputBuffer) {
     const nameBytes = bytes.subarray(cursor + 46, cursor + 46 + nameLen);
     const fileName = nameDecoder.decode(nameBytes);
     cursor += 46 + nameLen + extraLen + commentLen;
+    entries.push({
+      fileName,
+      flags,
+      compressionMethod,
+      compressedSize,
+      uncompressedSize,
+      localHeaderOffset,
+    });
+  }
+  return { view, entries };
+}
+
+/**
+ * Extract raw bytes for a single parsed Central Directory entry.
+ * @param {Uint8Array} bytes
+ * @param {DataView} view
+ * @param {object} entry
+ * @param {string} label
+ * @returns {Promise<Uint8Array>}
+ */
+async function extractEntryBytes(bytes, view, entry, label = 'ZIP') {
+  const { fileName, flags, compressionMethod, compressedSize, localHeaderOffset } = entry;
+  if (flags & 0x0001) {
+    throw new Error(`${label} entry "${fileName}" is encrypted and cannot be read.`);
+  }
+  if (
+    localHeaderOffset + 30 > bytes.length ||
+    view.getUint32(localHeaderOffset, true) !== SIG_LOCAL_HEADER
+  ) {
+    throw new Error(`Corrupt ${label} archive: invalid local header for "${fileName}".`);
+  }
+
+  const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+  const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+  const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+  const dataEnd = dataStart + compressedSize;
+
+  if (dataEnd > bytes.length) {
+    throw new Error(`Corrupt ${label} archive: truncated data for "${fileName}".`);
+  }
+
+  const compressedSlice = bytes.subarray(dataStart, dataEnd);
+  if (compressionMethod === 0) {
+    return compressedSlice;
+  }
+  if (compressionMethod === 8) {
+    return inflateRaw(compressedSlice);
+  }
+  throw new Error(
+    `Unsupported compression method (${compressionMethod}) for "${fileName}". Only Stored and Deflate are supported.`
+  );
+}
+
+/**
+ * Read a single named file from a ZIP archive (such as word/document.xml in a DOCX).
+ * @param {ArrayBuffer|Uint8Array} inputBuffer
+ * @param {string} targetPath
+ * @returns {Promise<{ name: string, bytes: Uint8Array, text: string } | null>}
+ */
+export async function readZipEntry(inputBuffer, targetPath) {
+  const bytes =
+    inputBuffer instanceof Uint8Array
+      ? inputBuffer
+      : new Uint8Array(inputBuffer);
+  const { view, entries } = parseZipDirectory(bytes, 'ZIP');
+  const wanted = targetPath.replace(/^\/+/, '').replaceAll('\\', '/').toLowerCase();
+  const match = entries.find(
+    (entry) =>
+      !entry.fileName.endsWith('/') &&
+      entry.fileName.replace(/^\/+/, '').replaceAll('\\', '/').toLowerCase() === wanted
+  );
+  if (!match) return null;
+  const rawBytes = await extractEntryBytes(bytes, view, match, 'ZIP');
+  return { name: match.fileName, bytes: rawBytes, text: decodeUtf8(rawBytes) };
+}
+
+/**
+ * Extract all KML documents and inventory any non-KML assets inside a KMZ archive.
+ * @param {ArrayBuffer|Uint8Array} inputBuffer
+ * @returns {Promise<{ kmlFiles: Array<{ name: string, text: string }>, otherFiles: Array<{ name: string, size: number }> }>}
+ */
+export async function extractKmz(inputBuffer) {
+  const bytes =
+    inputBuffer instanceof Uint8Array
+      ? inputBuffer
+      : new Uint8Array(inputBuffer);
+
+  const { view, entries } = parseZipDirectory(bytes, 'KMZ (ZIP)');
+
+  const kmlFiles = [];
+  const otherFiles = [];
+
+  for (const entry of entries) {
+    const { fileName, uncompressedSize } = entry;
 
     // Skip directory entries
     if (fileName.endsWith('/')) {
@@ -181,37 +269,7 @@ export async function extractKmz(inputBuffer) {
       continue;
     }
 
-    if (flags & 0x0001) {
-      throw new Error(`KMZ entry "${fileName}" is encrypted and cannot be read.`);
-    }
-
-    if (
-      localHeaderOffset + 30 > bytes.length ||
-      view.getUint32(localHeaderOffset, true) !== SIG_LOCAL_HEADER
-    ) {
-      throw new Error(`Corrupt KMZ archive: invalid local header for "${fileName}".`);
-    }
-
-    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
-    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
-    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-    const dataEnd = dataStart + compressedSize;
-
-    if (dataEnd > bytes.length) {
-      throw new Error(`Corrupt KMZ archive: truncated data for "${fileName}".`);
-    }
-
-    const compressedSlice = bytes.subarray(dataStart, dataEnd);
-    let rawBytes;
-    if (compressionMethod === 0) {
-      rawBytes = compressedSlice;
-    } else if (compressionMethod === 8) {
-      rawBytes = await inflateRaw(compressedSlice);
-    } else {
-      throw new Error(
-        `Unsupported compression method (${compressionMethod}) for "${fileName}". Only Stored and Deflate are supported.`
-      );
-    }
+    const rawBytes = await extractEntryBytes(bytes, view, entry, 'KMZ');
 
     kmlFiles.push({
       name: fileName,
