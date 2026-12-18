@@ -9,7 +9,7 @@
   color: #202e32;
   --line: #dce2e2;
   --green: #116350;
-  --muted: #617075;
+  --muted: #5b6a6f;
   --pale: #e4f1eb;
   --side: 294px;
 }
@@ -298,7 +298,7 @@ h3 {
   width: 17px;
 }
 .layer.muted button {
-  color: #77848a;
+  color: #687479;
 }
 .layer.muted .swatch {
   opacity: 0.55;

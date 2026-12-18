@@ -80,6 +80,7 @@ body:not(.starting) .startOnly,
 .steps li.done p {display:none}
 .steps .stepActions {display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .steps > .fine {margin:8px 0 0}
+/* Visually hidden text for screen readers, used across the app. */
 .sr {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:620px){
  .steps {padding:14px 16px}

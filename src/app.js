@@ -35,7 +35,9 @@ const modal = $('#modal'),
   work = $('#workspace'),
   sheet = $('#sheet');
 all('[data-i]').forEach((el) => (el.outerHTML = icon(el.dataset.i)));
-all('[title]').forEach((el) => el.setAttribute('aria-label', el.title));
+// Name icon-only controls from their tooltip. Controls with visible text keep
+// that text as their name so speech input users can say what they see.
+all('[title]').forEach((el) => el.textContent.trim() || el.setAttribute('aria-label', el.title));
 
 const start = setupStart($('#start'));
 let p,
@@ -210,6 +212,7 @@ function figure() {
     unitSystem: p.units,
   });
   $('#layout span').textContent = formats[p.figure.format][0];
+  $('#layout').setAttribute('aria-label', formats[p.figure.format][0] + ' · Sheet format and templates');
   renderSheet(sheet, map, p, images);
   $('.tools').hidden = !!images.plate;
   $('#plateLabel').hidden = !images.plate;
