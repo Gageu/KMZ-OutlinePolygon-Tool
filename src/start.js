@@ -63,7 +63,7 @@ export function setupStart(root){
      <div class="samplePanel">${sampleMap()}
        <div><h3>Snoqualmie River Restoration</h3>
        <small>King County, Washington · USGS Topo</small>
-       <p>Explore a fictional project with eight site points, wetland and habitat layers, and a map ready to export.</p>
+       <p>Explore a fictional project with site points, screening layers, a started SEPA checklist and a draft memo.</p>
        <button class="outline" data-act="sample">Open example ${icon('right')}</button></div>
      </div>
     </section>
