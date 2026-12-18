@@ -69,7 +69,8 @@ export function geoFeatures(data) {
   function read(g, props = {}) {
     if (!g) throw Error('Missing GeoJSON geometry.');
     if (g.type === 'FeatureCollection') return g.features.forEach((f) => read(f));
-    if (g.type === 'Feature') return read(g.geometry, g.properties || {});
+    // GeoJSON allows features without geometry, such as attribute-only records.
+    if (g.type === 'Feature') return g.geometry === null ? undefined : read(g.geometry, g.properties || {});
     if (g.type === 'GeometryCollection') return g.geometries.forEach((c) => read(c, props));
     const name = String(
       props.CleanupSiteName ||

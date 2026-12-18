@@ -54,7 +54,7 @@ export function csvData(text) {
   }
   if (quoted) throw Error('Unclosed CSV quote.');
   const headers = rows.shift()?.map((k) => k.toLowerCase()) || [];
-  const lon = headers.findIndex((k) => ['longitude', 'lon', 'lng'].includes(k));
+  const lon = headers.findIndex((k) => ['longitude', 'lon', 'lng', 'long'].includes(k));
   const lat = headers.findIndex((k) => ['latitude', 'lat'].includes(k));
   if (lon < 0 || lat < 0) throw Error('CSV must contain latitude and longitude columns in decimal degrees.');
   return {

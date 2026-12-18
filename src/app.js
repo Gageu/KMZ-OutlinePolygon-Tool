@@ -595,6 +595,7 @@ async function importData(file, role) {
       tab = 'layers';
       refresh();
       editLayer(p.layers.length - 1);
+      if (parsed.warnings.length) notify(parsed.warnings.join(' '));
       return;
     }
     if (role === 'append') {

@@ -89,6 +89,17 @@ test('zipped shapefile round-trip, missing PRJ, quoted CSV and invalid coordinat
   assert.equal(parsed.features[0].name, 'Dock, "A"');
   assert.equal(parsed.features[0].attributes.code, '013');
   assert.deepEqual(parsed.features[0].points, [[-122, 47]]);
+  const long = await readLayer(file('long.csv', '\ufeffname,lat,long\n"A",47,-122\n'));
+  assert.deepEqual(long.features[0].points, [[-122, 47]]);
+  const sparse = geoFeatures({
+    type: 'FeatureCollection',
+    features: [
+      { type: 'Feature', properties: { name: 'No shape' }, geometry: null },
+      { type: 'Feature', properties: { name: 'Well' }, geometry: { type: 'Point', coordinates: [-122, 47] } },
+    ],
+  });
+  assert.deepEqual(sparse.map((f) => f.name), ['Well']);
+  await assert.rejects(readLayer(file('empty.geojson', '{"type":"Feature","geometry":null}')), /No usable/);
   await assert.rejects(readLayer(file('bad.csv', 'lat,lon\n98,47')), /WGS 84/);
   await assert.rejects(readLayer(file('bad.csv', 'lat,lon\n47,')), /missing/);
 });
