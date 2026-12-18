@@ -12,14 +12,15 @@
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./review.css" />
     <link rel="stylesheet" href="./areas.css" />
+    <link rel="stylesheet" href="./start.css" />
     <link rel="icon" href="./mark.svg" />
   </head>
   <body>
     <header>
-      <div class="brand">
+      <button class="brand" data-act="home" title="Home">
         <img src="./mark.svg" width="40" alt="" />
-        <div>NEPA / SEPA<small>REVIEW TOOL</small></div>
-      </div>
+        <span>NEPA / SEPA<small>REVIEW TOOL</small></span>
+      </button>
       <nav aria-label="Workspace">
         <button data-page="map"><i data-i="map"></i>Map</button>
         <button data-page="screen"><i data-i="scan"></i>Screening<span id="flags"></span></button>
@@ -29,6 +30,7 @@
         <button data-page="resources"><i data-i="book"></i>Resources</button>
       </nav>
       <div class="actions">
+        <button class="startOnly" data-page="resources"><i data-i="book"></i>Resources</button>
         <button id="privacy"><i data-i="shield"></i><span id="network">Local only</span></button>
         <button class="outline" id="save" title="Save project file">
           <i data-i="save"></i><span>Save</span>
@@ -36,6 +38,7 @@
         <button class="primary" id="export"><i data-i="download"></i>Export<i data-i="down"></i></button>
       </div>
     </header>
+    <section id="start" hidden aria-labelledby="startTitle"></section>
     <main>
       <aside>
         <section class="project">

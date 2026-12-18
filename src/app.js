@@ -1,3 +1,4 @@
+import { setupStart } from './start.js';
 import { MapCanvas } from './mapCanvas.js';
 import { reportFrame, readImage, decodeImages } from './frames.js';
 let images = {};
@@ -36,6 +37,7 @@ const modal = $('#modal'),
 all('[data-i]').forEach((el) => (el.outerHTML = icon(el.dataset.i)));
 all('[title]').forEach((el) => el.setAttribute('aria-label', el.title));
 
+const start = setupStart($('#start'));
 let p,
   result,
   hits = [],
@@ -274,6 +276,7 @@ function inspector() {
     <button class="outline wide" data-act="shape" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
 }
 function navigate(next) {
+  start.hide();
   page = next;
   $('main').classList.toggle('workflow', page === 'workflow');
   inspector();
@@ -874,6 +877,25 @@ async function act(id) {
     case 'close':
       modal.close();
       break;
+    case 'home':
+      if ($('#start').hidden) start.show(p.name);
+      break;
+    case 'resume':
+      start.hide();
+      break;
+    case 'nepa':
+      dialog('Choose a NEPA worksheet', ['ea', 'eis', 'ce']
+        .map((path) => action('path:' + path, paths[path].split(' · ')[1], 'checklist')).join(''));
+      break;
+    case 'path':
+      modal.close();
+      if (p.review.path !== arg) {
+        p.review.path = arg;
+        dirty = true;
+      }
+      reviews.reset();
+      navigate('workflow');
+      break;
     case 'project':
       projectMenu();
       break;
@@ -1248,3 +1270,4 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 loadProject(createProject());
+if (!start.skip) start.show();

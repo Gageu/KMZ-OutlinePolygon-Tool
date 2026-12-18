@@ -1,0 +1,90 @@
+import { icon } from './icons.js';
+import { example } from './example.js';
+
+// Use the same local Snoqualmie features and XYZ tile origin as example.js.
+// This illustration never reads the active project.
+function sampleMap() {
+  const demo = example();
+  const xy = ([lon, lat]) => [
+    Math.round(((lon + 180) / 360 * 32768 - 5296) * 256),
+    Math.round(((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * 16384 - 11454) * 256),
+  ];
+  const tiles = [-1,0,1].flatMap(x => [-1,0].map(y =>
+    `<image href="./maps/15-${5296+x}-${11454+y}.jpg" x="${x*256}" y="${y*256}" width="256" height="256"/>`));
+  const shapes = demo.layers.filter(l=>l.visible).flatMap(l=>l.features.map(f=>
+    `<polygon points="${f.polylines[0].map(xy).join(' ')}" fill="${l.kind==='wetland'?'#19857b':'#68519f'}" fill-opacity=".34" stroke="${l.kind==='wetland'?'#14685c':'#68519f'}" stroke-width="2"/>`));
+  const points=demo.features.map(f=>xy(f.points[0]));
+  return `<svg class="sampleMap" viewBox="-230 -206 650 360" role="img" aria-label="Illustrative site points and habitat overlays on USGS Topo">
+    ${tiles.join('')}${shapes.join('')}
+    <polygon points="${points.join(' ')}" stroke="#b14519" stroke-width="4" fill="#e5963c" fill-opacity=".14"/>
+    ${points.map(([x,y])=>`<circle cx="${x}" cy="${y}" r="7" fill="#143f71" stroke="white" stroke-width="3"/>`).join('')}
+  </svg>`;
+}
+
+const tasks = [
+ ['map','Create a map figure','Plot site data, download map areas and apply a figure template.','map'],
+ ['scan','Screen a site','Check for nearby features and overlaps with public or local layers.','screen'],
+ ['checklist','Prepare a NEPA review','Choose an assessment, impact statement or categorical exclusion.','nepa'],
+ ['layers','Work through SEPA','Organize evidence for Washington’s environmental checklist.','sepa'],
+ ['doc','Build a document','Combine maps, screening results and worksheets in a Word draft.','docs'],
+ ['edit','Review public comments','Match assignment scans to email records in a separate workspace.','comments'],
+];
+
+function taskRow([glyph,title,detail,route]) {
+ const content=`${icon(glyph)}<span><strong>${title}</strong><small>${detail}</small></span>`;
+ if(route==='comments')return `<a href="./comments/" target="_blank" rel="noopener">${content}${icon('link')}</a>`;
+ const target=route==='nepa'?'data-act="nepa"':route==='sepa'?'data-act="path:sepa"':`data-page="${route}"`;
+ return `<button ${target}>${content}${icon('right')}</button>`;
+}
+
+const preference='review.skipStart';
+export function setupStart(root){
+ root.innerHTML=`<div class="startInner">
+   <div class="startIntro">
+     <h1 id="startTitle" tabindex="-1">Environmental review workspace</h1>
+     <p>Map a project site, check environmental constraints and prepare NEPA or Washington SEPA review materials.</p>
+     <div class="startActions">
+       <button class="primary" data-act="new">${icon('plus')}New project</button>
+       <button class="outline" data-act="open">${icon('folder')}Open project</button>
+       <button class="outline" data-act="site">${icon('upload')}Start from GIS data</button>
+     </div>
+     <button class="resume" data-act="resume" hidden>${icon('right')}<span></span></button>
+   </div>
+   <div class="startColumns">
+    <section><h2>Start a task</h2><div class="taskList">${tasks.map(taskRow).join('')}</div></section>
+    <section><h2>Example project</h2>
+     <div class="samplePanel">${sampleMap()}
+       <div><h3>Snoqualmie River Restoration</h3>
+       <small>King County, Washington · USGS Topo</small>
+       <p>Explore a fictional project with eight site points, wetland and habitat layers, and a map ready to export.</p>
+       <button class="outline" data-act="sample">Open example ${icon('right')}</button></div>
+     </div>
+    </section>
+   </div>
+   <div class="startFoot"><span>${icon('shield')}Project data stays in this browser. Save a project file before closing.</span>
+    <label class="check"><input type="checkbox">Start on the map next time</label>
+   </div>
+ </div>`;
+ const skip=root.querySelector('input');
+ try{skip.checked=localStorage.getItem(preference)==='1';}catch{skip.disabled=true;}
+ skip.onchange=()=>{
+   try{localStorage.setItem(preference,skip.checked?'1':'0');}
+   catch{skip.checked=false;skip.disabled=true;}
+ };
+ return {
+   skip:skip.checked,
+   show(name){
+     const resume=root.querySelector('.resume');
+     resume.hidden=!name;
+     resume.querySelector('span').textContent='Return to '+name;
+     document.body.classList.add('starting');
+     root.hidden=false;
+     root.scrollTop=0;
+     root.querySelector('h1').focus({preventScroll:true});
+   },
+   hide(){
+     document.body.classList.remove('starting');
+     root.hidden=true;
+   }
+ };
+}
