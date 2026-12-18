@@ -4,8 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' https://basemap.nationalmap.gov https://services.arcgis.com https://services1.arcgis.com https://gis.ecology.wa.gov https://mapservices.nps.gov https://apps.fs.usda.gov https://maps.ecosphere.fws.gov https://fwspublicservices.wim.usgs.gov; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
     <title>NEPA / SEPA Review Tool</title>
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./review.css" />
     <link rel="icon" href="./mark.svg" />
   </head>
   <body>
@@ -17,6 +22,7 @@
       <nav aria-label="Workspace">
         <button data-page="map"><i data-i="map"></i>Map</button>
         <button data-page="screen"><i data-i="scan"></i>Screening<span id="flags"></span></button>
+        <button data-page="workflow"><i data-i="checklist"></i>Review</button>
         <button data-page="docs"><i data-i="doc"></i>Documents</button>
         <a href="./comments/" target="_blank" rel="noopener"><i data-i="edit"></i>Comments</a>
         <button data-page="resources"><i data-i="book"></i>Resources</button>

@@ -1,9 +1,12 @@
 import { draft, validateTemplate } from './documents.js';
 import { colors, validateFeature } from './layers.js';
+import { newReview, validateReview } from './workflows.js';
 
 export function createProject(data = {}) {
   return {
     version: 1,
+    review: newReview(),
+    searchMeters: 0,
     name: 'Untitled project',
     location: '',
     file: 'Manual input',
@@ -36,6 +39,12 @@ export function createProject(data = {}) {
 }
 export function readProject(data) {
   validateTemplate(data);
+  if (data.review !== undefined) validateReview(data.review);
+  if (
+    data.searchMeters !== undefined &&
+    (!Number.isFinite(data.searchMeters) || data.searchMeters < 0 || data.searchMeters > 10000)
+  )
+    throw Error('Invalid search distance.');
   if (data.raster) {
     const { bounds, source, src } = data.raster;
     if (
@@ -79,6 +88,8 @@ export function readProject(data) {
     throw Error('Invalid project file.');
   data.features.forEach(validateFeature);
   for (const l of data.layers) {
+    if (l.bounds && (!Array.isArray(l.bounds) || l.bounds.length !== 4 || !l.bounds.every(Number.isFinite)))
+      throw Error('Invalid layer extent.');
     if (typeof l.name !== 'string' || typeof l.source !== 'string' || !Object.hasOwn(colors, l.kind))
       throw Error('Invalid reference layer.');
     l.features.forEach(validateFeature);

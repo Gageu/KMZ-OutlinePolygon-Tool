@@ -8,7 +8,28 @@ import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { SAMPLES } from './samples.js';
 import { icon } from './icons.js';
 import { example } from './example.js';
-import { readLayer, requestLayer, services, colors, point, screen } from './layers.js';
+import {
+  readLayer,
+  requestLayer,
+  serviceLayer,
+  queryURL,
+  services,
+  colors,
+  point,
+  assess,
+} from './layers.js';
+import {
+  categories,
+  regions,
+  publicBounds,
+  gridBounds,
+  portals,
+  regionalMap,
+  coverageWarning,
+} from './catalog.js';
+import { reviewUI } from './reviewUI.js';
+import { paths } from './workflows.js';
+import { screeningLog, summary } from './evidence.js';
 import { createProject, readProject, selected } from './project.js';
 import { renderSheet, snapshot, formats } from './figure.js';
 import { resources, followup } from './resources.js';
@@ -32,6 +53,7 @@ all('[title]').forEach((el) => el.setAttribute('aria-label', el.title));
 let p,
   result,
   hits = [],
+  near = [],
   worker,
   page = 'map',
   tab = 'layers',
@@ -92,11 +114,22 @@ const bases = {
   raster: 'Local map image',
   sample: 'USGS Topo · Snoqualmie',
   grid: 'Coordinate grid',
-  topo: 'USGS Topo',
-  osm: 'OpenStreetMap',
 };
-const online = () => ['topo', 'osm'].includes(p.base);
+const reviews = reviewUI({
+  esc,
+  options,
+  notify,
+  download,
+  refresh: workspace,
+  work,
+  side: panel,
+  getData: () => ({ p, hits, near, result }),
+  changed: () => {
+    dirty = true;
+  },
+});
 function loadProject(data, art = {}) {
+  reviews.reset();
   images = art;
   p = data;
   dirty = false;
@@ -118,6 +151,7 @@ function compute(fit = false, reuse = false) {
   }
   result = null;
   hits = [];
+  near = [];
   const features = p.features.filter((f) => selected(p, f));
   map.setData({ includedFeatures: features, excludedFeatures: p.features.filter((f) => !selected(p, f)) });
   state = features.length ? 'Calculating boundary…' : 'Select or add site geometry';
@@ -161,7 +195,9 @@ function compute(fit = false, reuse = false) {
   }
 }
 function refresh() {
-  hits = screen(result?.ringWgs84, p.layers);
+  const checks = assess(result?.ringWgs84, p.layers, p.searchMeters);
+  hits = checks.map((c) => c.hits);
+  near = checks.map((c) => c.near);
   render();
 }
 function figure() {
@@ -190,8 +226,7 @@ function render() {
   $('#sample').hidden = !p.sample;
   $('#location').textContent = p.location || 'Set project location';
   $('#project span').textContent = p.name;
-  $('#flags').textContent = hits.filter((a) => a.length).length || '';
-  $('#network').textContent = online() ? 'Online tiles' : 'Local only';
+  $('#flags').textContent = hits.filter((a, i) => a.length || near[i].length).length || '';
   $('#basemap').innerHTML =
     `<div class="thumb ${p.base === 'grid' ? 'grid' : ''}"></div><div><h3>Basemap</h3>${esc(bases[p.base])}</div>${icon('down')}`;
   panel.style.setProperty('--site', p.figure.frame?.siteColor || '#143f71');
@@ -211,6 +246,7 @@ function row(kind, label, visible, edit, key, count = '') {
     <button aria-label="Options for ${esc(label)}" data-act="${edit}">${icon('more')}</button></div>`;
 }
 function inspector() {
+  if (page === 'workflow') return reviews.outline();
   all('[data-tab]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tab === tab));
   const site = map.includedFeatures;
   if (tab === 'layers') {
@@ -247,6 +283,8 @@ function inspector() {
 }
 function navigate(next) {
   page = next;
+  $('main').classList.toggle('workflow', page === 'workflow');
+  inspector();
   all('[data-page]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.page === page));
   $('#mapPage').hidden = next !== 'map';
   work.hidden = next === 'map';
@@ -299,7 +337,7 @@ function editLayer(i) {
   dialog(
     'Layer details',
     `${field('name', 'Layer name', l.name, 'required maxlength="65"')}
-    <label>Category<select name="kind">${options({ wetland: 'Wetlands', habitat: 'Habitat', flood: 'Flood hazard', land: 'Land use', other: 'Other' }, l.kind)}</select></label>
+    <label>Category<select name="kind">${options(categories, l.kind)}</select></label>
     ${field('source', 'Source and date', l.source, 'required')}
     ${action('remove:' + i, 'Remove layer', 'x')}`,
     (data) => {
@@ -372,42 +410,105 @@ function frameMenu() {
       : null,
   );
 }
+let region = '',
+  west = '',
+  south = '';
+function publicPicker() {
+  const choices = (lo, hi) =>
+    Object.fromEntries(
+      Array.from({ length: hi - lo + 1 }, (_, i) => [lo + i, ((lo + i) / 10).toFixed(1) + '°']),
+    );
+  return `<label>Public area<select id="region">${options({ '': 'Choose an area…', ...Object.fromEntries(Object.keys(regions).map((r) => [r, r])), grid: 'Washington · select grid cell' }, region)}</select></label>
+  <div class="pair" id="gridArea" ${region === 'grid' ? '' : 'hidden'}><label>West edge<select id="west">${options({ '': 'Select…', ...choices(-1250, -1170) }, west)}</select></label><label>South edge<select id="south">${options({ '': 'Select…', ...choices(455, 490) }, south)}</select></label></div>
+  <p class="fine" id="extent"></p>
+  <p class="fine">The provider sees your IP address and the public area you select. No project files, viewport or project coordinates are sent. Use local files for sensitive locations.</p>`;
+}
+function pickerEvents() {
+  function update() {
+    region = $('#region').value;
+    west = $('#west').value;
+    south = $('#south').value;
+    $('#gridArea').hidden = region !== 'grid';
+    const ok = region && (region !== 'grid' || (west && south));
+    $('#extent').textContent = ok
+      ? 'West, south, east, north · ' + bounds().join(', ')
+      : 'Select a fixed 0.1° × 0.1° area. Check coverage before drawing conclusions.';
+    all('[data-act^="fetch:"],[data-act^="publicMap:"]').forEach((b) => (b.disabled = !ok));
+  }
+  for (const id of ['region', 'west', 'south']) $('#' + id).onchange = update;
+  update();
+}
+function bounds() {
+  return region === 'grid' ? gridBounds(west, south) : publicBounds(region);
+}
 function addLayer() {
   if (p.layers.length >= 12) throw Error('This sheet supports up to 12 reference layers.');
   dialog(
     'Add reference layer',
-    action('reference', 'Local GeoJSON, KMZ or KML', 'folder') +
-      (p.plate
-        ? ''
-        : '<hr><h3>Optional government data</h3><p>Each request sends the visible map bounds and your IP address to USFWS or USGS. The returned features stay with this project. Pan and zoom before requesting data.</p>' +
-          Object.entries(services)
-            .map(([key, [name]]) => action('fetch:' + key, name, 'globe'))
-            .join('')),
+    action('reference', 'Choose a local file', 'folder') +
+      '<p class="fine">GeoJSON, KML, KMZ, GPX, CSV or zipped shapefile</p><hr><h3>Public data · optional</h3>' +
+      publicPicker() +
+      Object.entries(services)
+        .map(([key, [name]]) => action('fetch:' + key, name, 'globe'))
+        .join(''),
   );
+  pickerEvents();
 }
-async function fetchLayer(key) {
-  const [x, y] = map.toWgs84(0, map.cssHeight);
-  const bounds = [x, y, ...map.toWgs84(map.cssWidth, 0)].map((v) => v.toFixed(6));
+function basemaps() {
+  dialog(
+    'Basemap',
+    `<h3>Offline</h3>${action('base:grid', 'Coordinate grid', 'map')}${action('base:sample', 'USGS Topo · Snoqualmie only', 'map')}
+    ${p.raster ? action('base:raster', 'Local image · ' + p.raster.source, 'map') : ''}
+    ${action('raster', 'Import a local map image', 'upload')}
+    <hr><h3>Public data · optional</h3>${publicPicker()}
+    <p class="fine">Download once and pan locally. A new image replaces the existing local basemap.</p>
+    ${action('publicMap:topo', 'Download USGS Topo', 'globe')}${action('publicMap:aerial', 'Download USGS imagery', 'globe')}`,
+  );
+  pickerEvents();
+}
+async function fetchLayer(key, raster = false) {
+  const box = bounds();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
-  dialog('Requesting data', '<p>Checking ' + services[key][0] + '…</p>' + action('close', 'Cancel', 'x'));
+  const timer = setTimeout(() => controller.abort(), 90000);
+  const name = raster ? 'USGS basemap' : services[key][0];
+  dialog(
+    'Downloading public data',
+    `<p>${name} · ${esc(region)}</p><p id="downloadProgress"></p>${action('close', 'Cancel', 'x')}`,
+  );
   const stop = () => controller.abort();
   modal.addEventListener('close', stop);
   try {
-    const l = await requestLayer(key, bounds, controller.signal);
-    if (!controller.signal.aborted) {
+    if (raster) {
+      const image = await regionalMap(key, box, controller.signal, (done, total) => {
+        if ($('#downloadProgress')) $('#downloadProgress').textContent = `${done} / ${total} tiles`;
+      });
+      const art = await decodeImages({ figure: {}, raster: image });
+      if (controller.signal.aborted || !modal.open) return;
+      p.raster = image;
+      images.raster = art.raster;
+      p.base = 'raster';
+    } else {
+      const l = await requestLayer(key, box, controller.signal);
+      if (controller.signal.aborted || !modal.open) return;
       p.layers.push(l);
-      dirty = true;
-      refresh();
-      modal.close();
+      notify(
+        l.features.length
+          ? `${l.features.length} features loaded. Check coverage in Screening.`
+          : 'No features returned. Check coverage in Screening.',
+      );
     }
+    dirty = true;
+    refresh();
+    modal.close();
   } catch (e) {
     if (modal.open)
       dialog(
-        'Layer unavailable',
-        `<p>${esc(e.message)} Try a smaller view or use a local GeoJSON file.</p>${action('add', 'Back to layers')}`,
+        'Download unavailable',
+        `<p>${esc(e.message)} The service may block browser access. You can import a local file instead.</p>
+      ${raster ? '' : `<a href="${esc(queryURL(key, box))}" target="_blank" rel="noreferrer">Open this public GeoJSON query ↗</a><p>Save the full response as .geojson, then import it here. Only use this query’s file. It will be labeled with the selected source and extent.</p>${action('response:' + key, 'Load saved ' + name + ' response', 'folder')}`}${action(raster ? 'basemap' : 'add', 'Back')}`,
       );
   } finally {
+    controller.abort();
     clearTimeout(timer);
     modal.removeEventListener('close', stop);
   }
@@ -421,7 +522,7 @@ function selectFile(role) {
     ? 'image/jpeg,image/png'
     : ['open', 'template'].includes(role)
       ? '.json'
-      : '.geojson,.json,.kmz,.kml';
+      : '.geojson,.json,.kmz,.kml,.zip,.gpx,.csv';
   input.onchange = () => input.files[0] && importData(input.files[0], role);
   input.click();
 }
@@ -567,7 +668,7 @@ async function importData(file, role) {
 function importMenu() {
   dialog(
     'Import data',
-    `<p>Open KMZ, KML or WGS 84 GeoJSON. You can also drop a project file onto the map.</p>` +
+    `<p>Open KMZ, KML, WGS 84 GeoJSON, GPX, CSV with latitude and longitude, or a zipped shapefile with .prj.</p>` +
       action('site', 'Start project from file', 'upload') +
       action('append', 'Add project features', 'plus') +
       action('reference', 'Add reference layer', 'layers') +
@@ -585,12 +686,11 @@ function download(data, ext, type) {
 }
 function save() {
   download(
-    JSON.stringify({ ...p, base: online() ? 'grid' : p.base, view: [map.centerX, map.centerY, map.worldPx] }),
+    JSON.stringify({ ...p, view: [map.centerX, map.centerY, map.worldPx] }),
     'review.json',
     'application/json',
   );
   dirty = false;
-  if (online()) notify('Online tiles are off when reopening a saved project.');
 }
 function exportMenu() {
   dialog(
@@ -631,12 +731,28 @@ async function output(key) {
       );
     return;
   }
-  const doc = compile(p, result, hits);
+  const path = p.review.path;
+  const direct = key === 'reviewWord';
+  const draftProject = direct
+    ? {
+        ...p,
+        doc: {
+          title: paths[path],
+          sections: [
+            { kind: 'text', heading: p.name, text: p.location },
+            { kind: path, heading: 'Review worksheet', text: '' },
+            { kind: 'results', heading: 'Spatial screening', text: '' },
+            { kind: 'sources', heading: 'Data sources', text: '' },
+          ],
+        },
+      }
+    : p;
+  const doc = compile(draftProject, result, hits, near);
   const needsMap = ['png', 'print'].includes(key) || doc.sections.some((s) => s.map && !s.frozen);
   const image = needsMap ? snapshot(sheet, map) : null;
   const blob = () => new Promise((resolve) => image.toBlob(resolve));
   if (key === 'png') return download(await blob(), 'png', 'image/png');
-  if (key === 'word') {
+  if (key === 'word' || direct) {
     const bytes = image ? new Uint8Array(await (await blob()).arrayBuffer()) : null;
     let logo;
     if (images.logo) {
@@ -651,7 +767,7 @@ async function output(key) {
     }
     return download(
       wordFile(doc, bytes, sheet.width / sheet.height, logo),
-      'docx',
+      direct ? path + '.docx' : 'docx',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     );
   }
@@ -674,12 +790,34 @@ function illustrationHtml(s) {
     ? `<div data-frozen><img src="${esc(s.frozen)}" alt="Saved figure"></div>`
     : '<div data-map></div>';
 }
+function comparisonHtml(tables = []) {
+  return tables
+    .map(
+      (rows) =>
+        '<table class="comparison">' +
+        rows
+          .map(
+            (row, i) =>
+              '<tr>' +
+              row
+                .map((v, j) => {
+                  const tag = i && j ? 'td' : 'th';
+                  return `<${tag}>${esc(v)}</${tag}>`;
+                })
+                .join('') +
+              '</tr>',
+          )
+          .join('') +
+        '</table>',
+    )
+    .join('');
+}
 function docHtml(doc) {
-  return `${images.logo ? '<img class="docLogo" alt="Logo" src="' + esc(p.figure.logo) + '">' : ''}<h1>${esc(doc.title)}</h1><p>${esc(doc.notice)}</p>${doc.sections.map((s) => `<h2>${esc(s.heading)}</h2>${s.map ? illustrationHtml(s) : ''}<p>${esc(s.text)}</p>`).join('')}`;
+  return `${images.logo ? '<img class="docLogo" alt="Logo" src="' + esc(p.figure.logo) + '">' : ''}<h1>${esc(doc.title)}</h1><p>${esc(doc.notice)}</p>${doc.sections.map((s) => `<h2>${esc(s.heading)}</h2>${s.map ? illustrationHtml(s) : ''}<p>${esc(s.text)}</p>${comparisonHtml(s.tables)}`).join('')}`;
 }
 let preview = false;
 function docs() {
-  const doc = compile(p, result, hits);
+  const doc = compile(p, result, hits, near);
   const bar = `<div class="line"><h1>Documents</h1><div class="actions"><button class="outline" data-act="templates">Templates ${icon('down')}</button><button class="outline" data-act="review">${preview ? 'Edit' : 'Preview'}</button><button class="primary" data-act="word">${icon('download')}Word</button></div></div>`;
   if (preview) return bar + `<section class="draft">${docHtml(doc)}</section>`;
   return (
@@ -694,7 +832,7 @@ function docs() {
     <button data-act="up:${i}" aria-label="Move section up" ${i ? '' : 'disabled'}>↑</button>
     <button data-act="down:${i}" aria-label="Move section down" ${i === p.doc.sections.length - 1 ? 'disabled' : ''}>↓</button>
     <button data-act="delete:${i}" aria-label="Remove section">${icon('x')}</button></div>
-    ${s.kind === 'map' ? illustrationHtml(s) + action('freeze:' + i, s.frozen ? 'Frozen figure · Reconnect to live map' : 'Live map · Freeze this figure', 'map') : s.kind !== 'text' ? `<p>${esc(compile({ ...p, doc: { ...p.doc, sections: [{ ...s, text: '' }] } }, result, hits).sections[0].text)}</p>` : ''}
+    ${s.kind === 'map' ? illustrationHtml(s) + action('freeze:' + i, s.frozen ? 'Frozen figure · Reconnect to live map' : 'Live map · Freeze this figure', 'map') : Object.hasOwn(paths, s.kind) ? `<p>Live worksheet · ${esc(paths[s.kind])}. Changes in Review appear in Preview and Word.</p>` : s.kind !== 'text' ? `<p>${esc(compile({ ...p, doc: { ...p.doc, sections: [{ ...s, text: '' }] } }, result, hits, near).sections[0].text)}</p>` : ''}
     <textarea data-doc="text" data-index="${i}" aria-label="Section notes" placeholder="Add notes…" rows="${s.kind === 'text' ? 4 : 2}">${esc(s.text)}</textarea>
   </section>`,
     )
@@ -702,40 +840,57 @@ function docs() {
   <button class="outline" data-act="section">${icon('plus')}Add section</button>`
   );
 }
+function featureInfo(feature, meters) {
+  const fields = Object.entries(feature.attributes || {}).filter(
+    ([, v]) => v != null && v !== '' && typeof v !== 'object',
+  );
+  return `<details><summary>${esc(feature.name)} · ${meters === 0 ? 'Overlap' : formatDistance(meters, p.units)}</summary>
+    <dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') || 'No additional attributes'}</dl></details>`;
+}
 function screening() {
-  return `<div class="line"><h1>Screening</h1><button class="outline" data-act="add">${icon('plus')}Add layer</button></div>
-  <p>${p.sample ? 'Sample project with illustrative layers. ' : ''}All reference layers are checked against the query boundary, including hidden layers. A match calls for review. No match cannot establish absence.</p>
-  ${
-    !result
-      ? `<p>${esc(state)}</p>`
-      : !p.layers.length
-        ? '<p>Add a reference layer to check for overlap.</p>'
-        : p.layers
-            .map(
-              (l, i) => `<section class="block">
-  <div class="line"><h2>${swatch(l.kind)}${esc(l.name)}</h2><strong class="${hits[i].length ? 'flag' : ''}">${hits[i].length ? 'Review · ' + hits[i].length + ' matched' : 'No mapped overlap'}</strong></div>
-  <p>${esc(l.source)} · ${l.features.length} features</p>
-  ${
-    hits[i].length
-      ? `<p>${esc(
-          hits[i]
-            .slice(0, 15)
-            .map((f) => f.name)
-            .join(', '),
-        )}${hits[i].length > 15 ? '…' : ''}</p>`
-      : ''
-  }
-  <p>${followup[l.kind]}</p>
-  <label>Review notes<textarea data-note="${i}" rows="2" placeholder="Record source checks, dates and follow-up…">${esc(l.notes)}</textarea></label>
-  <button data-act="locate:${i}">${icon('map')}View on map</button></section>`,
-            )
-            .join('')
-  }
-  <h2>Washington habitat review</h2><p>Check the boundary and export a shapefile for <a target="_blank" rel="noreferrer" href="https://geodataservices.wdfw.wa.gov/hp/phs/">WDFW PHS on the Web</a>. Review the report separately.</p>
-  <button data-act="shape" class="outline" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
+  const ft = p.units === 'imperial',
+    factor = ft ? METERS_PER_FOOT : 1;
+  return `<div class="line"><h1>Screening</h1><div class="actions"><button class="outline" data-act="screenCSV" ${p.layers.length ? '' : 'disabled'}>${icon('download')}CSV</button>
+    <button class="primary" data-act="add">${icon('plus')}Add layer</button></div></div>
+    <p>${p.sample ? 'Sample project with illustrative layers. ' : ''}Checks include hidden reference layers. Distances start at the verified query polygon. An overlap calls for review. No match cannot establish absence.</p>
+    <div class="line searchDistance"><label>Nearby search (${ft ? 'ft' : 'm'})<input id="searchDistance" type="number" min="0" step="any" value="${+(p.searchMeters / factor).toFixed(2)}"></label><button data-act="distance" class="outline">Update</button>
+    <span>Use 0 for overlap only. This is a search aid, not a regulatory buffer.</span></div>
+    ${!result ? `<p>${esc(state)}</p>` : ''}
+    ${
+      p.layers
+        .map((l, i) => {
+          const focus = hits[i] || [],
+            close = near[i] || [],
+            count = focus.length + close.length;
+          const portal = portals[l.kind];
+          return `<section class="block">
+        <div class="line"><h2>${swatch(l.kind)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.ringWgs84, p.searchMeters) ? 'Check extent' : 'No mapped match'}</strong></div>
+        <p class="fine">${esc(l.source)}</p><p class="${coverageWarning(l, result?.ringWgs84, p.searchMeters) ? 'warning' : ''}">${esc(summary(p, i, result, hits, near))}</p>
+        <div class="findings">${focus
+          .slice(0, 30)
+          .map((f) => featureInfo(f, 0))
+          .join('')}${close
+          .slice(0, Math.max(0, 30 - focus.length))
+          .map(({ feature, meters }) => featureInfo(feature, meters))
+          .join('')}</div>
+        ${count > 30 ? '<p>First 30 shown. Export CSV to see every match.</p>' : ''}
+        <p>${esc(followup[l.kind])} ${portal ? `<a target="_blank" rel="noreferrer" href="${portal[1]}">Open source ↗</a>` : ''}</p>
+        <label>Review notes<textarea data-note="${i}" rows="2" placeholder="Record source checks, dates and follow-up…">${esc(l.notes)}</textarea></label>
+        <div class="line"><button data-act="locate:${i}">${icon('map')}View on map</button><button data-act="layer:${i}">Layer details</button></div>
+      </section>`;
+        })
+        .join('') || '<p>Add a reference layer to begin.</p>'
+    }
+    <h2>Washington habitat review</h2><p>Check the boundary and export a shapefile for <a target="_blank" rel="noreferrer" href="https://geodataservices.wdfw.wa.gov/hp/phs/">WDFW PHS on the Web</a>. Review the report separately.</p>
+    <button data-act="shape" class="outline" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
 }
 function workspace() {
   if (page === 'map') return;
+  if (page === 'workflow') {
+    reviews.outline();
+    work.innerHTML = `<div class="inner">${reviews.render()}</div>`;
+    return;
+  }
   const html =
     page === 'screen'
       ? screening()
@@ -797,7 +952,7 @@ async function act(id) {
     case 'privacy':
       dialog(
         'Local processing',
-        `<p>Project files, calculations and drafts stay in this tab until you save a file. Save before closing. There is no account, analytics or automatic backup.</p><p>${online() ? 'Online tiles are active. The map provider receives tile coordinates and your IP address.' : 'No online basemap is active.'} Government requests and external links use the network only when selected.</p>`,
+        `<p>Project data stays in this tab until you download it. Save before closing. No account, analytics or automatic backup.</p><p>Optional downloads use a public area you choose. The provider sees that region and your IP address. Project coordinates, your map view and notes are never included. Use local files only for sensitive work.</p>`,
       );
       break;
     case 'import':
@@ -813,9 +968,57 @@ async function act(id) {
     case 'add':
       addLayer();
       break;
+    case 'response': {
+      const box = bounds();
+      const input = $('#file');
+      input.value = '';
+      input.accept = '.geojson,.json';
+      input.onchange = async () => {
+        const file = input.files[0];
+        if (!file) return;
+        try {
+          const layer = serviceLayer(arg, box, JSON.parse(await file.text()), file.name);
+          p.layers.push(layer);
+          dirty = true;
+          refresh();
+          modal.close();
+          editLayer(p.layers.length - 1);
+        } catch (e) {
+          dialog('Import failed', '<p>' + esc(e.message) + '</p>' + action('response:' + arg, 'Try again'));
+        }
+      };
+      input.click();
+      break;
+    }
     case 'fetch':
       await fetchLayer(arg);
       break;
+    case 'distance': {
+      const input = $('#searchDistance');
+      const meters = input.valueAsNumber * (p.units === 'imperial' ? METERS_PER_FOOT : 1);
+      if (!Number.isFinite(meters) || meters < 0 || meters > 10000)
+        throw Error('Enter a search distance between zero and 10 km (32,808 ft).');
+      p.searchMeters = meters;
+      dirty = true;
+      refresh();
+      break;
+    }
+    case 'screenCSV':
+      download(screeningLog(p, result, hits, near), 'screening.csv', 'text/csv');
+      break;
+    case 'attachReview': {
+      const kind = p.review.path;
+      if (!p.doc.sections.some((s) => s.kind === kind)) {
+        p.doc.sections.push({ kind, heading: paths[kind], text: '' });
+        dirty = true;
+      }
+      preview = false;
+      navigate('docs');
+      work
+        .querySelectorAll('.block')
+        [p.doc.sections.findIndex((s) => s.kind === kind)]?.scrollIntoView({ block: 'center' });
+      break;
+    }
     case 'layer':
       editLayer(i);
       break;
@@ -835,6 +1038,7 @@ async function act(id) {
       break;
     case 'locate':
       if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
+      dirty = true;
       p.layers[i].visible = true;
       p.outline = true;
       render();
@@ -958,32 +1162,12 @@ async function act(id) {
     case 'raster':
       selectFile('raster');
       break;
-    case 'saveTopo': {
-      const raster = map.saveTopo();
-      const art = await decodeImages({ figure: {}, raster });
-      images.raster = art.raster;
-      p.raster = raster;
-      p.base = 'raster';
-      dirty = true;
-      modal.close();
-      render();
-      notify('Topo view captured. Save the project to keep it offline.');
+    case 'publicMap':
+      await fetchLayer(arg, true);
       break;
-    }
     case 'basemap':
-      if (p.plate) {
-        frameMenu();
-        break;
-      }
-      dialog(
-        'Basemap',
-        `<h3>Offline</h3>${action('base:grid', 'Coordinate grid', 'map')}${action('base:sample', 'USGS Topo · Snoqualmie area only', 'map')}
-      ${p.raster ? action('base:raster', 'Local image · ' + p.raster.source, 'map') : ''}
-      ${action('raster', 'Import a local map image', 'upload')}
-      ${p.base === 'topo' ? action('saveTopo', 'Keep this topo view offline', 'save') : ''}
-      <hr><h3>Online tiles</h3><p>Choosing an online map shares your IP and the areas you view with the provider. Your project file stays local. Switch to an offline map to stop requests.</p>
-      ${action('base:topo', 'Connect to USGS Topo', 'globe')}${action('base:osm', 'Connect to OpenStreetMap', 'globe')}`,
-      );
+      if (p.plate) frameMenu();
+      else basemaps();
       break;
     case 'base':
       p.base = arg;
@@ -1070,6 +1254,7 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   const d = b.dataset;
+  if (page === 'workflow') reviews.click(b);
   if (d.page) navigate(d.page);
   else if (d.tab) {
     tab = d.tab;
@@ -1079,6 +1264,7 @@ document.addEventListener('click', (e) => {
     act(d.act || b.id).catch((e) => dialog('Action unavailable', `<p>${esc(e.message)}</p>`));
 });
 document.addEventListener('input', ({ target: t }) => {
+  if (page === 'workflow') reviews.input(t);
   const { doc, index, note } = t.dataset;
   if (doc) {
     (doc === 'title' ? p.doc : p.doc.sections[index])[doc] = t.value;

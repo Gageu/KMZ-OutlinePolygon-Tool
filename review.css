@@ -1,0 +1,324 @@
+/* The review workspace borrows the map's inspector for its section outline. */
+.workflow :is(.tabs, #basemap) {
+  display: none;
+}
+.workflow #inspector {
+  border-top: 1px solid var(--line);
+  padding: 14px 17px;
+}
+.outlineNav label:first-child {
+  margin: 0 0 22px;
+}
+.outlineNav select {
+  font-size: 13px;
+  padding-inline: 6px;
+}
+.outlineNav .line span,
+.outlineNav small,
+.fine {
+  color: var(--muted);
+  font-size: 12px;
+}
+.outlineNav .line h3 {
+  margin: 0 !important;
+}
+.outlineNav progress {
+  width: 100%;
+  height: 6px;
+  display: block;
+  appearance: none;
+  margin: 10px 0 22px;
+  background: #e1ebe8;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.outlineNav progress::-webkit-progress-bar {
+  background: #e1ebe8;
+}
+.outlineNav progress::-webkit-progress-value {
+  background: var(--green);
+}
+.outlineNav button[data-group] {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+  white-space: normal;
+  margin: 4px 0;
+  min-height: 42px;
+}
+.outlineNav button[aria-pressed='true'] {
+  background: var(--pale);
+  font-weight: 600;
+}
+.workflow .inner {
+  max-width: 1020px;
+}
+.workflow h1 {
+  margin: 6px 0 0;
+}
+.workflow .line {
+  flex-wrap: wrap;
+}
+.guide {
+  font-size: 13px;
+  margin-bottom: 24px;
+  color: #4e6162;
+  line-height: 1.55;
+}
+.guide a {
+  margin-left: 5px;
+}
+.prompt {
+  scroll-margin-top: 24px;
+}
+.prompt h2 {
+  flex: 1 1 240px;
+}
+.prompt select {
+  width: 148px;
+  font-size: 13px;
+}
+.prompt select:has([value='ready']:checked) {
+  background: #e8f4eb;
+  color: #15603f;
+}
+.prompt select:has([value='pending']:checked),
+.warning {
+  background: #fff5d9;
+  color: #835512;
+}
+.prompt p {
+  margin: 8px 0 15px;
+}
+.prompt label {
+  margin: 16px 0 0;
+}
+.prompt textarea {
+  display: block;
+  margin-top: 6px;
+}
+.related {
+  background: #f0f5f3;
+  border-radius: 5px;
+  color: #275a4d;
+  font-size: 13px;
+  padding: 10px 12px;
+}
+.related summary,
+.findings summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.related a {
+  display: inline-block;
+  margin: 10px 9px 6px 0;
+}
+.related .line {
+  margin-top: 9px;
+}
+.related .line span {
+  flex: 1 1 250px;
+}
+.related button {
+  font-size: 13px;
+}
+.issue {
+  width: 100%;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  text-align: left;
+  padding: 16px 5px;
+  white-space: normal;
+}
+.issue span:first-child {
+  flex: 1;
+}
+.issue small {
+  display: block;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.matrix {
+  overflow: auto;
+  max-width: 100%;
+}
+.matrix table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.matrix th {
+  text-align: left;
+  font-weight: 600;
+}
+.matrix td,
+.matrix th {
+  padding: 5px;
+  vertical-align: middle;
+}
+.matrix :is(input, textarea) {
+  min-width: 136px;
+  margin: 0;
+}
+.workflow .actions {
+  flex-wrap: wrap;
+}
+.searchDistance {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.searchDistance span {
+  flex: 1 1 200px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.searchDistance label {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.searchDistance input {
+  width: 110px;
+  margin: 0;
+}
+.findings {
+  max-height: 300px;
+  overflow: auto;
+}
+.findings details {
+  border-block-start: 1px solid var(--line);
+  padding: 9px 0;
+}
+.findings dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  background: #f7f9f9;
+  gap: 8px;
+  padding: 12px;
+  font-size: 13px;
+}
+.findings dd,
+.findings dt {
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.findings dt {
+  color: #536469;
+}
+.mobileOutline,
+.mobileAttach {
+  display: none;
+}
+@media (min-width: 781px) and (max-width: 1420px) {
+  header .brand {
+    width: auto;
+    min-width: 226px;
+  }
+  nav {
+    gap: 2px;
+  }
+  nav :is(button, a) {
+    padding-inline: 9px;
+  }
+}
+@media (min-width: 781px) and (max-width: 1180px) {
+  nav :is(button, a) {
+    padding-inline: 6px;
+    font-size: 13px;
+  }
+  header .brand {
+    min-width: 0;
+    padding-inline: 9px;
+  }
+  #privacy {
+    display: none;
+  }
+}
+@media (min-width: 781px) and (max-width: 1040px) {
+  header .brand img {
+    width: 28px;
+  }
+  header .brand {
+    gap: 5px;
+    font-size: 14px;
+  }
+  header .brand small {
+    font-size: 9px;
+  }
+  nav svg,
+  #export svg {
+    display: none;
+  }
+  header #export {
+    padding-inline: 10px;
+  }
+  nav :is(button, a) {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+  .inner {
+    padding-inline: 20px;
+  }
+}
+@media (max-width: 780px) {
+  .mobileOutline {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 22px;
+  }
+  .mobileOutline select {
+    font-size: 13px;
+  }
+  .mobileOutline label {
+    grid-column: 1/-1;
+  }
+  .mobileAttach {
+    display: flex;
+  }
+  .workflow #inspector {
+    display: none;
+  }
+  .prompt {
+    padding: 14px;
+  }
+  .workflow h1 {
+    font-size: 22px;
+  }
+  #workspace {
+    width: 100%;
+    flex: none;
+  }
+  nav {
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .searchDistance span {
+    flex-basis: 100%;
+  }
+  .workflow .pair {
+    flex-wrap: wrap;
+  }
+  .workflow .pair label {
+    min-width: 120px;
+  }
+}
+.comparison {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-block: 18px;
+  text-align: left;
+}
+.comparison th,
+.comparison td {
+  padding: 10px;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid #cbd6d2;
+}
+.comparison th {
+  background: #edf3f1;
+}

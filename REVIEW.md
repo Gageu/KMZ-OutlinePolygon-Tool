@@ -1,8 +1,33 @@
-# Review references and map checkpoint
+# Preparing a review
 
-## Where to resume
+Start with the [local workflow](README.md#first-project). Keep confidential material on the approved system. Save the project regularly. Exported files are unencrypted and may contain restricted information. Check draft text, images, embedded metadata and feature attributes before sharing.
 
-The local editor, query exports, reference screening and draft composer are connected. See the [template guide](templates/README.md). Browser checks covered the sample, a narrow viewport, vicinity template import, freezing a figure, Word download and the USFWS wetlands request. The downloaded Word package was readable with an embedded map. Next verify the newest local raster and topo capture paths, real project round-trips, logo and inset placement, print dimensions, and service limits. The supplied figure examples are private references and are not shipped with the app.
+## What to prepare
+
+| Path under Review | Useful work product | Confirm separately |
+| --- | --- | --- |
+| NEPA environmental assessment | Action, purpose and need, alternatives comparison, resource-specific effects, mitigation, uncertainty and record of coordination | [Level of review](https://uscode.house.gov/us/usc/t42/s4336/) and agency finding or request for an EIS |
+| NEPA environmental impact statement | Scoping record, alternatives including no action, effects, commitments, public comments and responses, draft and final milestones | [Statutory contents](https://uscode.house.gov/us/usc/t42/s4332/) and the responsible agency’s current procedures |
+| NEPA categorical exclusion | Exact authority, fit to the whole action, conditions and limits, extraordinary circumstances, evidence gaps and agency disposition | [CEQ agency inventories](https://nepa.gov/agency-nepa-implementation/agency-categorical-exclusions) and current agency text |
+| Washington SEPA | Applicability, background, 16 elements, signature preparation, optional nonproject supplement, threshold decision and notice tracking | [Current state checklist](https://app.leg.wa.gov/wac/default.aspx?cite=197-11-960), local forms, deadlines and lead agency instructions |
+
+The worksheets group questions for drafting. Transfer the answers to the actual agency form and address each applicable subquestion. A reviewed item records a team member’s work. Only the responsible agency makes a determination. Assign the reviewer and due date to unresolved issues. Use **Comments** separately for correspondence. The review worksheet can cite the record by ID.
+
+## Screening sources
+
+Use **Add layer** for optional regional downloads or bring a local export. The named areas are small windows, not city limits. Check the displayed extent. For sites crossing an edge, use a larger local dataset or review adjacent cells separately. Overlapping downloads can duplicate records. An extent warning concerns the requested area, not the underlying survey's completeness. Locally imported files have unknown coverage unless you document it. The app rejects service responses marked as truncated. Check source scales and dates even after a successful download.
+
+| Source | What to verify |
+| --- | --- |
+| [USA Federal Lands](https://www.arcgis.com/apps/mapviewer/index.html?layers=5e92f2e0930848faa40480bcb4fdc44e) | Esri inventory from multiple federal sources, including BLM. Check actual ownership, administration and access with the agency. Retain source credits and check redistribution terms. |
+| [Washington Ecology neighborhood map](https://apps.ecology.wa.gov/neighborhood/) | Compare cleanup points and nearby sites to [site reports](https://apps.ecology.wa.gov/cleanupsearch). Check site IDs, status, potential pathways, restrictions and controls. |
+| [National Register](https://www.nps.gov/maps/full.html?mapId=7ad17cc9-b808-4ff8-a2f9-a99909164466) | Review point and polygon layers. [Public data](https://www.nps.gov/subjects/nationalregister/data-downloads.htm) exclude restricted information. Coordinate eligibility and consultation separately. |
+| [Wilderness Connect](https://umontana.maps.arcgis.com/apps/webappviewer/index.html?id=a415bca07f0a4bee9f0e894b0db5c3b6) | Credit Wilderness Connect. Check designated areas, access, boundaries and inholdings with the manager. |
+| [Wild and Scenic Rivers](https://www.fws.gov/rivers/map) | The interagency [river data](https://www.fws.gov/rivers/maps-graphics) use USFS linework. Confirm reach, corridor extent, designation, administering agency and study status. |
+| [USFWS critical habitat](https://fws.maps.arcgis.com/apps/mapviewer/index.html?webmap=9d8de5e265ad4fe09893cf75b8dbfb77) | Check final polygons and lines plus proposed polygons. Verify applicable rules, species, proposed lines, marine data and effective dates independently. Use [IPaC](https://ipac.ecosphere.fws.gov/) for species review. |
+| [National Wetlands Inventory](https://www.fws.gov/program/national-wetlands-inventory/data-download) | Confirm mapping dates and site conditions. Field delineation, jurisdiction and buffers need separate review. |
+
+Some providers, including NPS during browser testing, restrict cross-origin requests. **Open this public GeoJSON query** opens only the fixed area at the provider. Save the full feature collection as a .geojson file and return to **Load saved response** in the dialog for that query. Check the source and date after import. If the provider reports an error or a partial result, use its GIS download and clip locally. For a separate file use **Choose a local file** and set its category and citation. No proxy is used.
 
 ## Agency starting points
 

@@ -112,7 +112,7 @@ function decodeUtf8(bytes) {
  * @param {string} label
  * @returns {{ view: DataView, entries: Array<object> }}
  */
-function parseZipDirectory(bytes, label = 'ZIP') {
+export function parseZipDirectory(bytes, label = 'ZIP') {
   if (!isZipBytes(bytes)) {
     throw new Error(`File is not a valid ${label} archive.`);
   }

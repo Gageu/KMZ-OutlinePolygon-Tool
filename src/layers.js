@@ -1,13 +1,21 @@
 import { parseKmlDocuments, parseKmlText } from './kmlParser.js';
-import { extractKmz, isZipBytes } from './zip.js';
+import { services } from './catalog.js';
+export { services };
+import { csvData, gpxData, shapes } from './gis.js';
+import { extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
 import { LocalProjection } from './geo.js';
-import { pointInPolygon, segmentsIntersectOrTouch } from './geometry.js';
+import { pointInPolygon, segmentToSegmentDistSq, pointToSegmentDistSq } from './geometry.js';
 
 export const colors = {
   wetland: '#008b86',
   habitat: '#8158b4',
   flood: '#347ccb',
   land: '#67842b',
+  federal: '#976407',
+  cleanup: '#ba3d5b',
+  historic: '#7e5340',
+  wilderness: '#457729',
+  river: '#1475ad',
   other: '#b56b10',
 };
 
@@ -52,6 +60,11 @@ export function validateFeature(f) {
 }
 
 export function geoFeatures(data) {
+  if (data?.error) throw Error(data.error.message || 'The service returned an error.');
+  if (data?.exceededTransferLimit || data?.properties?.exceededTransferLimit)
+    throw Error('Server result truncated. Use a smaller local export.');
+  if (data?.crs && !/(?:EPSG(?::+|\/0\/)4326|CRS84)$/i.test(data.crs.properties?.name || ''))
+    throw Error('Reproject this layer to WGS 84 longitude and latitude before importing.');
   const out = [];
   function read(g, props = {}) {
     if (!g) throw Error('Missing GeoJSON geometry.');
@@ -59,7 +72,11 @@ export function geoFeatures(data) {
     if (g.type === 'Feature') return read(g.geometry, g.properties || {});
     if (g.type === 'GeometryCollection') return g.geometries.forEach((c) => read(c, props));
     const name = String(
-      props.name ||
+      props.CleanupSiteName ||
+        props.RESNAME ||
+        props.unit_name ||
+        props.wsr_river_name ||
+        props.name ||
         props.NAME ||
         props.WETLAND_TYPE ||
         props.comname ||
@@ -67,7 +84,7 @@ export function geoFeatures(data) {
         `Feature ${out.length + 1}`,
     );
     const shapes = g.type.startsWith('Multi') ? g.coordinates : [g.coordinates];
-    const f = { ...point(null, name), points: [], holes: [] };
+    const f = { ...point(null, name), points: [], holes: [], attributes: props };
     switch (g.type.replace(/^Multi/, '')) {
       case 'Point':
         f.points = shapes;
@@ -97,15 +114,27 @@ export async function readLayer(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let parsed,
     inventory = '';
-  if (isZipBytes(bytes)) {
+  if (isZipBytes(bytes) && parseZipDirectory(bytes).entries.some((e) => /\.shp$/i.test(e.fileName))) {
+    const layers = await shapes(bytes, parseZipDirectory(bytes).entries);
+    parsed = {
+      features: layers.flatMap(({ folder, data }) =>
+        geoFeatures(data).map((f) => ({ ...f, folderId: folder })),
+      ),
+    };
+    inventory = layers.map((l) => l.folder).join(', ');
+  } else if (isZipBytes(bytes)) {
     const { kmlFiles, otherFiles } = await extractKmz(bytes);
     parsed = parseKmlDocuments(kmlFiles);
     inventory = `${kmlFiles.map((f) => f.name).join(', ')} · ${otherFiles.length} embedded assets ignored`;
   } else {
     const raw = new TextDecoder().decode(bytes);
-    parsed = raw.trimStart().startsWith('{')
-      ? { features: geoFeatures(JSON.parse(raw)) }
-      : parseKmlText(raw, file.name);
+    parsed = /\.csv$/i.test(file.name)
+      ? { features: geoFeatures(csvData(raw)) }
+      : /\.gpx$/i.test(file.name)
+        ? { features: geoFeatures(gpxData(raw)) }
+        : raw.trimStart().startsWith('{')
+          ? { features: geoFeatures(JSON.parse(raw)) }
+          : parseKmlText(raw, file.name);
   }
   if (!parsed.features.length) throw Error('No usable geometries in this file.');
   return { features: parsed.features.map(validateFeature), inventory, warnings: parsed.warnings || [] };
@@ -114,46 +143,80 @@ export async function readLayer(file) {
 // Test both directions of containment as well as edge contact. Holes exclude
 // interior points, but their edges still count as a screening contact.
 export function screen(ring, layers) {
+  return assess(ring, layers, 0).map((row) => row.hits);
+}
+
+// All distances are from the verified query polygon, including its interior.
+// Reject distant edges using an expanded local envelope before exact checks.
+export function assess(ring, layers, radius) {
   if (!ring) return [];
   const plane = new LocalProjection(ring);
   const project = ([x, y]) => plane.toLocal(x, y);
   const area = ring.map(project);
-  const inside = (p) => pointInPolygon(p, area) !== 'outside';
-  const crosses = (a, b) =>
-    area.some((c, i) => segmentsIntersectOrTouch(a, b, c, area[(i + 1) % area.length]));
-  function hits(f) {
-    if (f.points.some((p) => inside(project(p)))) return true;
-    return f.polylines.some((path, i) => {
+  const edges = area.map((a, i) => [a, area[(i + 1) % area.length]]);
+  const xs = area.map((p) => p.x),
+    ys = area.map((p) => p.y);
+  const w = Math.min(...xs) - radius,
+    e = Math.max(...xs) + radius;
+  const s = Math.min(...ys) - radius,
+    n = Math.max(...ys) + radius;
+  function distance(f) {
+    let best = Infinity;
+    function visit(p) {
+      if (p.x < w || p.x > e || p.y < s || p.y > n) return;
+      if (pointInPolygon(p, area) !== 'outside') {
+        best = 0;
+        return;
+      }
+      if (radius) for (const [a, b] of edges) best = Math.min(best, pointToSegmentDistSq(p, a, b));
+    }
+    function segment(a, b) {
+      if (
+        Math.min(a.x, b.x) > e ||
+        Math.max(a.x, b.x) < w ||
+        Math.min(a.y, b.y) > n ||
+        Math.max(a.y, b.y) < s
+      )
+        return;
+      for (const [c, d] of edges) {
+        best = Math.min(best, segmentToSegmentDistSq(a, b, c, d));
+        if (!best) return;
+      }
+    }
+    for (const p of f.points) visit(project(p));
+    for (const [i, path] of f.polylines.entries()) {
       const poly = f.type !== 'line';
       const exterior = path.map(project);
       const holes = (f.holes?.[i] || []).map((h) => h.map(project));
       for (const pts of [exterior, ...holes]) {
-        if (inside(pts[0])) return true;
-        for (let j = 1; j < pts.length; j++) if (crosses(pts[j - 1], pts[j])) return true;
-        if (poly && crosses(pts.at(-1), pts[0])) return true;
+        visit(pts[0]);
+        for (let j = 1; best && j < pts.length; j++) segment(pts[j - 1], pts[j]);
+        if (poly && best) segment(pts.at(-1), pts[0]);
+        if (!best) return 0;
       }
-      return (
+      if (
         poly &&
         pointInPolygon(area[0], exterior) !== 'outside' &&
         !holes.some((h) => pointInPolygon(area[0], h) === 'inside')
-      );
-    });
+      )
+        return 0;
+    }
+    return Math.sqrt(best);
   }
-  return layers.map((l) => l.features.filter(hits));
+  return layers.map((layer) => {
+    const hits = [],
+      near = [];
+    for (const feature of layer.features) {
+      const meters = distance(feature);
+      if (meters === 0) hits.push(feature);
+      else if (meters <= radius) near.push({ feature, meters });
+    }
+    return { hits, near: near.sort((a, b) => a.meters - b.meters) };
+  });
 }
 
-const habitat =
-  'https://maps.ecosphere.fws.gov/server/rest/services/ecos_crithab/usfwsCriticalHabitat/MapServer/';
-export const services = {
-  wetland: [
-    'USFWS NWI wetlands',
-    'https://fwspublicservices.wim.usgs.gov/wetlandsmapservice/rest/services/Wetlands/MapServer/0',
-  ],
-  habitat: ['USFWS final habitat areas', habitat + '2'],
-  streams: ['USFWS final habitat lines', habitat + '0'],
-};
-export async function requestLayer(id, bounds, signal) {
-  const [name, url] = services[id];
+export function queryURL(id, bounds) {
+  const [, url] = services[id];
   const params = new URLSearchParams({
     f: 'geojson',
     geometry: bounds.join(','),
@@ -164,23 +227,34 @@ export async function requestLayer(id, bounds, signal) {
     returnGeometry: true,
     outFields: '*',
   });
-  const response = await fetch(`${url}/query?${params}`, {
+  return url + '/query?' + params;
+}
+export async function requestLayer(id, bounds, signal) {
+  const response = await fetch(queryURL(id, bounds), {
     signal,
     referrerPolicy: 'no-referrer',
     credentials: 'omit',
   });
   if (!response.ok) throw Error('Map service unavailable. Try a local file.');
-  const data = await response.json();
-  if (data.error) throw Error(data.error.message);
-  if (data.exceededTransferLimit || data.properties?.exceededTransferLimit)
-    throw Error('Server result truncated. Zoom in and retry.');
+  return serviceLayer(id, bounds, await response.json());
+}
+export function serviceLayer(id, bounds, data, filename = '') {
+  const [name, url, kind, owner] = services[id];
   const features = geoFeatures(data);
-  if (!features.length) throw Error('No features returned for this view. Check coverage at the source.');
+  if (data.type !== 'FeatureCollection')
+    throw Error('Select the original GeoJSON feature collection from this query.');
   return {
-    features,
     name,
-    kind: id === 'wetland' ? id : 'habitat',
+    kind,
     visible: true,
-    source: `${url} · ${new Date().toISOString().slice(0, 10)} · extent ${bounds.join(', ')}`,
+    features,
+    bounds,
+    service: id,
+    source: [
+      owner,
+      url,
+      filename ? filename + ' (saved response, verify date)' : new Date().toISOString().slice(0, 10) + ' UTC',
+      'extent ' + bounds.join(', '),
+    ].join(' · '),
   };
 }

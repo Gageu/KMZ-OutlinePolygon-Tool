@@ -1,4 +1,6 @@
+import { portals } from './catalog.js';
 export const resources = {
+  'Project screening maps': Object.values(portals),
   'Washington SEPA': [
     [
       'Ecology · SEPA Handbook',
@@ -27,6 +29,11 @@ export const resources = {
     ],
   ],
   'Federal NEPA': [
+    [
+      'CEQ · Agency categorical exclusions',
+      'https://nepa.gov/agency-nepa-implementation/agency-categorical-exclusions',
+      'Locate candidate exclusions. Confirm authority, current scope, limits and exceptions with the responsible agency.',
+    ],
     [
       'CEQ · NEPA statute',
       'https://nepa.gov/law-and-guidance/law',
@@ -87,9 +94,9 @@ export const resources = {
   ],
 };
 export const followup = {
+  ...Object.fromEntries(Object.entries(portals).map(([k, v]) => [k, v[2]])),
   wetland:
     'Check inventory dates and field delineation needs. Verify applicable buffers with the jurisdiction.',
-  habitat: 'Review species records, seasonal use and current designations with the relevant agencies.',
   flood: 'Check effective flood maps, revisions and local development standards.',
   land: 'Verify land use designations and restrictions with the planning authority.',
   other: 'Check the source, coverage and date. Document any follow-up with the lead agency.',

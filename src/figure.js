@@ -1,5 +1,5 @@
 import { rectangle, drawFrame } from './frames.js';
-import { colors } from './layers.js';
+import { colors, services } from './layers.js';
 import { hatch } from './mapCanvas.js';
 
 export const formats = {
@@ -123,7 +123,12 @@ export function renderSheet(page, map, p, images = {}) {
       : credit === 'USGS Topo'
         ? 'USGS Topo · Data available from U.S. Geological Survey, National Geospatial Program.'
         : credit;
-  text(attribution, margin, h - 11, 13.5, mw * 0.71, 400, '#536062');
+  const providers = images.plate
+    ? []
+    : p.layers
+        .filter((l) => l.visible && Object.hasOwn(services, l.service))
+        .map((l) => services[l.service][3]);
+  text([attribution, ...new Set(providers)].join(' · '), margin, h - 11, 13.5, mw * 0.71, 400, '#536062');
   c.textAlign = 'right';
   text(
     p.sample ? 'Sample project · Illustrative overlays' : p.figure.credit,

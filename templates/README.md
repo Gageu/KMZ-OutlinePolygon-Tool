@@ -46,7 +46,11 @@ Frame text supports `{{project}}`, `{{location}}`, `{{title}}`, `{{date}}`, `{{f
 
 ### Document
 
-`doc.title` is a string. `doc.sections` is an ordered list of objects with three strings, `heading`, `kind` and `text`. Choose `text` for prose, `map` for a figure, `results` for the screening summary or `sources` for the layer inventory. The last three append the section text below generated content. Document headings, title and prose support `{{project}}`, `{{location}}`, `{{date}}`, `{{figure}}`, `{{area}}` and `{{perimeter}}`. Measurements refer to the verified query polygon. Use ordinary text and JSON newline escapes. Unknown tokens remain literal.
+`doc.title` is a string. `doc.sections` is an ordered list of objects with three strings, `heading`, `kind` and `text`. Choose `text` for prose, `map` for a figure, `results` for the screening summary or `sources` for the layer inventory. The last three append the section text below generated content. For a live worksheet, use `ea`, `eis`, `ce` or `sepa`. The heading and section text introduce the worksheet. Preview and Word pull its current responses, sources, status, assignments, target dates and applicable comparisons from the open project. The template stores the section definition. Review responses stay in the project file. Review all literal text and artwork before sharing.
+
+For example, add `{"heading":"Environmental assessment","kind":"ea","text":"{{project}} · {{date}}"}` to `doc.sections` and place map and source sections next to it.
+
+Document headings, title and prose support `{{project}}`, `{{location}}`, `{{date}}`, `{{figure}}`, `{{area}}` and `{{perimeter}}`. Measurements refer to the verified query polygon. Use ordinary text and JSON newline escapes. Unknown tokens remain literal.
 
 ## Prompt for an approved internal assistant
 

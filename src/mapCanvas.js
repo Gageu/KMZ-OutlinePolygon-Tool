@@ -2,7 +2,7 @@
  * Interactive HTML5 Canvas spatial viewer for KMZ features & generated bounding polygons.
  * Uses Web Mercator projection, retina DPR scaling, cursor-centered wheel zoom,
  * touch pan/pinch, scale bar, north arrow, vertex coordinate hover tooltips,
- * and strictly opt-in OSM basemap tiles (OFF by default for maximum privacy).
+ * and bundled sample tiles or a local basemap image.
  */
 
 import { colors } from './layers.js';
@@ -79,7 +79,7 @@ export class MapCanvas {
     this.lastPan = null;
     this.lastPinchDist = null;
 
-    // Simple tile cache (only used if user explicitly enables basemap)
+    // Only the bundled sample is tiled.
     this.tileCache = new Map();
     this._mercCache = new WeakMap();
     this._rafScheduled = false;
@@ -316,32 +316,34 @@ export class MapCanvas {
     return [...this.toWgs84(0, this.cssHeight), ...this.toWgs84(this.cssWidth, 0)];
   }
 
-  saveTopo() {
-    if (this.base !== 'topo') throw Error('Choose USGS Topo first.');
-    this.render();
-    if (this.loading || this.missing) throw Error('Wait for full USGS coverage in this view.');
-    const canvas = document.createElement('canvas');
-    canvas.width = this.canvas.width;
-    canvas.height = this.canvas.height;
-    const ctx = canvas.getContext('2d');
-    ctx.scale(this.dpr, this.dpr);
-    this._drawTiles(ctx, this.cssWidth, this.cssHeight);
-    return {
-      bounds: this.viewBounds(),
-      src: canvas.toDataURL('image/jpeg', 0.95),
-      source:
-        'USGS Topo · U.S. Geological Survey, National Geospatial Program · ' +
-        new Date().toISOString().slice(0, 10),
-    };
+  _loadSample() {
+    // Always request the same static assets, even on a hosted copy. Never
+    // encode a user-selected viewport in a tile request.
+    for (const [z, x, y, width, height] of [
+      [14, 2646, 5726, 4, 4],
+      [15, 5292, 11452, 8, 6],
+    ]) {
+      for (let col = x; col < x + width; col++)
+        for (let row = y; row < y + height; row++) {
+          const img = new Image();
+          const entry = { img, loaded: false, failed: false };
+          this.tileCache.set([z, col, row].join('/'), entry);
+          img.onload = () => {
+            entry.loaded = true;
+            this.scheduleRender();
+          };
+          img.onerror = () => {
+            entry.failed = true;
+            this.scheduleRender();
+          };
+          img.referrerPolicy = 'no-referrer';
+          img.src = './maps/' + [z, col, row].join('-') + '.jpg';
+        }
+    }
   }
-
   _drawTiles(ctx, w, h) {
-    const zoom =
-      this.base === 'sample'
-        ? this.worldPx < 5e6
-          ? 14
-          : 15
-        : Math.max(1, Math.min(this.base === 'topo' ? 16 : 19, Math.round(Math.log2(this.worldPx / 256))));
+    if (!this.tileCache.size) this._loadSample();
+    const zoom = this.worldPx < 5e6 ? 14 : 15;
     const numTiles = Math.pow(2, zoom);
     const tileScreenPx = this.worldPx / numTiles;
 
@@ -357,47 +359,14 @@ export class MapCanvas {
 
     for (let ty = yMin; ty <= yMax; ty++) {
       for (let tx = xMin; tx <= xMax; tx++) {
-        const wrappedTx = ((tx % numTiles) + numTiles) % numTiles;
-        const key = this.base + `${zoom}/${wrappedTx}/${ty}`;
+        const entry = this.tileCache.get([zoom, tx, ty].join('/'));
         const sx = (tx / numTiles - this.centerX) * this.worldPx + w / 2;
         const sy = (ty / numTiles - this.centerY) * this.worldPx + h / 2;
 
-        if (
-          this.base === 'sample' &&
-          (tx < (zoom === 15 ? 5292 : 2646) ||
-            tx > (zoom === 15 ? 5299 : 2649) ||
-            ty < (zoom === 15 ? 11452 : 5726) ||
-            ty > (zoom === 15 ? 11457 : 5729))
-        ) {
+        if (!entry) {
           this.missing = true;
           continue;
         }
-        let entry = this.tileCache.get(key);
-        if (!entry) {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          entry = { img, loaded: false, failed: false };
-          this.tileCache.set(key, entry);
-          if (this.tileCache.size > 160) {
-            const oldestKey = this.tileCache.keys().next().value;
-            this.tileCache.delete(oldestKey);
-          }
-          img.onload = () => {
-            entry.loaded = true;
-            this.scheduleRender();
-          };
-          img.onerror = () => {
-            entry.failed = true;
-          };
-          img.referrerPolicy = this.base === 'osm' ? 'strict-origin' : 'no-referrer';
-          img.src =
-            this.base === 'sample'
-              ? `./maps/${zoom}-${tx}-${ty}.jpg`
-              : this.base === 'topo'
-                ? `https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/${zoom}/${ty}/${wrappedTx}`
-                : `https://tile.openstreetmap.org/${zoom}/${wrappedTx}/${ty}.png`;
-        }
-
         if (entry.loaded) {
           ctx.drawImage(entry.img, sx, sy, tileScreenPx + 0.5, tileScreenPx + 0.5);
         } else {

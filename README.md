@@ -1,6 +1,6 @@
 # NEPA / SEPA Review Tool
 
-A static, browser-based workspace for Washington environmental planning. Make map figures inside a sheet, build a PHS query polygon, screen local data, and assemble an editable Word draft.
+A static, browser-based workspace for Washington environmental planning. Make map figures inside a sheet, build a PHS query polygon, screen local data, compare alternatives and prepare editable Word drafts for NEPA and SEPA.
 
 ## Run locally
 
@@ -10,7 +10,7 @@ Use a modern browser and a static server in this folder. On Windows with Python 
 python -m http.server 8193 --bind 127.0.0.1
 ```
 
-Open [the local app](http://127.0.0.1:8193/). For offline use keep the repository on your machine, including `maps/`. The map workspace needs no build, package installation, account, cloud processing or AI service. Opening `index.html` directly can block ES modules and workers. For GitHub Pages publish the branch root. Keep saved projects, branded templates, source files and reports out of any public checkout.
+Open [the local app](http://127.0.0.1:8193/). For offline use keep the repository on your machine, including `maps/` and `vendor/`. The map workspace needs no build, package installation, account, cloud processing or AI service. Opening `index.html` directly can block ES modules and workers. For GitHub Pages publish the branch root. Keep saved projects, branded templates, source files and reports out of any public checkout.
 
 ## Public comment review
 
@@ -28,21 +28,22 @@ Use the same local server as the map. Try the three fictional examples, includin
 ## First project
 
 1. **Explore the sample.** The Snoqualmie basemap is real. The project, points and resource overlays are fictional. Choose the project name to start an empty project or load an older example.
-2. **Import data → Start project from file** opens a local KMZ, KML or WGS 84 GeoJSON. Dropping a geometry file starts a project too. To combine files, choose **Add project features**. Edit the project name and location from the project menu. Pan, zoom, fit, measure, or add points with the map toolbar. Escape returns to pan mode.
+2. **Import data → Start project from file** opens KMZ, KML, WGS 84 GeoJSON, GPX waypoints/routes/tracks, point CSV with decimal `latitude` and `longitude`, or a zipped shapefile. Include the matching `.prj` for reprojection, `.dbf` for attributes and `.cpg` for encoding when available. Check the result against known coordinates. Dropping a geometry file starts a project too. To combine files, choose **Add project features**. Edit the project name and location from the project menu. Pan, zoom, fit, measure, or add points with the map toolbar. Escape returns to pan mode.
 3. **Boundary** selects a concave tight fit or enclosing convex polygon, a maximum of 3–1,000 vertices, and a buffer. Filter folders, hidden geometry and types. Lines and polygons take precedence on initial mixed KML import. Points alone are included for a point-only site. Check the selected inputs. The buffer is a construction parameter, not a regulatory setback.
 4. **Layers** controls the figure. Hide the query boundary to show the separate original site features. The shaded polygon can include intervening land. **Export** offers a zipped WGS 84 shapefile, KML or GeoJSON for the verified query area. Check the portal's current limits before uploading it yourself to [PHS on the Web](https://geodataservices.wdfw.wa.gov/hp/phs/). The tool never submits anything.
-5. **Add layer** loads visible vectors from a local GeoJSON, KML or KMZ. Update the name, category and source date. Alternatively request USFWS wetlands or final critical habitat polygons or lines for the current view. Those services do not supply WDFW PHS records. New requests create snapshots. Refetch if coverage or the project changes.
-6. **Screening** checks all reference features against the verified query area, regardless of visibility. Record checks, limitations and follow-up. The badge counts matched layers. No overlap is inconclusive, particularly when coverage is unknown. See the [review guide](REVIEW.md) for agency resources and examples.
-7. **Sheet format and templates** or **Edit figure → Frame, logo and legend** controls presentation. See the [template guide and internal AI instructions](templates/README.md). Export a sheet as PNG, or print to PDF. Check scale, clipping, attribution and symbology before distribution.
-8. **Documents** creates working notes or a memo. Edit headings, move sections, add narrative, live map, layer sources or results. Freeze a map to retain that view before preparing another figure. Non-frozen map sections follow the same current map. Word exports contain editable text and embedded figures. The tool does not import arbitrary DOCX, PDF or ArcGIS layouts.
-9. **Save** downloads a plain `.review.json` file. Reopen it through **Import data → Open saved project**. No autosave. Project files include coordinates, reference geometry, annotations, frozen figures and any embedded artwork. Handle them as sensitive data. A template is different from a project and should be reviewed before sharing.
+5. **Add layer** loads visible vectors from the same local formats. Check the layer category so related prompts can find the evidence. Record the source and date. For optional public data, choose a named area or a fixed Washington grid cell and then a dataset. See the [source guide](REVIEW.md) for coverage and access limitations.
+6. **Screening** checks all reference layers against the verified query polygon, including hidden layers. Update **Nearby search** for additional matches up to 10 km away. Distances are approximate, measured from the query polygon including any construction buffer. Expand matches for attributes. The first 30 appear per layer. The CSV includes all matches and layer notes. The badge counts matched layers. Verify coverage and record limitations even for an empty result.
+7. **Review** holds separate NEPA assessment, impact statement, categorical exclusion and Washington SEPA worksheets. Choose the process, enter findings and evidence, assign follow-ups and set target dates. The EA and EIS share an editable alternatives table. Enable Part D for a nonproject SEPA proposal. **Cite layer** copies the current summary and notes. Update citations after changes. **Open items** exports the remaining tasks to CSV. **Word draft** exports the chosen worksheet with screening and sources. **Add to document** links the worksheet to your own report.
+8. **Sheet format and templates** or **Edit figure → Frame, logo and legend** controls presentation. See the [template guide and internal AI instructions](templates/README.md). Export a sheet as PNG, or print to PDF. Check scale, clipping, attribution and symbology before distribution.
+9. **Documents** creates working notes or a memo. Edit headings, move sections, add narrative, live map, layer sources or results. Freeze a map to retain that view before preparing another figure. Non-frozen map sections follow the same current map. Word exports contain editable text and embedded figures. The tool does not import arbitrary DOCX, PDF or ArcGIS layouts.
+10. **Save** downloads a plain `.review.json` file. Reopen it through **Import data → Open saved project**. No autosave. Project files include coordinates, reference geometry, original GIS attributes, worksheet responses, assignments, annotations, frozen figures and any embedded artwork. Handle them as sensitive data. A template is different from a project and should be reviewed before sharing.
 
 ## Map sources and privacy
 
 - The downloaded app on loopback works disconnected. GitHub Pages requires fetching the app from the host. No remote scripts, fonts, telemetry or file uploads. Resource links open external websites.
 - Choose a grid, the bundled Snoqualmie area or a local north-up PNG/JPEG basemap in Web Mercator. Supply the geographic west, south, east and north edges. These values default to the view and must match the actual image. This does not warp or georeference arbitrary scans. A finished map image is a separate presentation-only option.
-- Online basemaps are opt-in and disclose the area viewed and IP address to the tile provider. For USGS Topo, open **Basemap → Keep this topo view offline** after the tiles load, then save the project. This captures one extent and resolution. Panning past its edges leaves gaps. An online basemap reopens as the grid unless captured. The app blocks live exports when tiles are missing. The optional OpenStreetMap layer is for interactive viewing with [attribution](https://www.openstreetmap.org/copyright) and [usage conditions](https://operations.osmfoundation.org/policies/tiles/).
-- A government feature request sends the viewport rectangle to the selected service. No project file, polygon or notes are sent. Check your organization's data policy before disclosing even an approximate location. Incoming data may be incomplete, generalized or unavailable.
+- **Basemap** can download USGS Topo or imagery for a fixed public area. It replaces the one local basemap image and is included in your next project save. Check frame coverage before exporting. Panning, editing and screening are local. Existing projects with online tile settings reopen on the grid.
+- Optional public requests use a 0.1° × 0.1° region you select independently of the project. Basemaps request the tiles covering that region. Providers can see your IP and the chosen area. The app never sends your project, map view, site geometry, response text or search radius. Use local files only if even a broad location is sensitive. External portals are separate websites. Avoid entering confidential information there.
 - Bundled USGS Topo JPEGs cover a small area at XYZ zooms 14 and 15. Data available from U.S. Geological Survey, National Geospatial Program. See [The National Map](https://www.usgs.gov/faqs/what-are-base-map-services-or-urls-used-national-map) and [public domain terms](https://www.usgs.gov/faqs/are-there-any-costs-or-restrictions-usage-data-downloaded-national-map).
 
 ## Engineering
@@ -50,7 +51,8 @@ Use the same local server as the map. Try the three fictional examples, includin
 The map uses Web Mercator and the optimizer and screening use site-scale local metric projections. Use conventional local extents, WGS 84 longitude/latitude and valid geometries. Crossing the date line, polar data, very large regional layers and surveying are outside scope. Clip large layers locally before import. Check topology and source currency independently. Screenings count features that touch or intersect, without computing affected acreage, legal buffers or thresholds. KML overlay bounds are optional project geometry. Embedded overlay images and external links are not loaded.
 
 - `src/project.js` holds project defaults, selection and offline restore rules.
-- `src/layers.js` normalizes inputs, screens geometry and implements the optional government adapters.
+- `src/gis.js` and `src/layers.js` normalize inputs and screen geometry. The optional public services, fixed areas and basemaps are defined in `src/catalog.js`. Shapefile reading uses the bundled shpjs 6.2.0 ESM distribution with a local globalThis binding. See [third-party notices](vendor/SHAPEFILE-LICENSES.txt).
+- `src/workflows.js` defines prompts, worksheet state and output. `src/reviewUI.js` renders the editor and `src/evidence.js` supplies citations and CSV exports.
 - `src/polygonOptimizer.js` and `src/optimizerWorker.js` build, cache and verify boundaries. Writers stay independent of the display.
 - `src/mapCanvas.js` renders the interactive viewport. `src/figure.js` composes the sheet and snapshot. `src/frames.js` validates and draws template elements.
 - `src/documents.js` compiles document sections and packages WordprocessingML using the existing ZIP writer. `src/resources.js` holds the agency guide. `src/app.js` wires the workspaces together.
@@ -58,5 +60,5 @@ The map uses Web Mercator and the optimizer and screening use site-scale local m
 Run all tests with Node.js 22.12+ or newer.
 
 ```powershell
-node --test --test-concurrency=1 tests/run.test.mjs tests/review.test.mjs
+node --test --test-concurrency=1 tests/run.test.mjs tests/review.test.mjs tests/workflows.test.mjs
 ```

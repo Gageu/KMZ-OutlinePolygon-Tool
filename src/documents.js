@@ -2,12 +2,15 @@ import { validateFrame, checkImage } from './frames.js';
 import { buildStoredZip } from './shapefileWriter.js';
 import { formatArea, formatDistance } from './geo.js';
 import { formats } from './figure.js';
+import { paths, reviewSections } from './workflows.js';
+import { summary } from './evidence.js';
 
 export const kinds = {
   text: 'Narrative',
   map: 'Map figure',
   results: 'Screening results',
   sources: 'Layer sources',
+  ...paths,
 };
 const block = (heading, kind = 'text', text = '') => ({ heading, kind, text });
 const figures = () => [
@@ -100,7 +103,7 @@ export function validateTemplate({ doc, figure }) {
     throw Error('Invalid review template.');
 }
 
-export function compile(p, result, hits) {
+export function compile(p, result, hits, near = []) {
   const vars = {
     project: p.name,
     location: p.location,
@@ -111,8 +114,7 @@ export function compile(p, result, hits) {
   };
   const expand = (s) => s.replace(/\{\{(\w+)\}\}/g, (raw, k) => (Object.hasOwn(vars, k) ? vars[k] : raw));
   const rows = p.layers.map(
-    (l, i) =>
-      `${l.name} — ${hits[i]?.length || 0} of ${l.features.length} features touch or overlap the query boundary.${l.notes ? '\n' + l.notes : ''}`,
+    (l, i) => `${l.name} — ${summary(p, i, result, hits, near)}${l.notes ? '\n' + l.notes : ''}`,
   );
   const method = result
     ? `${p.mode === 'convex' ? 'Convex' : 'Tight'} fit · ${formatDistance(result.effectiveBufferMeters, p.units)} effective buffer. All reference layers screened, including hidden layers. A map match does not establish an impact. No match cannot establish absence.`
@@ -142,13 +144,19 @@ export function compile(p, result, hits) {
     notice:
       (p.sample ? 'Sample project · Illustrative overlays only. ' : '') +
       'Working draft for review. Confirm requirements with the lead agency.',
-    sections: p.doc.sections.map((s) => ({
-      heading: expand(s.heading),
-      map: s.kind === 'map',
-      frozen: s.frozen,
-      ratio: s.ratio,
-      text: [auto[s.kind], expand(s.text)].filter(Boolean).join('\n'),
-    })),
+    sections: p.doc.sections.flatMap((s) =>
+      Object.hasOwn(paths, s.kind)
+        ? [{ heading: expand(s.heading), text: expand(s.text) }, ...reviewSections(p.review, s.kind)]
+        : [
+            {
+              heading: expand(s.heading),
+              map: s.kind === 'map',
+              frozen: s.frozen,
+              ratio: s.ratio,
+              text: [auto[s.kind], expand(s.text)].filter(Boolean).join('\n'),
+            },
+          ],
+    ),
   };
 }
 
@@ -199,12 +207,40 @@ export function wordFile(doc, png, ratio, logo) {
     const dims = `cx="${width}" cy="${Math.round(width / aspect)}"`;
     return `<w:p><w:r><w:drawing><wp:inline><wp:extent ${dims}/><wp:docPr id="${id}" name="Figure ${id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="Map"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId${id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext ${dims}/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
   }
+  function table(rows) {
+    const width = Math.floor(9360 / rows[0].length);
+    const borders = ['top', 'bottom', 'left', 'right', 'insideH', 'insideV']
+      .map((side) => `<w:${side} w:val="single" w:sz="5" w:color="CBD6D2"/>`)
+      .join('');
+    const grid = rows[0].map(() => `<w:gridCol w:w="${width}"/>`).join('');
+    const lines = rows
+      .map(
+        (row, i) =>
+          '<w:tr>' +
+          (i ? '' : '<w:trPr><w:tblHeader/></w:trPr>') +
+          row
+            .map(
+              (cell, j) =>
+                `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${i && j ? '' : '<w:shd w:fill="EDF3F1"/>'}</w:tcPr>${paragraph(cell, 20)}</w:tc>`,
+            )
+            .join('') +
+          '</w:tr>',
+      )
+      .join('');
+    return `<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${lines}</w:tbl><w:p/>`;
+  }
   const body =
     (logo ? register(logo.bytes, logo.aspect, Math.round(Math.min(1470000, 640000 * logo.aspect))) : '') +
     paragraph(doc.title, 40) +
     paragraph(doc.notice, 19) +
     doc.sections
-      .map((s) => paragraph(s.heading, 28) + (s.map ? illustration(s) : '') + paragraph(s.text))
+      .map(
+        (s) =>
+          paragraph(s.heading, 28) +
+          (s.map ? illustration(s) : '') +
+          paragraph(s.text) +
+          (s.tables || []).map(table).join(''),
+      )
       .join('');
   if (media.length)
     add(
