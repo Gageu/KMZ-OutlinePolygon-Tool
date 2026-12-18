@@ -3,6 +3,7 @@ button.brand { justify-content:flex-start; text-align:left; border:0; border-rad
 body:not(.starting) .startOnly,
 .starting :is(main,header nav,#save,#export) {display:none}
 .starting header {padding-block:0;min-height:60px}
+.starting #privacy {display:flex}
 .starting #privacy span {display:inline}
 #start {flex:1;overflow:auto;background:#f7f9f8}
 .startInner {max-width:1110px;margin:auto;padding:clamp(26px,5vh,62px) 36px 26px}

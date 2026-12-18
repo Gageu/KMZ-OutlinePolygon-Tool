@@ -1,6 +1,6 @@
 # First-run onboarding handoff
 
-Continue on **codex/first-run-onboarding**, branched from **Main** at `fc9a474`. The user wants a design skeleton and a handoff for another agent. This is a working first pass. Get feedback on the layout before expanding it.
+Continue on **claude/project-thread-x52cok** on GitHub. It starts with the same commit as the local **codex/first-run-onboarding** branch, branched from **Main** at `fc9a474`, so either can fast-forward to the other. The user wants a design skeleton and a handoff for another agent. This is a working first pass. Get feedback on the layout before expanding it.
 
 ## Start here
 
@@ -19,13 +19,13 @@ The intended flow is start or open a project, choose a task, then learn in conte
 
 ## Next steps in priority order
 
-1. **Check the first render locally.** This pass checked generated markup, tile availability and existing tests. Browser layout and interactions remain unverified. Check desktop, narrow and mobile widths, keyboard focus, text wrapping, header controls and scroll. Confirm the preview fits and loads offline. Tune spacing in `start.css`. Consider a more obvious Home affordance if the logo is missed.
-2. Test return to an unsaved worksheet, switching processes, canceling file dialogs and confirming or rejecting project replacement. Confirm the checkbox survives reload with storage enabled and the app still works when storage is denied. The preference skips home only. It never restores a project. Verify print output stays separate.
+1. **Get layout feedback from the user.** Headless Chromium checked home at 1440×900, 1280×720, 1100×800, 820×1100 and 390×844. Text wraps, the preview fits and loads from bundled tiles, and the 1280×720 footer needs a short scroll. Leaving home now moves focus to the active workspace tab instead of dropping it, and the privacy control stays visible on home at every width. Still unchecked: a real Windows browser with Segoe UI, and whether people miss the logo as the way home.
+2. The same pass confirmed return to the project, NEPA and SEPA switching, canceling the file chooser, confirming or rejecting project replacement, Start from GIS data, Open project, the checkbox across reloads and the app with storage denied, all without console errors. Print stays separate through the existing `@media print` rule that shows only `#print`. Retest these if the flow changes.
 3. Add contextual help to empty Screening and Documents states. Explain how to import site geometry, select the boundary, download or add layers and export a draft. Hide help when it stops being useful. Include links to the relevant existing controls.
 4. Flesh out the fictional example with evidence, a worksheet and an editable draft. Consider other distinct examples later, such as industrial cleanup or a corridor. Avoid inventing findings attributed to an actual agency.
 
 ## Working agreement
 
-Keep changes small and use focused commits. Leave unrelated untracked `COMMENT-REVIEW-HANDOFF.md` and `package-lock.json` alone. No merge, push or publication was requested for this branch. The user explicitly wants to skip GitHub deployment checks going forward. Conserve their usage budget. Prefer short, targeted local checks. Browser file-chooser automation on this machine has stalled previously.
+Keep changes small and use focused commits. Leave unrelated untracked `COMMENT-REVIEW-HANDOFF.md` and `package-lock.json` alone. No merge or Pages publication was requested for this branch. The user explicitly wants to skip GitHub deployment checks going forward. Conserve their usage budget. Prefer short, targeted local checks. Browser file-chooser automation on this machine has stalled previously.
 
 For a complete local regression pass use `node --test --test-concurrency=1 tests/run.test.mjs tests/review.test.mjs tests/workflows.test.mjs tests/cells.test.mjs`. This skeleton passed the 19 tests in the last three files. The geometry performance suite in `tests/run.test.mjs` has historically varied with CPU load.

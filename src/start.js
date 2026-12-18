@@ -83,8 +83,11 @@ export function setupStart(root){
      root.querySelector('h1').focus({preventScroll:true});
    },
    hide(){
+     const hadFocus=root.contains(document.activeElement);
      document.body.classList.remove('starting');
      root.hidden=true;
+     // Callers update the workspace after hiding home, so move focus once they finish.
+     if(hadFocus)queueMicrotask(()=>document.querySelector('nav [aria-pressed="true"]')?.focus());
    }
  };
 }
