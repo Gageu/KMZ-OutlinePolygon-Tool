@@ -98,3 +98,13 @@ export function setupStart(root){
    }
  };
 }
+
+// Contextual help for empty workspaces. Callers show it only while a step is
+// unfinished, so it disappears once the project has what the page needs.
+// Step text and actions are trusted markup from app.js.
+export function guide(title,steps,note=''){
+ return `<section class="guide" aria-label="${title}"><h2>${title}</h2><ol>${steps.map(({done,title,text,actions=''},i)=>
+   `<li class="${done?'done':''}"><span class="step">${done?icon('check'):i+1}</span>
+    <div><strong>${title}${done?'<span class="sr"> (done)</span>':''}</strong><p>${text}</p></div>
+    ${done?'':`<div class="guideActions">${actions}</div>`}</li>`).join('')}</ol>${note?`<p class="fine">${note}</p>`:''}</section>`;
+}

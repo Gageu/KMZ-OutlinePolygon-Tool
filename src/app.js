@@ -1,4 +1,4 @@
-import { setupStart } from './start.js';
+import { setupStart, guide } from './start.js';
 import { MapCanvas } from './mapCanvas.js';
 import { reportFrame, readImage, decodeImages } from './frames.js';
 let images = {};
@@ -776,6 +776,7 @@ function docs() {
   return (
     bar +
     `<p>${esc(doc.notice)} Use {{project}}, {{location}}, {{area}}, {{perimeter}}, {{date}} or {{figure}} for live values.</p>
+  ${docsGuide()}
   ${field('title', 'Document title', p.doc.title, 'data-doc="title"')}
   ${p.doc.sections
     .map(
@@ -800,6 +801,65 @@ function featureInfo(feature, meters) {
   return `<details><summary>${esc(feature.name)} · ${meters === 0 ? 'Overlap' : formatDistance(meters, p.units)}</summary>
     <dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') || 'No additional attributes'}</dl></details>`;
 }
+const btn = (attr, label, glyph) => `<button type="button" class="outline" ${attr}>${glyph ? icon(glyph) : ''}${label}</button>`;
+function siteStep(text) {
+  const included = p.features.some((f) => selected(p, f));
+  return {
+    done: included,
+    title: 'Add site geometry',
+    text: p.features.length && !included ? 'All site features are filtered out. Include the features that describe the site.' : text,
+    actions: p.features.length ? btn('data-act="features"', 'Filter features', 'layers') : btn('data-act="import"', 'Import data', 'upload'),
+  };
+}
+function screeningGuide() {
+  if (result && p.layers.length) return '';
+  const site = siteStep('Import KMZ, KML, GeoJSON, GPX, point CSV or a zipped shapefile, or add points with the map toolbar.');
+  return guide(
+    'Set up screening',
+    [
+      site,
+      {
+        done: !!result,
+        title: 'Check the query boundary',
+        text: !site.done || !state
+          ? 'Screening measures from the verified polygon around the site. Confirm it covers what you expect.'
+          : state.endsWith('…')
+            ? esc(state)
+            : `${esc(state.replace(/\.$/, ''))}. Open Boundary to adjust the method, vertices or buffer.`,
+        actions: btn('data-act="boundary"', 'Boundary', 'polygon'),
+      },
+      {
+        done: p.layers.length > 0,
+        title: 'Add reference layers',
+        text: 'Load your own GIS files or download public data for the area. Set each layer’s category so review prompts can find it.',
+        actions: btn('data-act="add"', 'Add layer', 'plus') + btn('data-act="areas"', 'Download map areas', 'download'),
+      },
+    ],
+    'Results for every reference layer appear here once these steps are done, including hidden layers.',
+  );
+}
+function docsGuide() {
+  if (result && p.layers.length) return '';
+  return guide(
+    'Fill this draft from your project',
+    [
+      siteStep('Map figures and {{area}} fill in once the project has a site and a verified boundary.'),
+      {
+        done: !!result && p.layers.length > 0,
+        title: 'Screen the site',
+        text: 'Screening results sections list the matches for each reference layer.',
+        actions: btn('data-page="screen"', 'Screening', 'scan'),
+      },
+      {
+        done: p.doc.sections.some((s) => Object.hasOwn(paths, s.kind)),
+        title: 'Link a worksheet (optional)',
+        text: 'Choose <b>Add to document</b> in Review to include a NEPA or SEPA worksheet.',
+        actions: btn('data-page="workflow"', 'Review', 'checklist'),
+      },
+    ],
+    'Check the result with <b>Preview</b>, then export an editable <b>Word</b> file.',
+  );
+}
 function screening() {
   const ft = p.units === 'imperial',
     factor = ft ? METERS_PER_FOOT : 1;
@@ -808,7 +868,7 @@ function screening() {
     <p>${p.sample ? 'Sample project with illustrative layers. ' : ''}Checks include hidden reference layers. Distances start at the verified query polygon. An overlap calls for review. No match cannot establish absence.</p>
     <div class="line searchDistance"><label>Nearby search (${ft ? 'ft' : 'm'})<input id="searchDistance" type="number" min="0" step="any" value="${+(p.searchMeters / factor).toFixed(2)}"></label><button data-act="distance" class="outline">Update</button>
     <span>Use 0 for overlap only. This is a search aid, not a regulatory buffer.</span></div>
-    ${!result ? `<p>${esc(state)}</p>` : ''}
+    ${screeningGuide()}
     ${
       p.layers
         .map((l, i) => {
@@ -832,7 +892,7 @@ function screening() {
         <div class="line"><button data-act="locate:${i}">${icon('map')}View on map</button><button data-act="layer:${i}">Layer details</button></div>
       </section>`;
         })
-        .join('') || '<p>Add a reference layer to begin.</p>'
+        .join('')
     }
     <h2>Washington habitat review</h2><p>Check the boundary and export a shapefile for <a target="_blank" rel="noreferrer" href="https://geodataservices.wdfw.wa.gov/hp/phs/">WDFW PHS on the Web</a>. Review the report separately.</p>
     <button data-act="shape" class="outline" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
