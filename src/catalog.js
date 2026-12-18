@@ -127,67 +127,53 @@ export function publicBounds(region) {
   const [w, s] = regions[region];
   return [w, s, +(w + 0.1).toFixed(2), +(s + 0.1).toFixed(2)];
 }
-export function coverageWarning(layer, ring, meters = 0) {
-  if (!layer.bounds || !ring) return '';
-  const [w, s, e, n] = layer.bounds;
-  return ring.some(
-    ([x, y]) =>
-      Math.min(x - w, e - x) * Math.cos((y * Math.PI) / 180) * 110000 < meters ||
-      Math.min(y - s, n - y) * 110000 < meters,
-  )
-    ? 'The selected search extends outside this download. Coverage is incomplete.'
-    : '';
+// Cover every strip of a rectangle. Adjacent cells can jointly cover a
+// request, but an L-shaped group must never conceal an uncovered corner.
+export function covers(boxes, [west, south, east, north]) {
+  const xs = [
+    west,
+    ...new Set(boxes.flatMap((b) => [b[0], b[2]]).filter((x) => x > west && x < east)),
+    east,
+  ].sort((a, b) => a - b);
+  const sorted = [...boxes].sort((a, b) => a[1] - b[1]);
+  return xs.slice(1).every((right, i) => {
+    let y = south;
+    for (const [w, s, e, n] of sorted) {
+      if (w > xs[i] || e < right || s > y || n < y) continue;
+      y = n;
+      if (y >= north) return true;
+    }
+    return false;
+  });
 }
-// Fixed geographic cells extend the named presets to statewide coverage.
+export function coverageWarning(layer, ring, meters = 0) {
+  if ((!layer.bounds && !layer.cells?.length) || !ring?.length) return '';
+  const x = ring.map((p) => p[0]),
+    y = ring.map((p) => p[1]);
+  const dy = meters / 110000,
+    dx = dy / Math.cos((Math.max(...y.map(Math.abs)) * Math.PI) / 180);
+  return covers(layer.cells || [layer.bounds], [
+    Math.min(...x) - dx,
+    Math.min(...y) - dy,
+    Math.max(...x) + dx,
+    Math.max(...y) + dy,
+  ])
+    ? ''
+    : 'The selected search extends outside this download. Coverage is incomplete.';
+}
 export function gridBounds(west, south) {
   const w = Number(west),
     s = Number(south);
-  if (!Number.isInteger(w) || !Number.isInteger(s) || w < -1250 || w > -1170 || s < 455 || s > 490)
-    throw Error('Choose a Washington grid cell.');
+  if (
+    !Number.isInteger(w) ||
+    !Number.isInteger(s) ||
+    !(
+      (w >= -1800 && w < -600 && s >= 170 && s < 730) ||
+      (w >= 1700 && w < 1800 && s >= 500 && s < 550) ||
+      (w >= 1440 && w < 1470 && s >= 130 && s < 210) ||
+      (w >= -1720 && w < -1680 && s >= -150 && s < -100)
+    )
+  )
+    throw Error('Choose a grid cell in the US map area.');
   return [w / 10, s / 10, (w + 1) / 10, (s + 1) / 10];
-}
-
-// A single bounded public download supplies a georeferenced local raster.
-// Tile addresses depend only on the explicitly selected public cell.
-export async function regionalMap(kind, [west, south, east, north], signal, progress) {
-  const source = kind === 'aerial' ? 'USGSImageryOnly' : 'USGSTopo';
-  const z = 14,
-    total = 2 ** z;
-  const x = (lon) => Math.floor(((lon + 180) / 360) * total);
-  const y = (lat) => Math.floor(((1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) * total) / 2);
-  const lon = (i) => (i / total) * 360 - 180;
-  const lat = (j) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * j) / total))) * 180) / Math.PI;
-  const left = x(west),
-    right = x(east) + 1,
-    top = y(north),
-    bottom = y(south) + 1;
-  const canvas = document.createElement('canvas');
-  canvas.width = (right - left) * 256;
-  canvas.height = (bottom - top) * 256;
-  const ctx = canvas.getContext('2d');
-  const tasks = [];
-  for (let col = left; col < right; col++) for (let row = top; row < bottom; row++) tasks.push([col, row]);
-  let completed = 0;
-  const count = tasks.length;
-  async function next() {
-    while (tasks.length) {
-      const [col, row] = tasks.pop();
-      const url = `https://basemap.nationalmap.gov/arcgis/rest/services/${source}/MapServer/tile/${z}/${row}/${col}`;
-      const response = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', signal });
-      if (!response.ok) throw Error('Missing USGS tile. No partial image saved.');
-      const image = await createImageBitmap(await response.blob());
-      ctx.drawImage(image, (col - left) * 256, (row - top) * 256);
-      image.close();
-      progress(++completed, count);
-    }
-  }
-  await Promise.all(Array.from({ length: 4 }, next));
-  return {
-    bounds: [lon(left), lat(bottom), lon(right), lat(top)],
-    src: canvas.toDataURL('image/jpeg', 0.96),
-    source:
-      source +
-      ' · U.S. Geological Survey, National Geospatial Program · ' +
-      new Date().toISOString().slice(0, 10),
-  };
 }

@@ -15,7 +15,7 @@ The worksheets group questions for drafting. Transfer the answers to the actual 
 
 ## Screening sources
 
-Use **Add layer** for optional regional downloads or bring a local export. The named areas are small windows, not city limits. Check the displayed extent. For sites crossing an edge, use a larger local dataset or review adjacent cells separately. Overlapping downloads can duplicate records. An extent warning concerns the requested area, not the underlying survey's completeness. Locally imported files have unknown coverage unless you document it. The app rejects service responses marked as truncated. Check source scales and dates even after a successful download.
+Use **Add layer** for optional regional downloads or bring a local export. The named areas are small windows, not city limits. Check the displayed extent. For sites crossing an edge, select adjacent cells together or add them later. The picker combines cells for a service and checks for repeated features. Verify record IDs and dates when using overlapping data or separate local files. Coverage warnings use the bounding rectangle of the search and can be conservative for irregular sites. An extent warning concerns the requested area, not the underlying survey's completeness. Locally imported files have unknown coverage unless you document it. The app rejects service responses marked as truncated. Check source scales and dates even after a successful download.
 
 | Source | What to verify |
 | --- | --- |
@@ -27,7 +27,7 @@ Use **Add layer** for optional regional downloads or bring a local export. The n
 | [USFWS critical habitat](https://fws.maps.arcgis.com/apps/mapviewer/index.html?webmap=9d8de5e265ad4fe09893cf75b8dbfb77) | Check final polygons and lines plus proposed polygons. Verify applicable rules, species, proposed lines, marine data and effective dates independently. Use [IPaC](https://ipac.ecosphere.fws.gov/) for species review. |
 | [National Wetlands Inventory](https://www.fws.gov/program/national-wetlands-inventory/data-download) | Confirm mapping dates and site conditions. Field delineation, jurisdiction and buffers need separate review. |
 
-Some providers, including NPS during browser testing, restrict cross-origin requests. **Open this public GeoJSON query** opens only the fixed area at the provider. Save the full feature collection as a .geojson file and return to **Load saved response** in the dialog for that query. Check the source and date after import. If the provider reports an error or a partial result, use its GIS download and clip locally. For a separate file use **Choose a local file** and set its category and citation. No proxy is used.
+Some providers, including NPS during browser testing, restrict cross-origin requests. **Open GeoJSON** opens only the fixed area at the provider. Save the full feature collection as a .geojson file and return to **Load saved response** in the dialog for that cell. Retry the other cells separately. Check the source and date after import. If the provider reports an error or a partial result, use its GIS download and clip locally. For a separate file use **Choose a local file** and set its category and citation. No proxy is used.
 
 ## Agency starting points
 

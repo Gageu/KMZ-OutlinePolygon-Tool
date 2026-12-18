@@ -1,3 +1,4 @@
+import { credit as offlineCredit } from './cells.js';
 import { rectangle, drawFrame } from './frames.js';
 import { colors, services } from './layers.js';
 import { hatch } from './mapCanvas.js';
@@ -110,12 +111,13 @@ export function renderSheet(page, map, p, images = {}) {
     text(p.figure.date, x, cy + 40, 15, 114, 400, '#526062');
   }
   c.textAlign = 'left';
-  const credit = {
-    grid: 'WGS 84 coordinate grid',
-    sample: 'USGS Topo',
-    topo: 'USGS Topo',
-    osm: '© OpenStreetMap contributors · openstreetmap.org/copyright',
-  }[p.base];
+  const credit =
+    offlineCredit(p) ||
+    {
+      overview: 'US overview · US Census Bureau and Natural Earth · generalized',
+      grid: 'WGS 84 coordinate grid',
+      sample: 'USGS Topo',
+    }[p.base];
   const attribution = images.plate
     ? p.plateSource
     : p.base === 'raster'

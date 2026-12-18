@@ -1,0 +1,376 @@
+.areasLink {
+  margin-top: 9px;
+  color: var(--green);
+}
+#areas {
+  width: min(1170px, 96vw);
+  max-width: 96vw;
+  max-height: 94dvh;
+  padding: 0;
+  overflow: auto;
+}
+.areaHead,
+.areaSummary,
+.areaTools,
+.mapKey,
+.mapKey > span,
+.areaSide .manual,
+.cellList > div,
+.stored > div > div {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.areaHead,
+.areaSummary,
+.cellList > div,
+.stored > div > div {
+  justify-content: space-between;
+}
+.areaHead {
+  padding: 12px 18px 12px 22px;
+  border-bottom: 1px solid var(--line);
+}
+.areaHead h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.areaHead button {
+  color: var(--green);
+}
+.areaBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 315px;
+  height: min(730px, calc(94dvh - 62px));
+  min-height: 440px;
+}
+.areaMap,
+.areaSide {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.areaSide {
+  border-left: 1px solid var(--line);
+  padding: 19px 20px;
+  overflow: auto;
+  gap: 12px;
+}
+.areaSide > * {
+  flex-shrink: 0;
+}
+.areaTools {
+  padding: 13px 16px;
+  background: #f7f9f8;
+}
+.areaTools .placeSearch {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+}
+.areaTools .results {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 2;
+  background: white;
+  padding: 6px;
+  border-radius: 6px;
+  box-shadow: 0 3px 18px #16342f30;
+  min-width: min(250px, 70vw);
+  width: 100%;
+  max-height: 35vh;
+  overflow: auto;
+}
+.areaTools .results button {
+  width: 100%;
+  justify-content: start;
+}
+.mapBox {
+  position: relative;
+  flex: 1;
+  isolation: isolate;
+  overflow: hidden;
+  border-block: 1px solid var(--line);
+}
+.mapBox canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.mapBox canvas:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+.areaZoom {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  display: grid;
+  background: white;
+  box-shadow: 0 1px 6px #24433d30;
+  border-radius: 6px;
+}
+.areaZoom button {
+  padding: 8px;
+}
+.areaZoom button + button {
+  border-top: 1px solid var(--line);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.mapCoach {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 95%;
+  width: max-content;
+  text-align: center;
+  background: #173934ed;
+  color: white;
+  font-size: 13px;
+  padding: 8px 14px;
+  border-radius: 6px;
+  pointer-events: none;
+}
+.mapKey {
+  padding: 13px 16px;
+  gap: 17px;
+  font-size: 12px;
+}
+.mapKey span {
+  gap: 6px;
+}
+.mapKey i {
+  height: 13px;
+  width: 13px;
+  border: 2px solid #006149;
+  background: #03836755;
+  border-radius: 2px;
+}
+.mapKey span:nth-child(2) i {
+  border-color: #2a6593;
+  background: #2a73b83d;
+}
+.mapKey span:nth-child(3) i {
+  border-color: #ad4219;
+  background: #db5e29a0;
+}
+.coords {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.areaSummary button {
+  min-height: 25px;
+  font-size: 13px;
+  padding: 2px 6px;
+  color: var(--green);
+}
+.cellList,
+.stored > div {
+  max-height: 135px;
+  overflow: auto;
+}
+.areaSide p,
+.areaInfo {
+  font-size: 13px;
+  color: #52666a;
+  line-height: 1.45;
+  margin: 0;
+}
+.areaInfo {
+  color: var(--green);
+  font-weight: 500;
+}
+.areaInfo:empty {
+  display: none;
+}
+.areaSide details {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  font-size: 13px;
+}
+.areaSide summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.areaSide details select,
+.manual {
+  margin-top: 10px;
+}
+.areaSide .manual {
+  align-items: end;
+}
+.manual input {
+  padding-inline: 6px;
+}
+.cellList button,
+.stored button {
+  font-size: 13px;
+  min-height: 32px;
+  padding: 4px;
+  letter-spacing: 0.2px;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+.cellList svg,
+.stored svg {
+  width: 15px;
+  color: var(--green);
+}
+.stored svg {
+  color: #2a6593;
+}
+.areaBottom {
+  margin-top: auto;
+  display: grid;
+  gap: 10px;
+}
+.areaBottom p {
+  font-size: 12px;
+}
+#areas .areaBottom button {
+  margin: 0;
+}
+@media (max-width: 820px) {
+  .areaBody {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+  }
+  .mapBox {
+    min-height: clamp(250px, 38dvh, 410px);
+  }
+  .areaSide {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 12px 16px;
+    overflow: visible;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 16px;
+    align-items: center;
+  }
+  .areaSide > label,
+  .areaInfo,
+  .areaBottom,
+  .cellList {
+    grid-column: 1/-1;
+  }
+  .areaSummary {
+    grid-column: 1/-1;
+  }
+  .areaSide details {
+    align-self: start;
+    min-width: 0;
+  }
+  .areaSide .manual {
+    flex-wrap: wrap;
+  }
+  .areaTools {
+    padding: 9px;
+    gap: 6px;
+  }
+  .areaTools button {
+    padding-inline: 8px;
+  }
+  .mapKey {
+    padding: 9px;
+    gap: 9px;
+  }
+  .mapCoach {
+    font-size: 12px;
+    bottom: 8px;
+  }
+}
+@media (max-width: 530px) {
+  .coords {
+    display: none;
+  }
+  .areaSide {
+    display: flex;
+    align-items: stretch;
+  }
+  .areaSide details {
+    width: 100%;
+  }
+  .areaTools input {
+    font-size: 12px;
+  }
+  .areaTools button svg {
+    display: none;
+  }
+}
+.thumb.overview {
+  display: grid;
+  place-items: center;
+  background: #e7f1f3;
+  color: #366f76;
+}
+.thumb.overview svg {
+  width: 24px;
+  height: 24px;
+  margin: auto !important;
+}
+.areaHead {
+  height: 58px;
+}
+.areaBody {
+  height: min(730px, calc(94dvh - 62px));
+}
+#areas .areaSide .reuse {
+  font-size: 13px;
+}
+@media (max-width: 820px) {
+  .areaBody {
+    height: auto;
+  }
+  .areaHead {
+    position: sticky;
+    top: 0;
+    background: white;
+    z-index: 3;
+    height: 44px;
+  }
+  .areaSide .reuse {
+    grid-column: 1/-1;
+  }
+  .areaBottom {
+    position: sticky;
+    bottom: -12px;
+    z-index: 1;
+    background: white;
+    padding-block: 7px;
+  }
+  .areaBottom p {
+    font-size: 11px;
+  }
+  .areaSide {
+    gap: 8px;
+  }
+  .cellList {
+    max-height: 85px;
+  }
+}
+@media (max-height: 740px) and (max-width: 820px) {
+  .mapBox {
+    min-height: 220px;
+  }
+  .mapKey {
+    padding: 6px;
+  }
+  .areaSide label {
+    font-size: 12px;
+  }
+  .areaSide .source {
+    padding-block: 6px;
+  }
+  .areaSide p {
+    font-size: 12px;
+  }
+}

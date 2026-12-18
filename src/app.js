@@ -8,25 +8,11 @@ import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { SAMPLES } from './samples.js';
 import { icon } from './icons.js';
 import { example } from './example.js';
-import {
-  readLayer,
-  requestLayer,
-  serviceLayer,
-  queryURL,
-  services,
-  colors,
-  point,
-  assess,
-} from './layers.js';
-import {
-  categories,
-  regions,
-  publicBounds,
-  gridBounds,
-  portals,
-  regionalMap,
-  coverageWarning,
-} from './catalog.js';
+import { readLayer, services, colors, point, assess } from './layers.js';
+import { categories, portals, coverageWarning, covers } from './catalog.js';
+import { products, legacy } from './cells.js';
+import { areaPicker } from './areaPicker.js';
+import { envelope, usa } from './overview.js';
 import { reviewUI } from './reviewUI.js';
 import { paths } from './workflows.js';
 import { screeningLog, summary } from './evidence.js';
@@ -111,6 +97,8 @@ const options = (obj, value) =>
 const check = (id, label, value) =>
   `<label class="check"><input type="checkbox" data-setting="${id}" ${value ? 'checked' : ''}>${esc(label)}</label>`;
 const bases = {
+  ...products,
+  overview: 'US overview',
   raster: 'Local map image',
   sample: 'USGS Topo · Snoqualmie',
   grid: 'Coordinate grid',
@@ -141,6 +129,7 @@ function loadProject(data, art = {}) {
   map.worldPx = 1600000;
   if (p.view) [map.centerX, map.centerY, map.worldPx] = p.view;
   compute(!p.view);
+  if (!p.view && !p.features.length) map.showBox(usa);
 }
 let revision = 0;
 function compute(fit = false, reuse = false) {
@@ -203,6 +192,8 @@ function refresh() {
 function figure() {
   map.setOptions({
     base: p.base,
+    saved: p.offline[p.base],
+    legacyImage: legacy(p, p.base),
     raster: { ...p.raster, image: images.raster },
     siteColor: p.figure.frame?.siteColor || '#143f71',
     outline: p.outline,
@@ -228,7 +219,7 @@ function render() {
   $('#project span').textContent = p.name;
   $('#flags').textContent = hits.filter((a, i) => a.length || near[i].length).length || '';
   $('#basemap').innerHTML =
-    `<div class="thumb ${p.base === 'grid' ? 'grid' : ''}"></div><div><h3>Basemap</h3>${esc(bases[p.base])}</div>${icon('down')}`;
+    `<div class="thumb ${p.base === 'overview' ? 'overview' : p.base === 'grid' ? 'grid' : ''}">${p.base === 'overview' ? icon('globe') : ''}</div><div><h3>Basemap</h3>${esc(bases[p.base])}${p.offline[p.base] ? ' · ' + p.offline[p.base].cells.length + (p.offline[p.base].cells.length === 1 ? ' cell' : ' cells') : ''}</div>${icon('down')}`;
   panel.style.setProperty('--site', p.figure.frame?.siteColor || '#143f71');
   $('#status').textContent =
     state ||
@@ -262,7 +253,8 @@ function inspector() {
       )}
       <hr><h3>Reference layers</h3>
       ${p.layers.map((l, i) => row(l.kind, l.name, l.visible, 'layer:' + i, i)).join('')}
-      <button class="outline wide add" data-act="add">${icon('plus')}Add layer</button>`;
+      <button class="outline wide add" data-act="add">${icon('plus')}Add layer</button>
+      <button class="outline wide areasLink" data-act="areas">${icon('download')}Download map areas</button>`;
     return;
   }
   const v = result?.verification;
@@ -311,7 +303,10 @@ function updateHint() {
     }
     msg = `${formatDistance(distance, p.units)} · Click to measure · Esc to clear`;
   } else if (tool === 'point') msg = 'Click to add points · Esc to finish';
-  else if (map.missing) msg = 'Incomplete basemap · Zoom in or change basemap';
+  else if (map.missing)
+    msg = map.saved
+      ? 'Outside downloaded coverage · Zoom in or add cells'
+      : 'Incomplete basemap · Zoom in or change basemap';
   const center = map.toWgs84(map.cssWidth / 2, map.cssHeight / 2);
   $('#coords').textContent = `${center[1].toFixed(5)}°, ${center[0].toFixed(5)}°`;
   $('#hint').hidden = !msg;
@@ -410,108 +405,63 @@ function frameMenu() {
       : null,
   );
 }
-let region = '',
-  west = '',
-  south = '';
-function publicPicker() {
-  const choices = (lo, hi) =>
-    Object.fromEntries(
-      Array.from({ length: hi - lo + 1 }, (_, i) => [lo + i, ((lo + i) / 10).toFixed(1) + '°']),
-    );
-  return `<label>Public area<select id="region">${options({ '': 'Choose an area…', ...Object.fromEntries(Object.keys(regions).map((r) => [r, r])), grid: 'Washington · select grid cell' }, region)}</select></label>
-  <div class="pair" id="gridArea" ${region === 'grid' ? '' : 'hidden'}><label>West edge<select id="west">${options({ '': 'Select…', ...choices(-1250, -1170) }, west)}</select></label><label>South edge<select id="south">${options({ '': 'Select…', ...choices(455, 490) }, south)}</select></label></div>
-  <p class="fine" id="extent"></p>
-  <p class="fine">The provider sees your IP address and the public area you select. No project files, viewport or project coordinates are sent. Use local files for sensitive locations.</p>`;
-}
-function pickerEvents() {
-  function update() {
-    region = $('#region').value;
-    west = $('#west').value;
-    south = $('#south').value;
-    $('#gridArea').hidden = region !== 'grid';
-    const ok = region && (region !== 'grid' || (west && south));
-    $('#extent').textContent = ok
-      ? 'West, south, east, north · ' + bounds().join(', ')
-      : 'Select a fixed 0.1° × 0.1° area. Check coverage before drawing conclusions.';
-    all('[data-act^="fetch:"],[data-act^="publicMap:"]').forEach((b) => (b.disabled = !ok));
-  }
-  for (const id of ['region', 'west', 'south']) $('#' + id).onchange = update;
-  update();
-}
-function bounds() {
-  return region === 'grid' ? gridBounds(west, south) : publicBounds(region);
-}
 function addLayer() {
-  if (p.layers.length >= 12) throw Error('This sheet supports up to 12 reference layers.');
   dialog(
     'Add reference layer',
     action('reference', 'Choose a local file', 'folder') +
-      '<p class="fine">GeoJSON, KML, KMZ, GPX, CSV or zipped shapefile</p><hr><h3>Public data · optional</h3>' +
-      publicPicker() +
+      '<p class="fine">GeoJSON, KML, KMZ, GPX, CSV or zipped shapefile</p><hr><h3>Public data</h3>' +
+      action('areas:wetland', 'Select cells on the map', 'map') +
       Object.entries(services)
-        .map(([key, [name]]) => action('fetch:' + key, name, 'globe'))
+        .map(([key, [name]]) => action('areas:' + key, name, 'globe'))
         .join(''),
   );
-  pickerEvents();
 }
 function basemaps() {
   dialog(
     'Basemap',
-    `<h3>Offline</h3>${action('base:grid', 'Coordinate grid', 'map')}${action('base:sample', 'USGS Topo · Snoqualmie only', 'map')}
-    ${p.raster ? action('base:raster', 'Local image · ' + p.raster.source, 'map') : ''}
-    ${action('raster', 'Import a local map image', 'upload')}
-    <hr><h3>Public data · optional</h3>${publicPicker()}
-    <p class="fine">Download once and pan locally. A new image replaces the existing local basemap.</p>
-    ${action('publicMap:topo', 'Download USGS Topo', 'globe')}${action('publicMap:aerial', 'Download USGS imagery', 'globe')}`,
+    action('areas', 'Download map areas', 'download') +
+      '<h3>In this project</h3>' +
+      Object.entries(p.offline)
+        .map(
+          ([k, set]) =>
+            action(
+              'base:' + k,
+              products[k] + ' · ' + set.cells.length + (set.cells.length === 1 ? ' cell' : ' cells'),
+              'layers',
+            ) + action('areas:' + k, 'Manage ' + products[k] + ' cells', 'map'),
+        )
+        .join('') +
+      (p.raster ? action('base:raster', 'Local image · ' + p.raster.source, 'map') : '') +
+      action('base:overview', 'US overview', 'globe') +
+      action('base:grid', 'Coordinate grid', 'map') +
+      action('base:sample', 'USGS Topo · Snoqualmie only', 'map') +
+      action('raster', 'Import a local map image', 'upload'),
   );
-  pickerEvents();
 }
-async function fetchLayer(key, raster = false) {
-  const box = bounds();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 90000);
-  const name = raster ? 'USGS basemap' : services[key][0];
-  dialog(
-    'Downloading public data',
-    `<p>${name} · ${esc(region)}</p><p id="downloadProgress"></p>${action('close', 'Cancel', 'x')}`,
-  );
-  const stop = () => controller.abort();
-  modal.addEventListener('close', stop);
-  try {
-    if (raster) {
-      const image = await regionalMap(key, box, controller.signal, (done, total) => {
-        if ($('#downloadProgress')) $('#downloadProgress').textContent = `${done} / ${total} tiles`;
-      });
-      const art = await decodeImages({ figure: {}, raster: image });
-      if (controller.signal.aborted || !modal.open) return;
-      p.raster = image;
-      images.raster = art.raster;
-      p.base = 'raster';
-    } else {
-      const l = await requestLayer(key, box, controller.signal);
-      if (controller.signal.aborted || !modal.open) return;
-      p.layers.push(l);
-      notify(
-        l.features.length
-          ? `${l.features.length} features loaded. Check coverage in Screening.`
-          : 'No features returned. Check coverage in Screening.',
-      );
-    }
-    dirty = true;
-    refresh();
-    modal.close();
-  } catch (e) {
-    if (modal.open)
-      dialog(
-        'Download unavailable',
-        `<p>${esc(e.message)} The service may block browser access. You can import a local file instead.</p>
-      ${raster ? '' : `<a href="${esc(queryURL(key, box))}" target="_blank" rel="noreferrer">Open this public GeoJSON query ↗</a><p>Save the full response as .geojson, then import it here. Only use this query’s file. It will be labeled with the selected source and extent.</p>${action('response:' + key, 'Load saved ' + name + ' response', 'folder')}`}${action(raster ? 'basemap' : 'add', 'Back')}`,
-      );
-  } finally {
-    controller.abort();
-    clearTimeout(timer);
-    modal.removeEventListener('close', stop);
-  }
+function areas(kind) {
+  modal.close();
+  const site = result?.ringWgs84 || map.includedFeatures.flatMap((f) => [...f.points, ...f.polylines.flat()]);
+  areaPicker({
+    project: p,
+    site: site.length ? site : null,
+    initial: kind || (p.offline[p.base] ? p.base : 'topo'),
+    esc,
+    save,
+    commit: (source, boxes) => {
+      dirty = true;
+      refresh();
+      if (!source) return;
+      if (!p.plate && p.offline[source]) {
+        if (page !== 'map') navigate('map');
+        const all = p.offline[source].cells;
+        if (!site.length || !covers(all, map.viewBounds())) {
+          map.frameCells(covers(all, envelope(all)) ? all : boxes);
+        }
+      } else if (!site.length && boxes.length && page === 'map' && !p.plate) {
+        map.showBox(envelope(boxes));
+      }
+    },
+  });
 }
 const canReplace = () =>
   !dirty || confirm('Replace the current project? Save a project file first to keep your changes.');
@@ -968,30 +918,8 @@ async function act(id) {
     case 'add':
       addLayer();
       break;
-    case 'response': {
-      const box = bounds();
-      const input = $('#file');
-      input.value = '';
-      input.accept = '.geojson,.json';
-      input.onchange = async () => {
-        const file = input.files[0];
-        if (!file) return;
-        try {
-          const layer = serviceLayer(arg, box, JSON.parse(await file.text()), file.name);
-          p.layers.push(layer);
-          dirty = true;
-          refresh();
-          modal.close();
-          editLayer(p.layers.length - 1);
-        } catch (e) {
-          dialog('Import failed', '<p>' + esc(e.message) + '</p>' + action('response:' + arg, 'Try again'));
-        }
-      };
-      input.click();
-      break;
-    }
-    case 'fetch':
-      await fetchLayer(arg);
+    case 'areas':
+      areas(arg);
       break;
     case 'distance': {
       const input = $('#searchDistance');
@@ -1162,15 +1090,15 @@ async function act(id) {
     case 'raster':
       selectFile('raster');
       break;
-    case 'publicMap':
-      await fetchLayer(arg, true);
-      break;
     case 'basemap':
       if (p.plate) frameMenu();
       else basemaps();
       break;
     case 'base':
+      dirty = true;
       p.base = arg;
+      if (p.offline[arg] && !p.features.length) map.frameCells(p.offline[arg].cells);
+      else if (arg === 'overview' && !p.features.length) map.showBox(usa);
       modal.close();
       render();
       break;
@@ -1305,13 +1233,13 @@ document.addEventListener('change', ({ target: t }) => {
   else compute(false, ['vertices', 'mode', 'buffer', 'units'].includes(key));
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !modal.open) setTool('pan');
+  if (e.key === 'Escape' && !document.querySelector('dialog[open]')) setTool('pan');
 });
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
   e.preventDefault();
   const file = e.dataTransfer.files[0];
-  if (file && !modal.open) importData(file, 'site');
+  if (file && !document.querySelector('dialog[open]')) importData(file, 'site');
 });
 window.addEventListener('beforeunload', (e) => {
   if (dirty) {
@@ -1319,4 +1247,4 @@ window.addEventListener('beforeunload', (e) => {
     e.returnValue = true;
   }
 });
-loadProject(createProject({ ...example(), mode: 'convex', vertices: 9 }));
+loadProject(createProject());

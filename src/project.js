@@ -1,3 +1,4 @@
+import { fixedCell, products, validateOffline } from './cells.js';
 import { draft, validateTemplate } from './documents.js';
 import { colors, validateFeature } from './layers.js';
 import { newReview, validateReview } from './workflows.js';
@@ -11,7 +12,8 @@ export function createProject(data = {}) {
     location: '',
     file: 'Manual input',
     sample: false,
-    base: 'grid',
+    base: 'overview',
+    offline: {},
     buffer: 15,
     mode: 'concave',
     units: 'imperial',
@@ -39,6 +41,7 @@ export function createProject(data = {}) {
 }
 export function readProject(data) {
   validateTemplate(data);
+  validateOffline(data);
   if (data.review !== undefined) validateReview(data.review);
   if (
     data.searchMeters !== undefined &&
@@ -88,6 +91,8 @@ export function readProject(data) {
     throw Error('Invalid project file.');
   data.features.forEach(validateFeature);
   for (const l of data.layers) {
+    if (l.cells !== undefined && (!Array.isArray(l.cells) || !l.cells.length || !l.cells.every(fixedCell)))
+      throw Error('Invalid layer cells.');
     if (l.bounds && (!Array.isArray(l.bounds) || l.bounds.length !== 4 || !l.bounds.every(Number.isFinite)))
       throw Error('Invalid layer extent.');
     if (typeof l.name !== 'string' || typeof l.source !== 'string' || !Object.hasOwn(colors, l.kind))
@@ -96,7 +101,12 @@ export function readProject(data) {
   }
   return createProject({
     ...data,
-    base: data.base === 'sample' ? 'sample' : data.base === 'raster' && data.raster ? 'raster' : 'grid',
+    base:
+      ['overview', 'sample'].includes(data.base) ||
+      (data.base === 'raster' && data.raster) ||
+      (Object.hasOwn(products, data.base) && data.offline?.[data.base])
+        ? data.base
+        : 'grid',
   });
 }
 export function selected(p, f) {

@@ -1,3 +1,6 @@
+import { screen as mapScreen, drawOverview, overview, fitView, fillView, envelope, usa } from './overview.js';
+import { tileBox } from './cells.js';
+import { covers } from './catalog.js';
 /**
  * Interactive HTML5 Canvas spatial viewer for KMZ features & generated bounding polygons.
  * Uses Web Mercator projection, retina DPR scaling, cursor-centered wheel zoom,
@@ -98,6 +101,10 @@ export class MapCanvas {
   }
 
   setOptions(opts) {
+    if ('saved' in opts && opts.saved !== this.prevSet) {
+      this.prevSet = null;
+      this.savedImages?.clear();
+    }
     Object.assign(this, opts);
     this.scheduleRender();
   }
@@ -111,6 +118,16 @@ export class MapCanvas {
     this.scheduleRender();
   }
 
+  showBox(box, pad = 0.93) {
+    Object.assign(this, fitView(box, this.cssWidth, this.cssHeight, pad));
+    this.scheduleRender();
+  }
+  frameCells(boxes) {
+    const outer = envelope(boxes);
+    if (!covers(boxes, outer)) return this.showBox(outer);
+    Object.assign(this, fillView(outer, this.cssWidth, this.cssHeight));
+    this.scheduleRender();
+  }
   fitToBounds() {
     const coords = [];
     for (const f of this.includedFeatures) {
@@ -130,7 +147,10 @@ export class MapCanvas {
         for (const c of f.points) coords.push(c);
       }
     }
-    if (coords.length === 0) return;
+    if (!coords.length) {
+      if (this.saved) return this.frameCells(this.saved.cells);
+      return this.showBox(this.base === 'raster' ? this.raster.bounds : usa);
+    }
 
     let minX = Infinity;
     let maxX = -Infinity;
@@ -209,7 +229,26 @@ export class MapCanvas {
     ctx.fillStyle = '#f5f6f3';
     ctx.fillRect(0, 0, w, h);
     this.missing = this.loading = false;
-    if (this.base === 'grid') this._drawBlueprintGrid(ctx, w, h);
+    if (this.base === 'overview' || this.saved) {
+      if (!drawOverview(ctx, mapScreen(this, w, h))) {
+        if (!this.overviewPending && !this.overviewError) {
+          this.overviewPending = true;
+          overview()
+            .catch(() => {
+              this.overviewError = true;
+            })
+            .finally(() => {
+              this.overviewPending = false;
+              this.scheduleRender();
+            });
+        }
+        if (this.base === 'overview') {
+          this.loading = !this.overviewError;
+          this.missing = !!this.overviewError;
+        }
+      }
+      if (this.saved) this._drawSaved(ctx, w, h);
+    } else if (this.base === 'grid') this._drawBlueprintGrid(ctx, w, h);
     else if (this.base === 'raster') {
       const [west, south, east, north] = this.raster.bounds;
       const a = this.toScreen(west, north),
@@ -316,6 +355,53 @@ export class MapCanvas {
     return [...this.toWgs84(0, this.cssHeight), ...this.toWgs84(this.cssWidth, 0)];
   }
 
+  _drawSaved(ctx, w, h) {
+    if (this.prevSet !== this.saved) {
+      this.prevSet = this.saved;
+      this.savedImages = new Map();
+      this.tileBoxes = Object.keys(this.saved.tiles).map((id) => [id, tileBox(id)]);
+    }
+    const visible = [];
+    const draw = (image, [west, south, east, north]) => {
+      const a = this.toScreen(west, north),
+        b = this.toScreen(east, south);
+      ctx.drawImage(image, a.x, a.y, b.x - a.x + 0.35, b.y - a.y + 0.35);
+    };
+    if (this.legacyImage) {
+      visible.push(this.raster.bounds);
+      draw(this.raster.image, this.raster.bounds);
+    }
+    const view = this.viewBounds();
+    const keep = new Set();
+    for (const [key, box] of this.tileBoxes) {
+      const [west, south, east, north] = box;
+      if (east < view[0] || west > view[2] || north < view[1] || south > view[3]) continue;
+      visible.push(box);
+      if (this.worldPx < 33000) continue;
+      keep.add(key);
+      let image = this.savedImages.get(key);
+      if (!image) {
+        image = new Image();
+        this.savedImages.set(key, image);
+        image.onload = image.onerror = () => this.scheduleRender();
+        image.src = this.saved.tiles[key];
+      }
+      if (!image.complete) this.loading = true;
+      else if (!image.naturalWidth) this.missing = true;
+      else draw(image, box);
+    }
+    for (const key of this.savedImages.keys()) if (!keep.has(key)) this.savedImages.delete(key);
+    if (this.worldPx < 33000) {
+      // Show a footprint at continental zoom rather than decoding every tile.
+      for (const [w, s, e, n] of this.saved.cells) {
+        const a = this.toScreen(w, n),
+          b = this.toScreen(e, s);
+        ctx.fillStyle = '#096e65ac';
+        ctx.fillRect(a.x, a.y, Math.max(4, b.x - a.x), Math.max(4, b.y - a.y));
+      }
+      this.missing = true;
+    } else if (!covers(visible, view)) this.missing = true;
+  }
   _loadSample() {
     // Always request the same static assets, even on a hosted copy. Never
     // encode a user-selected viewport in a tile request.

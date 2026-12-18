@@ -1,3 +1,4 @@
+import { credit as offlineCredit } from './cells.js';
 import { validateFrame, checkImage } from './frames.js';
 import { buildStoredZip } from './shapefileWriter.js';
 import { formatArea, formatDistance } from './geo.js';
@@ -127,13 +128,15 @@ export function compile(p, result, hits, near = []) {
         ? p.plateSource
         : p.base === 'raster'
           ? p.raster.source
-          : 'Basemap: ' +
-            {
-              sample: 'USGS Topo',
-              grid: 'Coordinate grid',
-              topo: 'USGS Topo',
-              osm: '© OpenStreetMap contributors · https://openstreetmap.org/copyright',
-            }[p.base],
+          : offlineCredit(p) ||
+            'Basemap: ' +
+              {
+                overview: 'US overview · US Census Bureau and Natural Earth · generalized',
+                sample: 'USGS Topo',
+                grid: 'Coordinate grid',
+                topo: 'USGS Topo',
+                osm: '© OpenStreetMap contributors · https://openstreetmap.org/copyright',
+              }[p.base],
       ...p.layers.map((l) => l.name + ' — ' + l.source),
     ].join('\n'),
   };
