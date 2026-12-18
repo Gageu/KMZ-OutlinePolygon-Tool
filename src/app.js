@@ -8,7 +8,7 @@ import { generateShapefileZip } from './shapefileWriter.js';
 import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { SAMPLES } from './samples.js';
 import { icon } from './icons.js';
-import { example } from './example.js';
+import { example, trailExample } from './example.js';
 import { readLayer, services, colors, point, assess } from './layers.js';
 import { categories, portals, coverageWarning, covers } from './catalog.js';
 import { products, legacy } from './cells.js';
@@ -354,6 +354,7 @@ function projectMenu() {
       action('open', 'Open saved project', 'folder') +
       '<hr><h3>Examples</h3>' +
       action('sample', 'Snoqualmie River Restoration', 'map') +
+      action('sample:trail', 'Kimball Creek Trail Connector', 'map') +
       SAMPLES.map((s, i) => action('example:' + i, s.label, 'map')).join(''),
   );
 }
@@ -1004,7 +1005,11 @@ async function act(id) {
     case 'sample':
       if (canReplace()) {
         modal.close();
-        loadProject(createProject(key === 'sample' ? { ...example(), mode: 'convex', vertices: 9 } : {}));
+        loadProject(
+          createProject(
+            key !== 'sample' ? {} : arg === 'trail' ? trailExample() : { ...example(), mode: 'convex', vertices: 9 },
+          ),
+        );
       }
       break;
     case 'example':

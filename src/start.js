@@ -59,13 +59,14 @@ export function setupStart(root){
    </div>
    <div class="startColumns">
     <section><h2>Start a task</h2><div class="taskList">${tasks.map(taskRow).join('')}</div></section>
-    <section><h2>Example project</h2>
+    <section><h2>Examples</h2>
      <div class="samplePanel">${sampleMap()}
        <div><h3>Snoqualmie River Restoration</h3>
        <small>King County, Washington · USGS Topo</small>
        <p>Explore a fictional project with site points, screening layers, a started SEPA checklist and a draft memo.</p>
        <button class="outline" data-act="sample">Open example ${icon('right')}</button></div>
      </div>
+     <button class="moreExample" data-act="sample:trail">${icon('map')}<span><strong>Kimball Creek Trail Connector</strong><small>A fictional trail corridor reviewed as a NEPA categorical exclusion</small></span>${icon('right')}</button>
     </section>
    </div>
    <div class="startFoot"><span>${icon('shield')}Project data stays in this browser. Save a project file before closing.</span>

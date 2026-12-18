@@ -19,16 +19,24 @@ function layer(name, kind, notes, shapes, visible = true) {
   return { name, kind, visible, features, notes, source: 'Illustrative geometry only' };
 }
 // Example worksheet responses. Roles, findings and dates are invented. Target
-// dates stay a few weeks ahead so the example never opens with overdue items.
+// dates stay a few weeks ahead so the examples never open with overdue items.
+const due = (days) => new Date(Date.now() + days * 864e5).toLocaleDateString('sv-SE');
+const item = (status, text, source = '', owner = '', days) => ({
+  status,
+  text: 'Example only. ' + text,
+  source,
+  owner,
+  due: days ? due(days) : '',
+});
+const matrix = () => ({
+  names: ['No action', 'Proposed action'],
+  rows: [
+    ['Land and access', '', ''],
+    ['Water and wildlife', '', ''],
+    ['Community effects', '', ''],
+  ],
+});
 function review() {
-  const due = (days) => new Date(Date.now() + days * 864e5).toLocaleDateString('sv-SE');
-  const item = (status, text, source = '', owner = '', days) => ({
-    status,
-    text: 'Example only. ' + text,
-    source,
-    owner,
-    due: days ? due(days) : '',
-  });
   return {
     path: 'sepa',
     nonproject: false,
@@ -73,14 +81,7 @@ function review() {
       ),
       sepa_sepa_recreation: item('ready', 'No change to public access is proposed. Temporary closures would be posted during construction.'),
     },
-    matrix: {
-      names: ['No action', 'Proposed action'],
-      rows: [
-        ['Land and access', '', ''],
-        ['Water and wildlife', '', ''],
-        ['Community effects', '', ''],
-      ],
-    },
+    matrix: matrix(),
   };
 }
 const doc = () => ({
@@ -233,6 +234,136 @@ export function example() {
         ],
         false,
       ),
+    ],
+  };
+}
+
+// A second, linear example on the same bundled tiles: a fictional trail along
+// the southwest side of SR 202 that would use federal funds, so it follows the
+// NEPA categorical exclusion worksheet.
+export function trailExample() {
+  const line = (name, path) =>
+    geoFeatures({ type: 'Feature', properties: { name }, geometry: { type: 'LineString', coordinates: path.map(coord) } });
+  return {
+    name: 'Kimball Creek Trail Connector',
+    location: 'King County, Washington',
+    sample: true,
+    file: 'Trail alignment · sample',
+    base: 'sample',
+    mode: 'concave',
+    buffer: 100,
+    vertices: 24,
+    searchMeters: 150,
+    // Open on the corridor so the figure stays inside the bundled tiles.
+    view: [(5296 * 256 + 26) / 2 ** 23, (11454 * 256 + 463) / 2 ** 23, 0.62 * 2 ** 23],
+    review: {
+      path: 'ce',
+      nonproject: false,
+      records: {
+        ce_decision: item(
+          'pending',
+          'A federal transportation grant would fund design and construction, so the funding agency’s NEPA procedures apply. Confirm the responsible official and any cooperating agencies.',
+          'Fictional grant application',
+          'Project manager',
+          14,
+        ),
+        ce_action: item(
+          'ready',
+          'Build a paved multi-use path about 1.4 miles long beside the highway, with a new pedestrian bridge over East Fork Kimball Creek. Work stays within existing public right-of-way. The review area adds a 100-foot buffer to the centerline.',
+          'Illustrative alignment plan',
+        ),
+        ce_criteria: item(
+          'pending',
+          'The candidate category covers bicycle and pedestrian facilities in existing right-of-way. Check the bridge, staging areas and any utility relocation against the category’s limits.',
+          '',
+          'Environmental planner',
+          21,
+        ),
+        ce_sensitive: item(
+          'pending',
+          'Screening shows the corridor crosses the illustrative flood zone at the creek and comes close to one wetland near the south end. The habitat layer shows no mapped overlap within 150 m. Field checks are needed before ruling out effects.',
+          'Screening · Wetlands, Flood zones and Wildlife habitat layers',
+          'Project biologist',
+          28,
+        ),
+      },
+      matrix: matrix(),
+    },
+    doc: {
+      title: 'Categorical exclusion notes · example',
+      sections: [
+        {
+          heading: 'Project overview',
+          kind: 'text',
+          text: '{{project}} · {{location}}\nReview corridor: {{area}} · {{perimeter}} perimeter\n\nThis fictional example shows a linear project reviewed as a NEPA categorical exclusion. All findings, roles and dates are illustrative.',
+        },
+        { heading: 'Corridor map', kind: 'map', text: '' },
+        { heading: 'Screening observations', kind: 'results', text: 'Nearby search is set to 150 m to show features just outside the corridor.' },
+        { heading: 'Categorical exclusion worksheet', kind: 'ce', text: '' },
+        { heading: 'Data sources', kind: 'sources', text: '' },
+        {
+          heading: 'Open questions for the lead agency',
+          kind: 'text',
+          text: 'Does the bridge fit the candidate category?\nWhich extraordinary circumstances apply to the creek crossing?\nWhat documentation does the agency expect for this exclusion?',
+        },
+      ],
+    },
+    features: [
+      ...line('Trail centerline', [
+        [-204, 168],
+        [-149, 268],
+        [-94, 368],
+        [-49, 453],
+        [11, 513],
+        [86, 588],
+        [166, 668],
+        [256, 758],
+      ]),
+      point(coord([-204, 168]), 'North trailhead'),
+      point(coord([256, 758]), 'South trailhead'),
+    ],
+    layers: [
+      layer('Wetlands', 'wetland', 'Example note: one polygon lies just east of the south end. Mapped edges are illustrative, so a field delineation is needed.', [
+        [
+          [206, 668],
+          [226, 548],
+          [316, 528],
+          [356, 578],
+          [356, 708],
+          [276, 718],
+        ],
+        [
+          [-104, 538],
+          [-44, 548],
+          [-29, 628],
+          [-74, 668],
+          [-114, 628],
+        ],
+      ]),
+      layer('Flood zones', 'flood', 'Example note: the corridor crosses this zone at the creek. Confirm against the effective flood map for the area.', [
+        [
+          [-184, 428],
+          [-94, 438],
+          [-14, 468],
+          [56, 358],
+          [86, 323],
+          [106, 343],
+          [46, 438],
+          [-4, 518],
+          [-94, 478],
+          [-174, 458],
+        ],
+      ]),
+      layer('Wildlife habitat', 'habitat', 'Example note: no mapped overlap, which does not establish absence. Check current state habitat data.', [
+        [
+          [-254, 518],
+          [-214, 508],
+          [-164, 598],
+          [-154, 698],
+          [-194, 708],
+          [-224, 618],
+        ],
+      ]),
     ],
   };
 }
