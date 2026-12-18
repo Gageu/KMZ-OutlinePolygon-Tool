@@ -373,7 +373,9 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
   canvas.onblur = canvas.onfocus = schedule;
   function suggest() {
     const q = search.value.trim().toLowerCase().replaceAll(',', '').replace(/\s+/g, ' ');
+    // Accept pasted coordinates such as "47.53°, -121.81°" or "(47.53, -121.81)".
     const coords = search.value
+      .replace(/[°()]/g, ' ')
       .trim()
       .split(/[,\s]+/)
       .map(Number);
