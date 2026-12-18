@@ -705,7 +705,9 @@ export class MapCanvas {
       this.canvas.setPointerCapture(e.pointerId);
       const pos = getPos(e);
       if (this.tool !== 'pan' && this.tool) {
-        this.callbacks.onPlace?.(this.toWgs84(pos.x, pos.y));
+        // Only a primary click or tap places a point. A right click or a
+        // second finger must not add site geometry.
+        if (e.isPrimary && e.button === 0) this.callbacks.onPlace?.(this.toWgs84(pos.x, pos.y));
         return;
       }
       this.pointers.set(e.pointerId, pos);
@@ -780,6 +782,11 @@ export class MapCanvas {
     const endPointer = (e) => {
       this.pointers.delete(e.pointerId);
       if (this.pointers.size < 2) this.lastPinchDist = null;
+      if (this.pointers.size === 1) {
+        // Continue panning with the finger that stays down after a pinch.
+        this.isDragging = true;
+        this.lastPan = [...this.pointers.values()][0];
+      }
       if (this.pointers.size === 0) {
         this.isDragging = false;
         this.lastPan = null;
