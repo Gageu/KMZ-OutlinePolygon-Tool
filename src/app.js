@@ -280,7 +280,7 @@ function navigate(next) {
   page = next;
   $('main').classList.toggle('workflow', page === 'workflow');
   inspector();
-  all('[data-page]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.page === page));
+  all('header [data-page]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.page === page));
   $('#mapPage').hidden = next !== 'map';
   work.hidden = next === 'map';
   work.scrollTop = 0;

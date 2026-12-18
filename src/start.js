@@ -1,5 +1,6 @@
 import { icon } from './icons.js';
 import { example } from './example.js';
+import { convexHull } from './geometry.js';
 
 // Use the same local Snoqualmie features and XYZ tile origin as example.js.
 // This illustration never reads the active project.
@@ -14,9 +15,15 @@ function sampleMap() {
   const shapes = demo.layers.filter(l=>l.visible).flatMap(l=>l.features.map(f=>
     `<polygon points="${f.polylines[0].map(xy).join(' ')}" fill="${l.kind==='wetland'?'#19857b':'#68519f'}" fill-opacity=".34" stroke="${l.kind==='wetland'?'#14685c':'#68519f'}" stroke-width="2"/>`));
   const points=demo.features.map(f=>xy(f.points[0]));
+  // The example opens with a buffered convex boundary. Approximate it with the hull
+  // of circles around the site points. The world is 2^23 units wide at this zoom.
+  const lat=demo.features[0].points[0][1]*Math.PI/180;
+  const r=demo.buffer*0.3048/(40075016.686*Math.cos(lat)/2**23);
+  const ring=points.flatMap(([x,y])=>Array.from({length:8},(_,k)=>({x:x+r*Math.cos(k*Math.PI/4),y:y+r*Math.sin(k*Math.PI/4)})));
+  const outline=convexHull(ring).map(({x,y})=>[Math.round(x),Math.round(y)]);
   return `<svg class="sampleMap" viewBox="-230 -206 650 360" role="img" aria-label="Illustrative site points and habitat overlays on USGS Topo">
     ${tiles.join('')}${shapes.join('')}
-    <polygon points="${points.join(' ')}" stroke="#b14519" stroke-width="4" fill="#e5963c" fill-opacity=".14"/>
+    <polygon points="${outline.join(' ')}" stroke="#b14519" stroke-width="4" fill="#e5963c" fill-opacity=".14"/>
     ${points.map(([x,y])=>`<circle cx="${x}" cy="${y}" r="7" fill="#143f71" stroke="white" stroke-width="3"/>`).join('')}
   </svg>`;
 }

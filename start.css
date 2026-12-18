@@ -1,5 +1,6 @@
 /* Keep home separate from the figure editor and its print layout. */
 button.brand { justify-content:flex-start; text-align:left; border:0; border-radius:0 }
+button.brand:hover {background:none}
 body:not(.starting) .startOnly,
 .starting :is(main,header nav,#save,#export) {display:none}
 .starting header {padding-block:0;min-height:60px}
