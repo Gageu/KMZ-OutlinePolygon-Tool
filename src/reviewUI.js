@@ -13,7 +13,7 @@ const guidance = {
   sepa: ['Official checklist · WAC 197-11-960', 'https://app.leg.wa.gov/wac/default.aspx?cite=197-11-960'],
 };
 
-export function reviewUI({ esc, options, notify, download, refresh, work, side, getData, changed }) {
+export function reviewUI({ esc, options, notify, download, refresh, work, side, getData, changed, intro }) {
   let group = 0;
   function outline() {
     const { p } = getData(),
@@ -70,6 +70,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       );
     return (
       head +
+      (intro?.() || '') +
       tasks
         .map(([key, label, question, kinds]) => {
           const item = record(r, key);

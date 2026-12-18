@@ -117,6 +117,7 @@ const reviews = reviewUI({
   changed: () => {
     dirty = true;
   },
+  intro: () => reviewGuide(),
 });
 function loadProject(data, art = {}) {
   reviews.reset();
@@ -836,6 +837,34 @@ function screeningGuide() {
       },
     ],
     'Results for every reference layer appear here once these steps are done, including hidden layers.',
+  );
+}
+function reviewGuide() {
+  const r = p.review;
+  if (Object.entries(r.records).some(([k, v]) => k.startsWith(r.path + '_') && v.text.trim())) return '';
+  return guide(
+    'How this worksheet works',
+    [
+      {
+        done: !!result && p.layers.length > 0,
+        title: 'Screen the site first',
+        text: 'Prompts about wetlands, habitat, floodplains and other mapped resources then list the matching layers with a <b>Cite layer</b> button.',
+        actions: btn('data-page="screen"', 'Screening', 'scan'),
+      },
+      {
+        title: 'Answer each prompt',
+        text: 'Record a response and its evidence, then set the status. An item counts as reviewed once it has a response and is marked Reviewed or Not applicable.',
+      },
+      {
+        title: 'Assign follow-ups',
+        text: 'Mark an item Follow-up and add who and when. <b>Open items</b> lists everything outstanding and exports it to CSV.',
+      },
+      {
+        title: 'Use it in a report',
+        text: '<b>Word draft</b> exports this worksheet alone. <b>Add to document</b> links it to your draft in Documents.',
+      },
+    ],
+    'This guide hides once the worksheet has a response. Change the review process at any time. Each process keeps its own answers.',
   );
 }
 function docsGuide() {
