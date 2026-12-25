@@ -139,8 +139,12 @@ small,
   width: 170px;
 }
 #jump {
-  width: min(34vw, 460px);
+  flex: 1 1 170px;
+  max-width: 460px;
   font-weight: 600;
+}
+#paneView {
+  width: 144px;
 }
 #prev svg {
   transform: rotate(180deg);
@@ -156,8 +160,23 @@ small,
   padding-left: 10px;
 }
 #compare {
+  --review-width: 308px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 308px;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) var(--review-width);
+}
+#compare:not([data-view="side"]) {
+  grid-template-columns: minmax(0, 1fr) var(--review-width);
+}
+#compare[data-view="stack"] {
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+#compare[data-view="stack"] #review {
+  grid-column: 2;
+  grid-row: 1 / -1;
+}
+#compare[data-view="stack"] .paneHead {
+  height: 36px;
+  border-top: 1px solid var(--line);
 }
 .pane {
   border-right: 1px solid #cfdada;
@@ -496,7 +515,7 @@ dialog label {
 }
 @media (max-width: 1080px) {
   #compare {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 272px;
+    --review-width: 272px;
   }
   #details,
   #decision {
@@ -510,9 +529,19 @@ dialog label {
   .zoom {
     margin-left: auto;
   }
-  #saved,
   header .brand {
     display: none;
+  }
+  header {
+    gap: 8px;
+    padding-inline: 12px;
+  }
+  header .actions {
+    flex-wrap: wrap;
+    justify-content: end;
+  }
+  #saved {
+    margin-right: 4px;
   }
   #welcome {
     grid-template-columns: 1fr 35%;
@@ -534,18 +563,38 @@ dialog label {
     margin: 40px auto;
   }
   #jump {
-    flex: 1;
+    flex: 1 1 calc(100% - 96px);
+    max-width: none;
   }
   #filter {
     width: 100%;
   }
   .pane {
-    height: 70vh;
+    height: 70dvh;
+  }
+  #compare[data-view="stack"] .pane {
+    height: 46dvh;
   }
   .zoom {
-    margin: auto;
+    margin: 0 0 0 auto;
   }
   #queue {
     padding: 8px;
+  }
+}
+@media (max-width: 490px) {
+  header .actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+  header .actions button {
+    font-size: 13px;
+    padding-inline: 6px;
+  }
+  #saved {
+    margin: 0;
+  }
+  #open svg {
+    display: none;
   }
 }

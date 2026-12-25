@@ -671,6 +671,7 @@ async function preview(s, id) {
 
     const drawPage = (pageNum, retry = false) => {
       const index = pageNum - 1;
+      if (pageStates[index] === 'loading') return renderChain;
       if (closed || id !== view || pageStates[index] !== (retry ? 'failed' : 'waiting')) return;
       const holder = holders[index];
       pageStates[index] = 'loading';
@@ -1180,6 +1181,7 @@ $('#parts').onclick = (e) => {
   if (!part) return;
 
   if (e.target.closest('.partJump')) {
+    showOriginal();
     scrollToScanPage(scanPage, 0.05);
     return;
   }
@@ -1409,7 +1411,7 @@ function entries() {
       '" data-id="' +
       i +
       '">' +
-      '<button class="locate" title="Show scan and digital copy">' +
+      '<button class="locate" aria-pressed="' + !!isActive + '" title="Show scan and digital copy">' +
       icon('scan') +
       esc(title) +
       '</button>' +
@@ -1731,7 +1733,7 @@ $('#marks').oninput = (e) => {
   const idx = +entryEl.dataset.id;
   const target = getMarkList(current, partKey);
   if (!target?.marks[idx]) return;
-  active = { partKey, index: idx };
+  selectMark(partKey, idx);
   target.marks[idx][field] = ['first', 'last', 'startPct', 'endPct'].includes(field)
     ? Number(e.target.value)
     : e.target.value;
@@ -1739,20 +1741,51 @@ $('#marks').oninput = (e) => {
   edit();
 };
 
+// A narrow window fits two readable pages vertically. Let reviewers give
+// either document the whole space without losing their place in the queue.
+const paneView = $('#paneView');
+const narrow = matchMedia('(max-width: 1200px)');
+const mobile = matchMedia('(max-width: 780px)');
+function setView(mode) {
+  paneView.value = mode;
+  $('#compare').dataset.view = mode;
+  $('#source').parentElement.hidden = mode === 'copy';
+  $('#draft').parentElement.hidden = mode === 'scan';
+  revealAssignment();
+}
+function fitPanes() {
+  paneView.options[0].disabled = mobile.matches;
+  if (!['scan', 'copy'].includes(paneView.value)) setView(narrow.matches ? 'stack' : 'side');
+}
+function showOriginal() {
+  if (paneView.value === 'copy') setView('scan');
+}
+paneView.onchange = () => setView(paneView.value);
+narrow.onchange = mobile.onchange = fitPanes;
+window.addEventListener('resize', revealAssignment);
+fitPanes();
+
 function scrollToScanPage(pageNum, center = 0.2) {
-  const page = $('#source').children[pageNum - 1];
-  if (!page) return;
-  ensureScanPage?.(pageNum);
   const area = $('#source');
-  area.scrollTop +=
-    page.getBoundingClientRect().top -
-    area.getBoundingClientRect().top +
-    page.clientHeight * center -
-    area.clientHeight / 2;
-  area.scrollLeft = area.scrollWidth;
+  const page = area.children[pageNum - 1];
+  if (!page) return;
+  const selected = active;
+  function position() {
+    if (!page.isConnected || selected !== active) return;
+    area.scrollTop +=
+      page.getBoundingClientRect().top -
+      area.getBoundingClientRect().top +
+      page.clientHeight * center -
+      area.clientHeight / 2;
+    area.scrollLeft = area.scrollWidth;
+  }
+  position();
+  // Lazy pages grow from a placeholder to their actual scanned dimensions.
+  ensureScanPage?.(pageNum)?.then(position);
 }
 
 $('#showScanPage').onclick = () => {
+  showOriginal();
   const pageNum = current.failedPage || current.pendingPage;
   const holder = $('#source').children[pageNum - 1];
   if (!holder) return;
@@ -1762,26 +1795,48 @@ $('#showScanPage').onclick = () => {
   target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 };
 
-function locate(partKey, i) {
+function revealAssignment() {
+  if (!active) return;
+  const { partKey, index } = active;
   const target = getMarkList(current, partKey);
-  const m = target?.marks[i];
-  if (!m) return;
-  active = { partKey, index: i };
-  entries();
-  digital();
-  const entryEl = $('#marks .entry[data-part="' + partKey + '"][data-id="' + i + '"]');
-  entryEl?.scrollIntoView({ block: 'nearest' });
-  if (target.kind === 'pdf') {
-    $('#draft [data-sheet-part="' + partKey + '"]')?.scrollIntoView({ block: 'center' });
-    const scanPage = m.page || target.part?.scanPage;
-    if (scanPage) scrollToScanPage(scanPage, m.center ?? (m.startPct + m.endPct) / 200);
-  } else {
-    $('#draft [data-part="' + partKey + '"][data-row="' + m.first + '"]')?.scrollIntoView({
-      block: 'center',
-    });
-    const scanPage = m.page || target.part?.scanPage;
-    if (scanPage) scrollToScanPage(scanPage, m.center ?? 0.35);
+  const mark = target?.marks[index];
+  if (!mark) return;
+  const scanPage = mark.page || target.part?.scanPage;
+  const middle = target.kind === 'pdf' ? (mark.startPct + mark.endPct) / 200 : 0.35;
+  if (scanPage && $('#source').clientWidth) scrollToScanPage(scanPage, mark.center ?? middle);
+
+  // Center the printed label, including on PDF attachments. A line can be
+  // wider than the pane when zoomed, so preserve the right margin first.
+  const area = $('#draft');
+  if (!area.clientWidth) return;
+  const part = '[data-part="' + partKey + '"]';
+  const label = area.querySelector(part + '[data-index="' + index + '"] text');
+  const anchor = label || area.querySelector(part + '[data-row="' + mark.first + '"]');
+  if (anchor) {
+    const rect = anchor.getBoundingClientRect();
+    const box = area.getBoundingClientRect();
+    area.scrollTop += rect.top + rect.height / 2 - box.top - area.clientHeight / 2;
+    area.scrollLeft += rect.right + 24 - box.left - area.clientWidth;
   }
+}
+
+function selectMark(partKey, i) {
+  active = { partKey, index: i };
+  for (const entry of document.querySelectorAll('#marks .entry')) {
+    const selected = entry.dataset.part === partKey && +entry.dataset.id === i;
+    entry.classList.toggle('active', selected);
+    entry.querySelector('.locate').setAttribute('aria-pressed', String(selected));
+  }
+}
+
+function locate(partKey, i) {
+  if (!getMarkList(current, partKey)?.marks[i]) return;
+  selectMark(partKey, i);
+  $('#marks .entry.active')?.scrollIntoView({ block: 'nearest' });
+  digital();
+  revealAssignment();
+  if (mobile.matches && !document.activeElement.matches(':focus-visible'))
+    $('#compare').scrollIntoView({ block: 'start' });
 }
 
 $('#marks').onclick = (e) => {
@@ -1912,6 +1967,7 @@ for (const [id, delta] of [
     zoom = delta ? Math.min(250, Math.max(75, zoom + delta)) : 100;
     document.body.style.setProperty('--zoom', zoom + '%');
     $('#fit').textContent = zoom + '%';
+    revealAssignment();
   };
 
 $('#approve').onclick = () => {
