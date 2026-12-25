@@ -26,6 +26,7 @@ export function createProject(data = {}) {
     sites: true,
     outline: true,
     labels: false,
+    names: false,
     ghost: false,
     excluded: false,
     figure: {
@@ -97,6 +98,7 @@ export function readProject(data) {
       throw Error('Invalid layer extent.');
     if (typeof l.name !== 'string' || typeof l.source !== 'string' || !Object.hasOwn(colors, l.kind))
       throw Error('Invalid reference layer.');
+    if (l.color !== undefined && !/^#[0-9a-f]{6}$/i.test(l.color)) throw Error('Invalid layer color.');
     l.features.forEach(validateFeature);
   }
   return createProject({

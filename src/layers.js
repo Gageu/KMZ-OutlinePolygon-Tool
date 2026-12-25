@@ -19,6 +19,18 @@ export const colors = {
   other: '#b56b10',
 };
 
+// A layer keeps its category color unless the user picks another one.
+export const layerColor = (l) => l.color || colors[l.kind];
+// Final and proposed habitat are separate layers in one category.
+const serviceColors = { proposed: '#b5487f' };
+// Which legend symbol describes a set of features.
+export function symbolOf(features) {
+  const has = (...types) => features.some((f) => types.includes(f.type));
+  if (has('polygon', 'overlay')) return 'area';
+  if (has('line')) return has('point') ? 'route' : 'line';
+  return 'point';
+}
+
 export function point(coords, name) {
   return {
     name,
@@ -256,6 +268,7 @@ export function serviceLayer(id, bounds, data, filename = '') {
     features,
     bounds,
     service: id,
+    ...(serviceColors[id] && { color: serviceColors[id] }),
     source: [
       owner,
       url,

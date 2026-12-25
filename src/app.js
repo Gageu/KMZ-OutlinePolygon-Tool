@@ -9,7 +9,7 @@ import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { SAMPLES } from './samples.js';
 import { icon } from './icons.js';
 import { example, trailExample } from './example.js';
-import { readLayer, services, colors, point, assess } from './layers.js';
+import { readLayer, services, colors, point, assess, layerColor, symbolOf } from './layers.js';
 import { categories, portals, coverageWarning, covers, guessCategory } from './catalog.js';
 import { products, legacy } from './cells.js';
 import { areaPicker } from './areaPicker.js';
@@ -270,6 +270,7 @@ function figure() {
     convexGhostWgs84: result?.convexRingWgs84,
     showConvexGhost: p.ghost,
     showVertexNumbers: p.labels,
+    showNames: p.names,
     showExcluded: p.excluded,
     unitSystem: p.units,
   });
@@ -345,11 +346,11 @@ function mapGuide() {
   }[id];
   bar.innerHTML = `<p><strong>${title}</strong> ${text}</p><div class="actions">${actions}<button type="button" data-act="hideGuide" aria-label="Hide this tip">${icon('x')}</button></div>`;
 }
-function swatch(kind) {
-  return `<span class="swatch ${kind}" style="--ink:${colors[kind] || 'inherit'}"></span>`;
-}
-function row(kind, label, visible, edit, key, count = '') {
-  return `<div class="layer ${visible ? '' : 'muted'}"><button data-act="${edit}">${swatch(kind)}<span>${esc(label)}</span>${count !== '' ? `<small>${count}</small>` : ''}</button>
+const swatch = (symbol, color = 'inherit', extra = '') =>
+  `<span class="swatch ${symbol} ${extra}" style="--ink:${color}"></span>`;
+const layerSwatch = (l) => swatch(l.features.length ? symbolOf(l.features) : 'area', layerColor(l));
+function row(mark, label, visible, edit, key, count = '') {
+  return `<div class="layer ${visible ? '' : 'muted'}"><button data-act="${edit}">${mark}<span>${esc(label)}</span>${count !== '' ? `<small>${count}</small>` : ''}</button>
     <button aria-label="${visible ? 'Hide' : 'Show'} ${esc(label)}" data-act="toggle:${key}">${icon(visible ? 'eye' : 'off')}</button>
     <button aria-label="Options for ${esc(label)}" data-act="${edit}">${icon('more')}</button></div>`;
 }
@@ -384,9 +385,9 @@ function drawInspector() {
   const site = map.includedFeatures;
   if (tab === 'layers') {
     panel.innerHTML = `<h3>Project layers</h3>
-      ${row('outline', 'Project boundary', p.outline, 'boundary', 'outline')}
+      ${row(swatch('outline'), 'Project boundary', p.outline, 'boundary', 'outline')}
       ${row(
-        'site',
+        swatch(symbolOf(site), 'var(--site)', 'site'),
         site.every((f) => f.type === 'point') ? 'Points of interest' : 'Project features',
         p.sites,
         'features',
@@ -394,7 +395,7 @@ function drawInspector() {
         site.reduce((n, f) => n + (f.points.length || 1), 0),
       )}
       <hr><h3>Reference layers</h3>
-      ${p.layers.map((l, i) => row(l.kind, l.name, l.visible, 'layer:' + i, i)).join('')}
+      ${p.layers.map((l, i) => row(layerSwatch(l), l.name, l.visible, 'layer:' + i, i)).join('')}
       <button class="outline wide add" data-act="add">${icon('plus')}Add layer</button>
       <button class="outline wide areasLink" data-act="areas">${icon('download')}Download map areas</button>`;
     return;
@@ -406,7 +407,7 @@ function drawInspector() {
     <label>Units<select data-setting="units">${options({ imperial: 'Feet & acres', metric: 'Meters & hectares' }, p.units)}</select></label>
     <div id="boundaryResult" role="status">${boundaryResult()}</div>
     ${action('features', 'Filter project features', 'layers')}
-    ${check('labels', 'Number vertices', p.labels)}${check('ghost', 'Compare convex outline', p.ghost)}${check('excluded', 'Show excluded features', p.excluded)}
+    ${check('names', 'Label project features', p.names)}${check('labels', 'Number vertices', p.labels)}${check('ghost', 'Compare convex outline', p.ghost)}${check('excluded', 'Show excluded features', p.excluded)}
     <button class="outline wide" data-act="shape" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
 }
 function navigate(next) {
@@ -471,15 +472,22 @@ function filters() {
   );
 }
 function editLayer(i) {
-  const l = p.layers[i] || { name: '', kind: 'wetland', source: '' };
+  const l = p.layers[i],
+    shown = layerColor(l);
   dialog(
     'Layer details',
     `${field('name', 'Layer name', l.name, 'required maxlength="65"')}
-    <label>Category<select name="kind">${options(categories, l.kind)}</select></label>
+    <div class="pair"><label>Category<select name="kind">${options(categories, l.kind)}</select></label>
+    ${field('color', 'Color', shown, 'type="color"')}</div>
     ${field('source', 'Source and date', l.source, 'required')}
+    <div class="actions order"><button type="button" class="outline" data-act="raise:${i}" ${i ? '' : 'disabled'}>↑ Move up</button>
+    <button type="button" class="outline" data-act="lower:${i}" ${i < p.layers.length - 1 ? '' : 'disabled'}>↓ Move down</button><span class="fine">Lower layers draw on top.</span></div>
     ${action('remove:' + i, 'Remove layer', 'x')}`,
-    (data) => {
+    ({ color, ...data }) => {
       Object.assign(l, data);
+      // An untouched color follows the category.
+      if (color !== shown) l.color = color;
+      if (l.color === colors[l.kind]) delete l.color;
       changed('edit layer details');
       render();
     },
@@ -1180,7 +1188,7 @@ function screening() {
           count = focus.length + close.length;
         const portal = portals[l.kind];
         return `<section class="block">
-        <div class="line"><h2>${swatch(l.kind)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.ringWgs84, p.searchMeters) ? 'Check extent' : 'No mapped match'}</strong></div>
+        <div class="line"><h2>${layerSwatch(l)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.ringWgs84, p.searchMeters) ? 'Check extent' : 'No mapped match'}</strong></div>
         <p class="fine">${esc(l.source)}</p><p class="${coverageWarning(l, result?.ringWgs84, p.searchMeters) ? 'warning' : ''}">${esc(summary(p, i, result, hits, near))}</p>
         <div class="findings">${focus
           .slice(0, 30)
@@ -1368,6 +1376,15 @@ async function act(id) {
       notify('Removed ' + p.layers.splice(i, 1)[0].name, true);
       refresh();
       break;
+    case 'raise':
+    case 'lower': {
+      const j = i + (key === 'raise' ? -1 : 1);
+      [p.layers[i], p.layers[j]] = [p.layers[j], p.layers[i]];
+      changed('reorder layers');
+      refresh();
+      editLayer(j);
+      break;
+    }
     case 'toggle':
       if (Number.isInteger(i)) p.layers[i].visible = !p.layers[i].visible;
       else p[arg] = !p[arg];
@@ -1663,7 +1680,7 @@ document.addEventListener('change', ({ target: t }) => {
     settling = false;
     letGo();
   });
-  if (['ghost', 'labels', 'excluded'].includes(key)) render();
+  if (['ghost', 'labels', 'excluded', 'names'].includes(key)) render();
   else compute(false, geometry);
 });
 document.addEventListener('pointerdown', (e) => (pressing = !!e.target.closest('button,a')), true);

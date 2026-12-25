@@ -343,15 +343,6 @@ h3 {
   border: 2px solid #e35822;
   background: #fff0e7;
 }
-.swatch.site {
-  border: 3px solid #fff;
-  box-shadow: 0 0 0 1px #d0dbe7;
-  border-radius: 50%;
-  width: 16px;
-  height: 16px;
-  background: #143f71;
-  margin-inline: 1px;
-}
 hr {
   border: 0;
   border-top: 1px solid var(--line);
@@ -1050,6 +1041,37 @@ aside {
     width: min(calc(100vw - 32px), calc(var(--ratio) * (83vw - 20px))) !important;
   }
 }
-.swatch.site {
-  background: var(--site, #143f71);
+.swatch.line,
+.swatch.route {
+  height: 3px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--ink);
+}
+.swatch.route {
+  height: 11px;
+  background:
+    radial-gradient(circle, var(--ink) 0 4.5px, transparent 5px),
+    linear-gradient(var(--ink), var(--ink)) center/100% 3px no-repeat;
+}
+.swatch.point {
+  width: 13px;
+  height: 13px;
+  margin-inline: 2.5px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--ink);
+}
+.swatch.site.area {
+  border-width: 2.5px;
+  background: color-mix(in srgb, var(--ink) 10%, white);
+}
+input[type='color'] {
+  height: 40px;
+  padding: 4px;
+  cursor: pointer;
+}
+.order {
+  margin: 14px 0 6px;
+  flex-wrap: wrap;
 }

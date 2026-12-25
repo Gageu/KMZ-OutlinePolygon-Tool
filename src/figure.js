@@ -1,6 +1,6 @@
 import { credit as offlineCredit } from './cells.js';
 import { rectangle, drawFrame } from './frames.js';
-import { colors, services } from './layers.js';
+import { layerColor, services, symbolOf } from './layers.js';
 import { hatch } from './mapCanvas.js';
 
 export const formats = {
@@ -16,9 +16,16 @@ export function renderSheet(page, map, p, images = {}) {
   if (p.sites && map.includedFeatures.length)
     entries.push([
       map.includedFeatures.every((f) => f.type === 'point') ? 'Points of interest' : 'Project features',
-      'site',
+      symbolOf(map.includedFeatures),
+      { color: map.siteColor, fill: map.siteColor + '18', width: 3 },
     ]);
-  for (const l of p.layers) if (l.visible) entries.push([l.name, l.kind]);
+  for (const l of p.layers)
+    if (l.visible)
+      entries.push([
+        l.name,
+        l.features.length ? symbolOf(l.features) : 'area',
+        { color: layerColor(l), width: 1.7 },
+      ]);
   if (map.showExcluded && map.excludedFeatures.length) entries.push(['Excluded features', 'excluded']);
   if (map.showConvexGhost && map.convexGhostWgs84) entries.push(['Convex outline', 'ghost']);
   const frame = p.figure.frame;
@@ -57,7 +64,7 @@ export function renderSheet(page, map, p, images = {}) {
   function legend(left, top, width, height, cols, size) {
     const colW = width / cols;
     const rows = Math.ceil(entries.length / cols);
-    entries.forEach(([name, kind], i) => {
+    entries.forEach(([name, kind, style], i) => {
       const x = left + colW * Math.floor(i / rows);
       const gap = Math.min(31, height / rows);
       const y = top + height / 2 + ((i % rows) - (rows - 1) / 2) * gap;
@@ -65,15 +72,26 @@ export function renderSheet(page, map, p, images = {}) {
       c.translate(x, y);
       const scale = Math.min(1, gap / 23, colW / 85);
       c.scale(scale, scale);
-      if (kind === 'site') {
-        c.fillStyle = map.siteColor;
+      c.strokeStyle = style?.color || (kind === 'outline' ? '#df4e13' : '#748087');
+      if (kind === 'line' || kind === 'route') {
+        c.lineWidth = Math.max(2.4, style.width);
         c.beginPath();
-        c.arc(12, 0, 7, 0, 2 * Math.PI);
+        c.moveTo(0, 0);
+        c.lineTo(24, 0);
+        c.stroke();
+      }
+      if (kind === 'point' || kind === 'route') {
+        c.fillStyle = style.color;
+        c.beginPath();
+        c.arc(12, 0, kind === 'point' ? 7 : 5.5, 0, 2 * Math.PI);
         c.fill();
-      } else {
-        c.strokeStyle = colors[kind] || (kind === 'outline' ? '#df4e13' : '#748087');
-        c.fillStyle = colors[kind] ? hatch(c, colors[kind]) : kind === 'outline' ? '#ff742329' : '#ffffff';
-        c.lineWidth = kind === 'outline' ? 3 : 1.4;
+      } else if (kind !== 'line') {
+        c.fillStyle = style
+          ? style.fill || hatch(c, style.color)
+          : kind === 'outline'
+            ? '#ff742329'
+            : '#ffffff';
+        c.lineWidth = kind === 'outline' ? 3 : style?.width || 1.4;
         c.fillRect(0, -8, 24, 16);
         if (kind === 'ghost') c.setLineDash([4, 3]);
         c.strokeRect(0, -8, 24, 16);
