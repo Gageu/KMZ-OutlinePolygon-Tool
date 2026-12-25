@@ -14,6 +14,7 @@ import {
   referenceLayers,
   leftOut,
   includeOmitted,
+  numbered,
   services,
   colors,
   point,
@@ -528,6 +529,8 @@ function editLayer(i) {
     <button type="button" class="outline" data-act="lower:${i}">↓ Move down</button><span class="fine"><span role="status"></span> Lower layers draw on top.</span></div>
     ${action('remove:' + i, 'Remove layer', 'x')}`,
     ({ color, ...data }) => {
+      // The field joins the lines of a source with several map cells.
+      if (data.source === l.source.replace(/[\r\n]/g, '')) delete data.source;
       Object.assign(l, data);
       // An untouched color follows the category.
       if (color !== shown) l.color = color;
@@ -721,6 +724,7 @@ async function addFiles(files, role) {
           p.foldersOff = p.foldersOff.filter((id) => !off.includes(id));
           warnings.push(`Folder turned back on: ${off.join(', ')}.`);
         }
+        warnings.push(...parsed.warnings);
       } else {
         const room = 12 - p.layers.length;
         if (room < 1) throw Error('A sheet holds 12 reference layers. Remove one first.');
@@ -729,11 +733,10 @@ async function addFiles(files, role) {
           throw Error(
             `This ZIP has ${found.layers.length} shapefiles, but a sheet holds 12 reference layers and has room for ${room} more. Remove some layers or split the ZIP.`,
           );
-        p.layers.push(...found.layers);
+        for (const l of found.layers) p.layers.push(numbered(l, p.layers));
         warnings.push(...found.warnings);
       }
       added++;
-      warnings.push(...parsed.warnings);
     } catch (e) {
       failed.push([file.name, e.message]);
     }
@@ -925,7 +928,7 @@ async function importData(file, role) {
       }
       return;
     }
-    const parsed = await readLayer(file);
+    const { parts, partLimits, ...parsed } = await readLayer(file);
     const name = file.name.replace(/\.[^.]+$/, '').replaceAll('_', ' ');
     if (canReplace()) {
       const types = parsed.features.some((f) => ['polygon', 'line'].includes(f.type))

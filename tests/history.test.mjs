@@ -44,6 +44,9 @@ test('snapshots share imported geometry and tiles instead of copying them', () =
   assert.equal(copy.offline.topo.tiles, p.offline.topo.tiles);
   assert.notEqual(copy.features, p.features);
   assert.equal(copy.features[0], p.features[0]);
+  p.layers[0].omitted = [point([-121.8, 47.5], 'Off')];
+  assert.equal(copyProject(p).layers[0].omitted[0], p.layers[0].omitted[0]);
+  assert.notEqual(copyProject(p).layers[0].omitted, p.layers[0].omitted);
   assert.notEqual(copy.layers[0], p.layers[0]);
   assert.notEqual(copy.doc.sections[0], p.doc.sections[0]);
 });

@@ -43,24 +43,24 @@ function review() {
     records: {
       sepa_lead: item(
         'pending',
-        'Proposal: reconnect a former side channel and replant the floodplain within the review boundary. Expected decisions include a local shoreline permit, a state hydraulic approval and a federal wetland permit. Confirm the lead agency, its current SEPA procedures and whether any exemption applies.',
+        'Proposal: reconnect a former side channel and replant the floodplain within the review area. Expected decisions include a local shoreline permit, a state hydraulic approval and a federal wetland permit. Confirm the lead agency, its current SEPA procedures and whether any exemption applies.',
         'Fictional scoping notes',
         'Project manager',
         14,
       ),
       sepa_description: item(
         'ready',
-        'Excavate a side channel about 1,800 feet long, place large wood at the eight site points and replant disturbed areas with native vegetation. The review boundary adds a 420-foot construction buffer, so it is larger than the work footprint.',
+        'Excavate a side channel about 1,800 feet long, place large wood at the eight site points and replant disturbed areas with native vegetation. The review area adds a 420-foot construction buffer, so it is larger than the work footprint.',
         'Illustrative site plan, sheet 1',
       ),
       sepa_sepa_water: item(
         'ready',
-        'Screening shows the review boundary overlaps one illustrative wetland around Site 2. The hidden flood zone layer shows no mapped overlap, which does not establish absence. In-water work would follow permit work windows. Measures: work-area isolation, erosion control and turbidity monitoring.',
+        'Screening shows the review area overlaps one illustrative wetland around Site 2. The hidden flood zone layer shows no mapped overlap, which does not establish absence. In-water work would follow permit work windows. Measures: work-area isolation, erosion control and turbidity monitoring.',
         'Screening · Wetlands and Flood zones layers',
       ),
       sepa_sepa_plants: item(
         'pending',
-        'The illustrative wetland and habitat polygons overlap the review boundary. A wetland delineation and vegetation survey are needed before estimating clearing or replanting areas.',
+        'The illustrative wetland and habitat polygons overlap the review area. A wetland delineation and vegetation survey are needed before estimating clearing or replanting areas.',
         'Screening · Wetlands and Wildlife habitat layers',
         'Project biologist',
         21,

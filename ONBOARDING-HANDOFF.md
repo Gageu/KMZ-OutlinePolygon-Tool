@@ -35,14 +35,11 @@ The intended flow is start or open a project, choose a task, then learn in conte
    - From a ranked list of ideas on 2026-12-24: NEPA prompts and links for the December 2026 amendments, SEPA exemptions in the statute, flood and wetland map links, a note and an include button for features switched off in a KML, paged downloads for busy cells, one name (**Review area**) for the buffered polygon, checks for out-of-date citations, Word and print copies without tracking details, and a message when the app cannot start. A NEPA practitioner should read the new prompts. `lawChecked` in `src/resources.js` holds the date the law was last checked. Change it only after checking again.
 6. Still open: test Save and Open with the real Chrome or Edge file windows, which were only checked with stand-ins, and try the map with a screen reader. The scale bar can cover feature labels beside it. Next ideas from the same list, most useful first: the lettered SEPA checklist questions, showing a screening match on the map, drawing a site outline, an assignment list from Comments, retrying failed map tiles, and high contrast support.
 
-7. **Start here next time.** Paused on 2026-12-24 with no fixes made for these review findings on `de5f266`, `f2ebeaa` and `88d7dfe`. Three reviewers reproduced or quoted them, but the planned second check did not run. Fix them before pushing.
-   - High, found twice: two layers with the same name and source overwrite each other's citation, and **Update citation** can insert the wrong layer's result (`cite` and `staleCitations` in `src/evidence.js`). Give repeated imports distinct names in `addFiles`, and never replace automatically when two layers share a first line.
-   - Medium: citations are matched inside other text, so a layer whose name ends another layer's name can rewrite its citation. Match only at the start of a line.
-   - Medium, found twice: `omitted` features are copied in full at every undo step. Share them in `src/history.js` the way `features` are.
-   - Medium: records without coordinates are skipped with no note (`geoFeatures` in `src/layers.js`). Count them in the layer's `limits`.
-   - Medium, found twice: **Apply** in Layer details removes line breaks from the source of a multi-cell download, which marks its citations as renamed. Keep the stored source when the field was not edited.
-   - Medium: the engagement prompt in `src/workflows.js` omits the brief purpose and need statement that sponsors also submit, and that the 20 pages include citations and appendices.
-   - Low: the alternatives prompt should exempt no action from the purpose and goals test. **Cite layer** without a verified boundary replaces a good citation. A note typed in the evidence box and also added to the layer notes is duplicated by an update. Import warnings appear twice in the message. The out-of-date notice for multi-cell layers shows a source address first. Ctrl+Z right after **Update citation** does nothing, because focus is in the text field. `src/example.js` still says "review boundary" in four places.
+7. The three-reviewer findings on `de5f266`, `f2ebeaa` and `88d7dfe` are fixed, with tests in `tests/citations.test.mjs`, `tests/imports.test.mjs` and `tests/history.test.mjs`. The two legal findings were checked against the compiled act. How it works now:
+   - Repeated imports are numbered (`numbered` in `src/layers.js`). If two layers still share a name and source, citations are never replaced automatically and the prompt asks for a check by hand.
+   - `place` in `src/evidence.js` finds a citation and skips lines that belong to a layer with a longer name.
+   - Records without a location are counted in the layer's `limits`, for each shapefile in a ZIP.
+   - **Cite layer** needs a verified boundary.
 
 There is no autosave on purpose, because project files are sensitive and nothing about them is stored in the browser.
 

@@ -34,17 +34,20 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
         .map(([key, label]) => ({ group, key, label, count: stale(record(r, key, path)).length }))
         .filter(({ count }) => count),
     );
+  // These need a person to decide, so they have no update button.
+  const byHand = {
+    gone: 'This layer was renamed, removed or given another source after you cited it.',
+    shared:
+      'Another layer has the same name and source. Give each its own name in Layer details, then correct this citation by hand.',
+  };
   const staleHtml = (item) =>
     stale(item)
       .map(
-        ({ state, name, now }, i) =>
-          `<div class="stale"><p><b>${
-            state === 'gone' ? 'Check this citation' : 'Citation out of date'
-          }</b> · ${esc(name)}<br>${
-            state === 'gone'
-              ? 'This layer was renamed, removed or given another source after you cited it.'
-              : `${state === 'edited' ? 'The cited text was edited, so check it by hand. ' : ''}Now: ${esc(now.split('\n').slice(1).join(' '))}`
-          }</p>${state === 'gone' ? '' : `<button type="button" class="outline" data-update="${i}">${state === 'old' ? 'Update citation' : 'Add current result'}</button>`}</div>`,
+        ({ state, name, shown }, i) =>
+          `<div class="stale"><p><b>${byHand[state] ? 'Check this citation' : 'Citation out of date'}</b> · ${esc(name)}<br>${
+            byHand[state] ||
+            `${state === 'edited' ? 'The cited text was edited, so check it by hand. ' : ''}Now: ${esc(shown)}`
+          }</p>${byHand[state] ? '' : `<button type="button" class="outline" data-update="${i}">${state === 'old' ? 'Update citation' : 'Add current result'}</button>`}</div>`,
       )
       .join('');
   function outline() {
@@ -174,15 +177,23 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       r = p.review,
       m = r.matrix;
     if (layer !== undefined || update !== undefined) {
+      if (!result)
+        return notify('Citing a layer needs a verified boundary. Check the Boundary tab on the Map page.');
       const section = b.closest('section');
       const item = record(r, section.dataset.key);
       const citation =
         update === undefined ? citeLayer(p, +layer, result, hits, near) : stale(item)[+update].now;
-      const replaced = cite(item, citation);
+      const replaced = cite(item, citation, p.layers);
       const source = section.querySelector('[data-entry=source]');
       source.value = item.source;
       section.querySelector('.staleList').innerHTML = staleHtml(item);
-      if (update !== undefined) source.focus();
+      // Focus a button, because Ctrl+Z in the text field would not undo this.
+      if (update !== undefined)
+        (
+          section.querySelector('[data-update]') ||
+          section.querySelector('details[open] [data-cite]') ||
+          section.querySelector('[data-entry=status]')
+        ).focus();
       changed(replaced ? 'update citation' : 'cite layer');
       outline();
       notify(replaced ? 'Updated the citation.' : 'Added a snapshot of the layer citation.');

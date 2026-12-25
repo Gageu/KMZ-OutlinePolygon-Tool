@@ -6,7 +6,7 @@
 const shared = new Set(['tiles', 'cells', 'bounds', 'raster']);
 export function copyProject(value, key) {
   if (value === null || typeof value !== 'object' || shared.has(key)) return value;
-  if (key === 'features') return [...value];
+  if (key === 'features' || key === 'omitted') return [...value];
   if (Array.isArray(value)) return value.map((v) => copyProject(v));
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, copyProject(v, k)]));
 }

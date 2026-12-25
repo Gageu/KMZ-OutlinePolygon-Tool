@@ -79,6 +79,65 @@ test('edited, removed and renamed citations never lose the words someone typed',
   assert.deepEqual(stale(none), []);
 });
 
+test('citations of layers with matching names are kept apart', () => {
+  const { p, item, hits, stale, now } = setup();
+  const none = [[], []];
+  // One layer's name ends the other's.
+  p.layers[1].name = 'Mapped Wetlands';
+  for (const order of [
+    [0, 1],
+    [1, 0],
+  ]) {
+    Object.assign(item, { source: '', cited: [] });
+    for (const i of order) cite(item, now(i), p.layers);
+    cite(item, now(0, none), p.layers);
+    assert.equal(item.source, order.map((i) => now(i, none)).join('\n'));
+    assert.deepEqual(stale(none), []);
+  }
+  Object.assign(item, { source: '', cited: [] });
+  cite(item, now(1), p.layers);
+  cite(item, now(0), p.layers);
+  item.source = now(1);
+  assert.deepEqual(stale(none), []);
+
+  // A citation still counts when someone made it part of a list.
+  item.source = `- ${now(1)}\n- ${now(0)}`;
+  cite(item, now(0, none), p.layers);
+  assert.equal(item.source, `- ${now(1)}\n- ${now(0, none)}`);
+
+  // Two layers with one name and source: add both and never guess which changed.
+  p.layers[1].name = 'Wetlands';
+  Object.assign(item, { source: '', cited: [] });
+  assert.equal(cite(item, now(0), p.layers), false);
+  assert.equal(cite(item, now(1), p.layers), false);
+  assert.equal(item.source, [now(0), now(1)].join('\n'));
+  assert.deepEqual(stale(), []);
+  const changed = staleCitations(item, p, result, none, []);
+  assert.deepEqual(
+    changed.map(({ state, now: next }) => [state, next]),
+    [['shared', undefined]],
+  );
+  assert.equal(hits[0].length, 1);
+});
+
+test('a typed note that is later added to the layer is not repeated', () => {
+  const { p, item, stale, now } = setup();
+  cite(item, now(0));
+  item.source += '\nField check done';
+  p.layers[0].notes = 'Field check done';
+  assert.deepEqual(stale(), []);
+  cite(item, now(0));
+  assert.equal(item.source.split('Field check done').length, 2);
+});
+
+test('an out-of-date citation shows the result without the source lines', () => {
+  const { p, item, now } = setup();
+  p.layers[0].source = 'Cell one\nCell two';
+  cite(item, now(0));
+  const [{ shown }] = staleCitations(item, p, result, [[], []], []);
+  assert.match(shown, /^0 of 2 features/);
+});
+
 test('a clean copy leaves out tracking but still marks unanswered prompts', async () => {
   const p = createProject();
   p.doc.sections = [{ heading: 'Review', kind: 'ea', text: '' }];

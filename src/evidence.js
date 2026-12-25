@@ -51,38 +51,73 @@ export function screeningTable(p, result, hits, near) {
   ];
 }
 
+const title = (layer) => layer.name + ' · ' + layer.source;
 export function citeLayer(p, i, result, hits, near) {
   const l = p.layers[i];
-  return [l.name + ' · ' + l.source, summary(p, i, result, hits, near), l.notes].filter(Boolean).join('\n');
+  return [title(l), summary(p, i, result, hits, near), l.notes].filter(Boolean).join('\n');
 }
 
 // Citations are snapshots. An item keeps a copy of each one it was given, so a
 // changed result can be found, and replaced without touching anyone's own words.
 const heading = (text) => text.split('\n')[0];
+// Where a citation starts in the evidence text, or -1. One layer's name can end
+// another's, so skip lines that hold the citation with the longer name.
+function place(item, text, source = item.source) {
+  const name = heading(text);
+  const longer = (item.cited || []).map(heading).filter((other) => other !== name && other.includes(name));
+  for (let at = source.indexOf(text); at >= 0; at = source.indexOf(text, at + 1)) {
+    const line = source.slice(source.lastIndexOf('\n', at) + 1).split('\n')[0];
+    if (!longer.some((other) => line.includes(other))) return at;
+  }
+  return -1;
+}
+// Layers with the same name and source cannot be told apart in a citation.
+const sharing = (layers, name) => layers.filter((l) => heading(title(l)) === name).length > 1;
+
 export function staleCitations(item, p, result, hits, near) {
   if (!result || !item.cited?.length) return [];
   const current = p.layers.map((_, i) => citeLayer(p, i, result, hits, near));
+  const has = (text) => place(item, text) >= 0;
   return item.cited.flatMap((text) => {
     const name = heading(text);
-    if (current.includes(text) || !item.source.includes(name)) return [];
-    const now = current.filter((c) => heading(c) === name);
-    if (!now.length) return [{ state: 'gone', name, text }];
-    if (item.source.includes(text)) return [{ state: 'old', name, text, now: now[0] }];
+    if (current.includes(text) || !has(name)) return [];
+    const i = current.findIndex((c) => heading(c) === name);
+    if (i < 0) return [{ state: 'gone', name, text }];
+    // Someone may have typed the same note that was added to the layer later.
+    if (current[i].startsWith(text) && has(current[i])) return [];
+    const exact = has(text);
     // Someone edited the text. Leave it alone once the new result is there too.
-    return now.some((c) => item.source.includes(c)) ? [] : [{ state: 'edited', name, text, now: now[0] }];
+    if (!exact && current.some((c) => heading(c) === name && has(c))) return [];
+    if (sharing(p.layers, name)) return [{ state: 'shared', name, text }];
+    const shown = [summary(p, i, result, hits, near), p.layers[i].notes].filter(Boolean).join(' ');
+    return [{ state: exact ? 'old' : 'edited', name, text, now: current[i], shown }];
   });
 }
 // Replace an exact earlier snapshot of the same layer, or add a new line.
-export function cite(item, citation) {
+export function cite(item, citation, layers = []) {
+  const name = heading(citation);
+  const shared = sharing(layers, name);
+  const has = (text) => place(item, text) >= 0;
   const old = (item.cited || []).find(
-    (t) => t !== citation && heading(t) === heading(citation) && item.source.includes(t),
+    (t) =>
+      !shared &&
+      t !== citation &&
+      heading(t) === name &&
+      has(t) &&
+      !(citation.startsWith(t) && has(citation)),
   );
-  const rest = old ? item.source.replace(old, () => '') : item.source;
-  if (rest.includes(citation)) item.source = old ? rest.replace(/^\n+|\n+$/g, '') : rest;
-  else if (old) item.source = item.source.replace(old, () => citation);
-  else item.source = [item.source, citation].filter(Boolean).join('\n');
+  if (old) {
+    const at = place(item, old);
+    const before = item.source.slice(0, at),
+      after = item.source.slice(at + old.length);
+    // The new citation can already be there from an earlier update.
+    item.source =
+      place(item, citation, before + after) >= 0
+        ? (before + after).replace(/^\n+|\n+$/g, '')
+        : before + citation + after;
+  } else if (!has(citation)) item.source = [item.source, citation].filter(Boolean).join('\n');
   item.cited = [
-    ...(item.cited || []).filter((t) => heading(t) !== heading(citation) && item.source.includes(heading(t))),
+    ...(item.cited || []).filter((t) => t !== citation && (shared || heading(t) !== name) && has(heading(t))),
     citation,
   ];
   return !!old;

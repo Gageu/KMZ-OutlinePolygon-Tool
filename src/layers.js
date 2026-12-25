@@ -73,18 +73,25 @@ export function validateFeature(f) {
 
 const empty = (c) => !Array.isArray(c) || !c.length || c.every((x) => Array.isArray(x) && empty(x));
 const labels = ['name', 'title', 'label', 'site_name', 'site name', 'sitename', 'site', 'station', 'id'];
-export function geoFeatures(data) {
+// Records without a location cannot be mapped. The count is added to `limits`.
+export function geoFeatures(data, limits) {
   if (data?.error) throw Error(data.error.message || 'The service returned an error.');
   if (data?.exceededTransferLimit || data?.properties?.exceededTransferLimit)
     throw Error('Server result truncated. Use a smaller local export.');
   if (data?.crs && !/(?:EPSG(?::+|\/0\/)4326|CRS84)$/i.test(data.crs.properties?.name || ''))
     throw Error('Reproject this layer to WGS 84 longitude and latitude before importing.');
   const out = [];
+  let skipped = 0;
   function read(g, props = {}) {
     if (!g) throw Error('Missing GeoJSON geometry.');
     if (g.type === 'FeatureCollection') return g.features.forEach((f) => read(f));
     // GeoJSON allows features without geometry, such as attribute-only records.
-    if (g.type === 'Feature') return g.geometry === null ? undefined : read(g.geometry, g.properties || {});
+    if (g.type === 'Feature') {
+      const before = out.length;
+      if (g.geometry !== null) read(g.geometry, g.properties || {});
+      if (out.length === before) skipped++;
+      return;
+    }
     if (g.type === 'GeometryCollection') return g.geometries.forEach((c) => read(c, props));
     if (typeof g.type !== 'string')
       throw Error('This JSON file is not GeoJSON. Open saved projects with Open saved project.');
@@ -130,6 +137,10 @@ export function geoFeatures(data) {
     out.push(validateFeature(f));
   }
   read(data);
+  if (skipped)
+    limits?.push(
+      `${skipped} ${skipped === 1 ? 'record' : 'records'} without a location ${skipped === 1 ? 'was' : 'were'} skipped.`,
+    );
   return out;
 }
 
@@ -137,6 +148,8 @@ export async function readLayer(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let parsed,
     inventory = '';
+  const limits = [],
+    partLimits = {};
   if (isZipBytes(bytes) && parseZipDirectory(bytes).entries.some((e) => /\.shp$/i.test(e.fileName))) {
     const layers = await shapes(bytes, parseZipDirectory(bytes).entries);
     // Saving a project turns dates into text, so use the same text from the start.
@@ -147,9 +160,13 @@ export async function readLayer(file) {
             ? ''
             : new Date(v - v.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     parsed = {
-      features: layers.flatMap(({ folder, data }) =>
-        geoFeatures(data).map((f) => ({ ...f, folderId: folder })),
-      ),
+      features: layers.flatMap(({ folder, data }) => {
+        const own = [];
+        const features = geoFeatures(data, own).map((f) => ({ ...f, folderId: folder }));
+        limits.push(...own.map((text) => (layers.length > 1 ? `${folder}: ${text}` : text)));
+        if (own.length) partLimits[folder] = own;
+        return features;
+      }),
       parts: layers.map((l) => l.folder),
     };
     inventory = layers.map((l) => l.folder).join(', ');
@@ -160,19 +177,20 @@ export async function readLayer(file) {
   } else {
     const raw = decodeXml(bytes);
     parsed = /\.csv$/i.test(file.name)
-      ? { features: geoFeatures(csvData(raw)) }
+      ? { features: geoFeatures(csvData(raw), limits) }
       : /\.gpx$/i.test(file.name)
-        ? { features: geoFeatures(gpxData(raw)) }
+        ? { features: geoFeatures(gpxData(raw), limits) }
         : raw.trimStart().startsWith('{')
-          ? { features: geoFeatures(JSON.parse(raw)) }
+          ? { features: geoFeatures(JSON.parse(raw), limits) }
           : parseKmlText(raw, file.name);
   }
   if (!parsed.features.length) throw Error('No usable geometries in this file.');
   return {
     features: parsed.features.map(validateFeature),
     parts: parsed.parts || [],
+    partLimits,
     inventory,
-    warnings: parsed.warnings || [],
+    warnings: [...(parsed.warnings || []), ...limits],
   };
 }
 
@@ -196,7 +214,7 @@ export function includeOmitted(layer) {
 
 // Turn an imported file into reference layers. A ZIP with several shapefiles
 // gives one layer each, so that each has its own name, category and source.
-export function referenceLayers({ features, parts = [], warnings: limits = [] }, fileName) {
+export function referenceLayers({ features, parts = [], partLimits = {}, warnings: limits = [] }, fileName) {
   const vectors = features.filter((f) => f.type !== 'overlay');
   const shown = vectors.filter((f) => f.visible);
   const omitted = vectors.filter((f) => !f.visible);
@@ -230,16 +248,28 @@ export function referenceLayers({ features, parts = [], warnings: limits = [] },
   const layers = [];
   for (const path of parts) {
     const own = shown.filter((f) => f.folderId === path);
+    const skipped = partLimits[path] || [];
     if (!own.length) {
-      warnings.push(`${fileName}: ${last(path)} has no features.`);
+      warnings.push([`${fileName}: ${last(path)} has no features.`, ...skipped].join(' '));
       continue;
     }
     // Two folders can hold shapefiles with the same name.
     const repeated = parts.filter((other) => last(other) === last(path)).length > 1;
     const name = (repeated ? path.replaceAll('/', ' · ') : last(path)).replaceAll('_', ' ');
-    layers.push(layer(name, `${path}.shp in ${fileName}`, own));
+    layers.push({
+      ...layer(name, `${path}.shp in ${fileName}`, own),
+      ...(skipped.length && { limits: skipped }),
+    });
+    if (skipped.length) warnings.push(`${fileName}: ${name}: ${skipped.join(' ')}`);
   }
   return { layers, warnings };
+}
+// Citations tell layers apart by name and source, so number a repeated import.
+export function numbered(layer, layers) {
+  let { name } = layer;
+  for (let n = 2; layers.some((l) => l.name === name && l.source === layer.source); n++)
+    name = `${layer.name} (${n})`;
+  return { ...layer, name };
 }
 
 // Test both directions of containment as well as edge contact. Holes exclude
@@ -377,7 +407,8 @@ async function allPages(first, get) {
 }
 export function serviceLayer(id, bounds, data, filename = '') {
   const [name, url, kind, owner] = services[id];
-  const features = geoFeatures(data);
+  const limits = [];
+  const features = geoFeatures(data, limits);
   if (data.type !== 'FeatureCollection')
     throw Error('Select the original GeoJSON feature collection from this query.');
   return {
@@ -387,6 +418,7 @@ export function serviceLayer(id, bounds, data, filename = '') {
     features,
     bounds,
     service: id,
+    ...(limits.length && { limits }),
     ...(serviceColors[id] && { color: serviceColors[id] }),
     source: [
       owner,

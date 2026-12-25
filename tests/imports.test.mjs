@@ -6,6 +6,7 @@ import {
   readLayer,
   referenceLayers,
   includeOmitted,
+  numbered,
   leftOut,
   requestLayer,
   screen,
@@ -220,6 +221,49 @@ test('one empty record does not stop a GeoJSON import', async () => {
       1,
     );
   await assert.rejects(readLayer(file('Site.json', '{"version":1,"features":[{"id":1}]}')), /not GeoJSON/);
+});
+
+test('records without a location are counted and repeated imports are numbered', async () => {
+  const well = {
+    type: 'Feature',
+    properties: { name: 'Well' },
+    geometry: { type: 'Point', coordinates: [-121.81, 47.53] },
+  };
+  const blank = { type: 'Feature', properties: {}, geometry: null };
+  const empty = { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [] } };
+  const read = async (...features) => {
+    const parsed = await readLayer(
+      file('wells.geojson', JSON.stringify({ type: 'FeatureCollection', features })),
+    );
+    return referenceLayers(parsed, 'wells.geojson');
+  };
+  const { layers, warnings } = await read(well, blank, empty);
+  assert.deepEqual(layers[0].limits, ['2 records without a location were skipped.']);
+  assert.deepEqual(warnings, ['wells.geojson: 2 records without a location were skipped.']);
+  assert.match(
+    screeningTable({ layers, searchMeters: 0 }, { ringWgs84: [] }, [[]], [])[0].rows[1].join(),
+    /No mapped match.*2 records without a location/,
+  );
+  assert.equal((await read(well)).layers[0].limits, undefined);
+
+  const names = [];
+  for (let i = 0; i < 3; i++) names.push(numbered(layers[0], names));
+  assert.deepEqual(
+    names.map((l) => l.name),
+    ['wells', 'wells (2)', 'wells (3)'],
+  );
+  assert.equal(numbered({ ...layers[0], source: 'other.geojson' }, names).name, 'wells');
+
+  // In a ZIP the count stays with its own shapefile.
+  const zip = await shapefileZip(['wells', 'roads']);
+  const parsed = await readLayer(zip);
+  parsed.partLimits = { roads: ['1 record without a location was skipped.'] };
+  const parts = referenceLayers(parsed, zip.name);
+  assert.deepEqual(
+    parts.layers.map((l) => l.limits),
+    [undefined, ['1 record without a location was skipped.']],
+  );
+  assert.deepEqual(parts.warnings, ['county_data.zip: roads: 1 record without a location was skipped.']);
 });
 
 test('a CSV with a PK column is not taken for a ZIP file', async () => {

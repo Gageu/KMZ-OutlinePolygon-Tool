@@ -80,7 +80,7 @@ const consult = [
   [
     'engage',
     'Public involvement',
-    'Identify notices, outreach, access to materials, comments, responses and changes. Cite the comment record. A sponsor applying for a federal approval that needs an EA or EIS also submits a list of known permits and approvals and a record of early engagement, up to 20 pages.',
+    'Identify notices, outreach, access to materials, comments, responses and changes. Cite the comment record. A sponsor applying for a federal approval that needs an EA or EIS also submits a list of known permits and approvals, a brief purpose and need with the location and known alternatives where practicable, and a record of early engagement. That record is limited to 20 pages, including citations and appendices.',
   ],
   [
     'measures',
@@ -92,7 +92,7 @@ const alternatives = [
   [
     'choices',
     'Alternatives considered',
-    'Explain the range, feasibility, screening criteria and reasons for dropping options. Ask the lead agency to confirm that each option meets the purpose and need and the goals of any non-Federal sponsor. Describe the no-action baseline.',
+    'Explain the range, feasibility, screening criteria and reasons for dropping options. Ask the lead agency to confirm that each option except no action meets the purpose and need and the goals of any non-Federal sponsor. Describe the no-action baseline.',
   ],
   [
     'matrix',
