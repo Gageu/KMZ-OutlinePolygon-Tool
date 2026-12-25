@@ -190,6 +190,32 @@
   width: 110px;
   margin: 0;
 }
+.searchFeedback {
+  margin: -8px 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.searchFeedback.pending,
+.fieldError:not(:empty) {
+  background: #fff3dc;
+  color: #78410a;
+  border-left: 3px solid #ac610c;
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.fieldError:not(:empty) {
+  margin-top: 8px;
+}
+.searchFeedback button {
+  min-height: 28px;
+  padding: 2px 6px;
+  display: inline-block;
+  text-decoration: underline;
+}
+input[aria-invalid=true] {
+  border-color: #a34b1c;
+}
 .findings {
   max-height: 300px;
   overflow: auto;

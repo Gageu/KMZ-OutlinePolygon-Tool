@@ -35,6 +35,7 @@ import { resources, followup, lawChecked } from './resources.js';
 import { compile, draft, wordFile, kinds, validateTemplate } from './documents.js';
 import { History, sameBoundary } from './history.js';
 import { keepFocus, remember } from './focus.js';
+import { searchControls, updateSearch, validateBoundary } from './numberFields.js';
 
 const $ = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -208,6 +209,8 @@ const reviews = reviewUI({
 function loadProject(data, art = {}) {
   reviews.reset();
   preview = false;
+  work.replaceChildren();
+  panel.replaceChildren();
   images = art;
   p = data;
   edit = null;
@@ -410,7 +413,15 @@ function inspector() {
     panel.querySelector('[data-act=shape]').disabled = !result;
     return;
   }
+  const rejected = panel.querySelectorAll('input[data-setting][aria-invalid=true]');
   keepFocus($('main'), drawInspector);
+  for (const previous of rejected) {
+    const next = panel.querySelector(`input[data-setting="${previous.dataset.setting}"]`);
+    if (next && next.max === previous.max && next.defaultValue === previous.defaultValue) {
+      next.value = previous.value;
+      validateBoundary(next);
+    }
+  }
 }
 function boundaryResult() {
   if (!result) return `<p>${esc(state)}</p>`;
@@ -441,8 +452,10 @@ function drawInspector() {
   }
   panel.innerHTML = `<h3>Review area</h3><p>The shape around your site features, with the buffer below. It is not a property or project limit.</p>
     <label>Method<select data-setting="mode">${options({ concave: 'Tight fit (concave)', convex: 'Convex hull' }, p.mode)}</select></label>
-    <div class="pair">${field('vertices', 'Max vertices', p.vertices, 'type="number" min="3" max="1000" data-setting="vertices"')}
-    ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" data-setting="buffer"`)}</div>
+    <div class="pair">${field('vertices', 'Max vertices', p.vertices, 'type="number" min="3" max="1000" required data-setting="vertices" aria-describedby="verticesError"')}
+    ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" required data-setting="buffer" data-unit="${p.units === 'metric' ? 'm' : 'ft'}" aria-describedby="bufferError"`)}</div>
+    <div class="fieldError" id="verticesError" role="alert"></div>
+    <div class="fieldError" id="bufferError" role="alert"></div>
     <label>Units<select data-setting="units">${options({ imperial: 'Feet & acres', metric: 'Meters & hectares' }, p.units)}</select></label>
     <div id="boundaryResult" role="status">${boundaryResult()}</div>
     ${action('features', 'Filter project features', 'layers')}
@@ -1198,9 +1211,9 @@ function featureInfo(feature, meters) {
   return `<details><summary>${esc(feature.name)} · ${meters === 0 ? 'Overlap' : formatDistance(meters, p.units)}</summary>
     <dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') || 'No additional attributes'}</dl></details>`;
 }
-const btn = (attr, label, glyph) =>
-  `<button type="button" class="outline" ${attr}>${glyph ? icon(glyph) : ''}${label}</button>`;
-function siteStep(text) {
+const btn = (attr, label, glyph, primary = false) =>
+  `<button type="button" class="${primary ? 'primary' : 'outline'}" ${attr}>${glyph ? icon(glyph) : ''}${label}</button>`;
+function siteStep(text, primary = false) {
   const included = p.features.some((f) => selected(p, f));
   return {
     done: included,
@@ -1210,8 +1223,8 @@ function siteStep(text) {
         ? 'All site features are filtered out. Include the features that describe the site.'
         : text,
     actions: p.features.length
-      ? btn('data-act="features"', 'Filter features', 'layers')
-      : btn('data-act="import"', 'Import data', 'upload') +
+      ? btn('data-act="features"', 'Filter features', 'layers', primary)
+      : btn('data-act="import"', 'Import data', 'upload', primary) +
         btn('data-act="coordinates"', 'Enter coordinates', 'pin'),
   };
 }
@@ -1219,6 +1232,7 @@ function screeningGuide() {
   if (result && p.layers.length) return '';
   const site = siteStep(
     'Import KMZ, KML, GeoJSON, GPX, point CSV or a zipped shapefile, enter coordinates, or add points with the map toolbar.',
+    true,
   );
   return guide(
     'Set up screening',
@@ -1233,14 +1247,14 @@ function screeningGuide() {
             : state.endsWith('…')
               ? esc(state)
               : `${esc(state.replace(/\.$/, ''))}. Open Boundary to adjust the method, vertices or buffer.`,
-        actions: btn('data-act="boundary"', 'Boundary', 'polygon'),
+        actions: btn('data-act="boundary"', 'Boundary', 'polygon', site.done),
       },
       {
         done: p.layers.length > 0,
         title: 'Add reference layers',
         text: 'Load your own GIS files or download public data for the area. Set each layer’s category so review prompts can find it.',
         actions:
-          btn('data-act="add"', 'Add layer', 'plus') +
+          btn('data-act="add"', 'Add layer', 'plus', !!result) +
           btn('data-act="areas"', 'Download map areas', 'download'),
       },
     ],
@@ -1298,13 +1312,10 @@ function docsGuide() {
   );
 }
 function screening() {
-  const ft = p.units === 'imperial',
-    factor = ft ? METERS_PER_FOOT : 1;
   return `<div class="line"><h1>Screening</h1><div class="actions"><button class="outline" data-act="screenCSV" ${p.layers.length ? '' : 'disabled'}>${icon('download')}CSV</button>
-    <button class="primary" data-act="add">${icon('plus')}Add layer</button></div></div>
+    <button class="outline" ${result && p.layers.length ? 'data-add-layer' : ''} data-act="add">${icon('plus')}Add layer</button></div></div>
     <p>${p.sample ? 'Sample project with illustrative layers. ' : ''}Checks include hidden reference layers. Distances start at the edge of the review area. An overlap calls for review. No match cannot establish absence.</p>
-    <div class="line searchDistance"><label>Nearby search (${ft ? 'ft' : 'm'})<input id="searchDistance" type="number" min="0" step="any" value="${+(p.searchMeters / factor).toFixed(2)}"></label><button data-act="distance" class="outline">Update</button>
-    <span>Use 0 for overlap only. This is a search aid, not a regulatory buffer.</span></div>
+    ${searchControls(p)}
     ${screeningGuide()}
     ${p.layers
       .map((l, i) => {
@@ -1333,7 +1344,14 @@ function screening() {
     <button data-act="shape" class="outline" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
 }
 function workspace() {
+  const previous = work.querySelector('#searchDistance');
   keepFocus($('main'), drawWorkspace);
+  if (page === 'screen') {
+    const input = $('#searchDistance');
+    if (previous && previous.dataset.unit === input.dataset.unit && previous.defaultValue === input.defaultValue)
+      input.value = previous.value;
+    updateSearch(work, p);
+  }
 }
 function drawWorkspace() {
   if (page === 'map') return;
@@ -1466,17 +1484,25 @@ async function act(id) {
     case 'areas':
       areas(arg);
       break;
-    case 'distance': {
+    case 'resetDistance': {
       const input = $('#searchDistance');
-      const meters = input.valueAsNumber * (p.units === 'imperial' ? METERS_PER_FOOT : 1);
-      if (!Number.isFinite(meters) || meters < 0 || meters > 10000)
-        throw Error('Enter a search distance between zero and 10 km (32,808 ft).');
+      input.value = input.defaultValue;
+      updateSearch(work, p);
+      input.focus();
+      break;
+    }
+    case 'distance': {
+      const { error, meters, pending } = updateSearch(work, p);
+      if (error) return $('#searchDistance').focus();
+      if (!pending) return;
       p.searchMeters = meters;
       changed('change nearby search');
+      $('#searchDistance').value = $('#searchDistance').defaultValue;
       refresh();
       break;
     }
     case 'screenCSV':
+      if (updateSearch(work, p).pending) return $('#searchDistance').focus();
       download(screeningLog(p, result, hits, near), 'screening.csv', 'text/csv');
       break;
     case 'attachReview': {
@@ -1772,6 +1798,8 @@ document.addEventListener('click', (e) => {
     act(d.act || b.id).catch((e) => dialog('Action unavailable', `<p>${esc(e.message)}</p>`));
 });
 document.addEventListener('input', ({ target: t }) => {
+  if (t.id === 'searchDistance') updateSearch(work, p);
+  if (t.matches('input[data-setting][aria-invalid=true]')) validateBoundary(t);
   if (page === 'workflow') reviews.input(t);
   const { doc, index, note } = t.dataset;
   if (doc) {
@@ -1800,11 +1828,7 @@ document.addEventListener('change', ({ target: t }) => {
     else list.splice(list.indexOf(item), 1);
   } else if (t.type === 'checkbox') p[key] = t.checked;
   else if (t.type === 'number') {
-    if (!t.value || !t.validity.valid) {
-      notify('Enter a number within the allowed range.');
-      t.value = p[key];
-      return;
-    }
+    if (!validateBoundary(t)) return;
     p[key] = Number(t.value);
   } else {
     if (key === 'units')
@@ -1863,7 +1887,7 @@ document.addEventListener('keydown', (e) => {
       const valid = el.value && el.validity.valid;
       el.blur();
       el.focus();
-      // Leave the message about the refused number on screen.
+      // Keep the attempted number and its inline correction on screen.
       if (!valid) return;
     }
     act('save');
