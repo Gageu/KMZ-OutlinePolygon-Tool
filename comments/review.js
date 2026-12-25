@@ -629,6 +629,7 @@ async function preview(s, id) {
   source.textContent = 'Opening scan…';
   $('#scanPages').textContent = '';
   s.visible = false;
+  s.failedPage = s.pendingPage = 0;
   buttons();
   try {
     const file = await resolveEntryFile(s);
@@ -655,26 +656,52 @@ async function preview(s, id) {
     }
 
     const holders = [];
-    const rendered = new Set();
+    // Rendering and recognition are independent. A successful OCR pass
+    // doesn't tell us whether the reviewer can see every original page.
+    const pageStates = Array(pdf.numPages).fill('waiting');
     let renderChain = Promise.resolve();
 
-    const drawPage = (pageNum) => {
-      if (closed || id !== view || rendered.has(pageNum)) return Promise.resolve();
-      rendered.add(pageNum);
-      renderChain = renderChain
-        .then(async () => {
-          if (closed || id !== view) return;
+    function updatePages() {
+      s.failedPage = pageStates.indexOf('failed') + 1;
+      s.pendingPage = pageStates.findIndex((state) => state !== 'ready') + 1;
+      s.visible = !s.pendingPage;
+      if (!s.visible) check.checked = false;
+      buttons();
+    }
+
+    const drawPage = (pageNum, retry = false) => {
+      const index = pageNum - 1;
+      if (closed || id !== view || pageStates[index] !== (retry ? 'failed' : 'waiting')) return;
+      const holder = holders[index];
+      pageStates[index] = 'loading';
+      if (retry) {
+        holder.textContent = 'Retrying page ' + pageNum + '…';
+        source.focus({ preventScroll: true });
+        updatePages();
+      }
+      renderChain = renderChain.then(async () => {
+        if (closed || id !== view) return;
+        try {
           const canvas = await render(pdf, pageNum);
           if (closed || id !== view) {
             canvas.width = 0;
             return;
           }
           canvas.setAttribute('aria-label', 'Scan page ' + pageNum);
-          holders[pageNum - 1].replaceChildren(canvas);
-        })
-        .catch(() => {
-          rendered.delete(pageNum);
-        });
+          holder.replaceChildren(canvas);
+          pageStates[index] = 'ready';
+          if (retry && document.activeElement === source) holder.scrollIntoView({ block: 'start' });
+        } catch {
+          if (closed || id !== view) return;
+          pageStates[index] = 'failed';
+          holder.innerHTML = `<div class="draftNotice">
+            <strong>Page ${pageNum} could not be displayed.</strong>
+            <p>Retry to check the original scan, or flag this comment for follow-up.</p>
+            <button type="button" class="outline">Retry page ${pageNum}</button></div>`;
+          holder.querySelector('button').onclick = () => drawPage(pageNum, true);
+        }
+        updatePages();
+      });
       return renderChain;
     };
     ensureScanPage = drawPage;
@@ -690,9 +717,6 @@ async function preview(s, id) {
 
     await drawPage(1);
     if (closed || id !== view) return;
-    s.visible = true;
-    buttons();
-
     if (pdf.numPages > 1) {
       if (typeof IntersectionObserver !== 'undefined') {
         observer = new IntersectionObserver(
@@ -1655,16 +1679,17 @@ function buttons() {
   const problem = issue(s);
   $('#status').textContent = states[s.status];
   $('#status').dataset.status = s.status;
-  $('#warning').textContent =
-    s.error ||
-    (s.layout
-      ? problem ||
-        (!s.visible
-          ? 'Opening scan preview…'
-          : !countAllMarks(s)
-            ? 'No marks. Verify the scan before approving an unmarked copy.'
-            : '')
-      : '');
+  const jumpToPage = $('#showScanPage');
+  const page = s.failedPage || s.pendingPage;
+  jumpToPage.hidden = !page || (!s.failedPage && (!s.layout || s.provisional));
+  jumpToPage.textContent = page ? 'Show scan page ' + page : '';
+  let warning = s.error || (s.layout && problem) || '';
+  if (s.failedPage) warning = `Page ${s.failedPage} did not load. Retry to check the original.`;
+  else if (!warning && s.layout && !s.visible)
+    warning = s.pendingPage ? 'Load all scan pages before verifying.' : 'Opening scan preview…';
+  else if (!warning && s.layout && !countAllMarks(s))
+    warning = 'No marks. Verify the scan before approving an unmarked copy.';
+  if ($('#warning').textContent !== warning) $('#warning').textContent = warning;
   const canEdit = !!s.layout && !s.provisional && !s.loading && !s.error;
   $('#add').disabled =
     !canEdit ||
@@ -1726,6 +1751,16 @@ function scrollToScanPage(pageNum, center = 0.2) {
     area.clientHeight / 2;
   area.scrollLeft = area.scrollWidth;
 }
+
+$('#showScanPage').onclick = () => {
+  const pageNum = current.failedPage || current.pendingPage;
+  const holder = $('#source').children[pageNum - 1];
+  if (!holder) return;
+  scrollToScanPage(pageNum);
+  const target = holder.querySelector('button') || $('#source');
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+};
 
 function locate(partKey, i) {
   const target = getMarkList(current, partKey);
@@ -1880,7 +1915,7 @@ for (const [id, delta] of [
   };
 
 $('#approve').onclick = () => {
-  if (!current.visible || current.provisional || current.loading) return;
+  if (!current.visible || current.provisional || current.loading || check.disabled || !check.checked) return;
   Object.assign(current, approval(current, check.checked));
   save(current);
   queueUpdate(current);

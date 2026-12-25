@@ -105,6 +105,14 @@ small,
   width: 100%;
   height: auto;
 }
+.scanPage .draftNotice {
+  max-width: min(90%, 320px);
+  margin: 12px;
+  font-size: 14px;
+}
+#decision #showScanPage {
+  margin: 0 0 10px;
+}
 #welcome img {
   transform: rotate(3deg);
 }
@@ -181,6 +189,10 @@ small,
 .scroll > canvas,
 .scroll > svg {
   margin-bottom: 15px;
+}
+.scroll:focus-visible {
+  outline: 3px solid var(--green);
+  outline-offset: -3px;
 }
 .draftNotice,
 .draftBanner {
