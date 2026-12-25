@@ -31,7 +31,72 @@ export async function shapes(bytes, entries) {
   return layers;
 }
 
+// Read typed or pasted locations, one per line with an optional name first.
+// Accepts decimal degrees or degrees and minutes, with signs or N, S, E, W.
+const angle = String.raw`([NSEW])?\s*([-+−]?\d{1,3}(?:\.\d+)?)\s*[°º]?\s*(?:(\d{1,2}(?:\.\d+)?)\s*['′’]\s*(?:(\d{1,2}(?:\.\d+)?)\s*(?:["″”]|''))?)?\s*([NSEW])?`;
+const pair = String.raw`[(\[]?\s*${angle}\s*[,;\s]\s*${angle}\s*[)\]]?$`;
+const bare = new RegExp('^' + pair, 'i'),
+  named = new RegExp(String.raw`^(.*?)[\s:,;]+` + pair, 'i');
+export function parseCoordinates(text) {
+  const places = [];
+  for (const [i, raw] of text.split(/\r?\n/).entries()) {
+    const line = raw.trim();
+    if (!line) continue;
+    const fail = (why) => Error(`Line ${i + 1}: ${why}`);
+    const plain = line.match(bare);
+    const match = plain || line.match(named);
+    if (!match) throw fail('enter latitude, longitude such as 47.5301, -121.8102.');
+    const [a, b] = [match.slice(plain ? 1 : 2), match.slice(plain ? 6 : 7)].map((m) => m.slice(0, 5));
+    // In "N 47.5 W 121.8" the second letter belongs to the second number.
+    if (a[0] && a[4] && !b[0]) [a[4], b[0]] = ['', a[4]];
+    const read = ([before, degrees, minutes = 0, seconds = 0, after]) => {
+      const letter = (before || after || '').toUpperCase();
+      const n = Number(degrees.replace('−', '-'));
+      if (minutes >= 60 || seconds >= 60) throw fail('minutes and seconds must be under 60.');
+      const size = Math.abs(n) + minutes / 60 + seconds / 3600;
+      const negative = /^[-−]/.test(degrees) || letter === 'S' || letter === 'W';
+      return { letter, value: negative ? -size : size };
+    };
+    let lat = read(a),
+      lon = read(b);
+    const eastWest = (v) => v.letter === 'E' || v.letter === 'W';
+    const northSouth = (v) => v.letter === 'N' || v.letter === 'S';
+    // Longitude first is only accepted when it cannot be read the other way.
+    if (eastWest(lat) || northSouth(lon) || (Math.abs(lat.value) > 90 && Math.abs(lon.value) <= 90))
+      [lat, lon] = [lon, lat];
+    if (eastWest(lat) || northSouth(lon)) throw fail('give one latitude and one longitude.');
+    if (Math.abs(lat.value) > 85 || Math.abs(lon.value) > 180)
+      throw fail('use WGS 84 degrees, not projected or state plane coordinates.');
+    places.push({ name: plain ? '' : match[1].trim(), coords: [lon.value, lat.value] });
+  }
+  return places;
+}
+
+// Spreadsheet exports use commas, semicolons or tabs. Decide from the header.
+function delimiter(text) {
+  const header = text.slice(0, text.search(/[\r\n]|$/)).replace(/"[^"]*"/g, '');
+  const count = (c) => header.split(c).length;
+  return [',', ';', '\t'].sort((a, b) => count(b) - count(a))[0];
+}
+// The first match wins, so named columns take precedence over plain X and Y.
+const columns = {
+  lat: ['latitude', 'lat', 'decimallatitude', 'latitudedd', 'latdd', 'pointy', 'ycoord', 'y'],
+  lon: [
+    'longitude',
+    'lon',
+    'lng',
+    'long',
+    'decimallongitude',
+    'longitudedd',
+    'longdd',
+    'londd',
+    'pointx',
+    'xcoord',
+    'x',
+  ],
+};
 export function csvData(text) {
+  const split = delimiter(text);
   const rows = [];
   let field = '',
     row = [],
@@ -43,10 +108,10 @@ export function csvData(text) {
         field += '"';
         i++;
       } else quoted = !quoted;
-    } else if (!quoted && (c === ',' || c === '\n' || c === '\r')) {
+    } else if (!quoted && (c === split || c === '\n' || c === '\r')) {
       row.push(field.trim());
       field = '';
-      if (c !== ',') {
+      if (c !== split) {
         if (row.some(Boolean)) rows.push(row);
         row = [];
       }
@@ -54,8 +119,10 @@ export function csvData(text) {
   }
   if (quoted) throw Error('Unclosed CSV quote.');
   const headers = rows.shift()?.map((k) => k.toLowerCase()) || [];
-  const lon = headers.findIndex((k) => ['longitude', 'lon', 'lng', 'long'].includes(k));
-  const lat = headers.findIndex((k) => ['latitude', 'lat'].includes(k));
+  const plain = headers.map((k) => k.replace(/[^a-z]/g, ''));
+  const [lat, lon] = [columns.lat, columns.lon].map((names) =>
+    plain.indexOf(names.find((name) => plain.includes(name))),
+  );
   if (lon < 0 || lat < 0) throw Error('CSV must contain latitude and longitude columns in decimal degrees.');
   return {
     type: 'FeatureCollection',

@@ -301,8 +301,32 @@ export class MapCanvas {
         dash: [7, 4],
         pointFill: '#1b2527',
       });
+    if (this.tool && this.tool !== 'pan' && !this.exporting && this.canvas.matches(':focus-visible'))
+      this._drawCrosshair(ctx, w / 2, h / 2);
     ctx.restore();
     this.callbacks.onRender?.(this);
+  }
+
+  // Marks where Enter places a point when the map is used from the keyboard.
+  _drawCrosshair(ctx, x, y) {
+    ctx.beginPath();
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      ctx.moveTo(x + dx * 5, y + dy * 5);
+      ctx.lineTo(x + dx * 19, y + dy * 19);
+    }
+    for (const [color, width] of [
+      ['#fff', 6],
+      ['#1b2527', 2.5],
+    ]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
   }
 
   _drawBlueprintGrid(ctx, w, h) {
@@ -801,12 +825,36 @@ export class MapCanvas {
       'wheel',
       (e) => {
         e.preventDefault();
-        const pos = getPos(e);
-        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-        this.zoomBy(factor, pos);
+        // One mouse notch is about 100 px. Trackpads send many small steps, and
+        // a trackpad pinch arrives as smaller steps with the Ctrl flag.
+        const pixels = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+        const step = Math.max(-300, Math.min(300, pixels));
+        this.zoomBy(Math.exp(-step * (e.ctrlKey ? 0.008 : 0.00166)), getPos(e));
       },
       { passive: false },
     );
+
+    this.canvas.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      const placing = this.tool && this.tool !== 'pan';
+      if (arrows[e.key]) {
+        // Shift takes small steps so a point can be placed precisely.
+        const px = e.shiftKey ? 4 : 80;
+        this.centerX += (arrows[e.key][0] * px) / this.worldPx;
+        this.centerY += (arrows[e.key][1] * px) / this.worldPx;
+      } else if (e.key === '+' || e.key === '=') this.zoomBy(1.4);
+      else if (e.key === '-') this.zoomBy(1 / 1.4);
+      else if (e.key === '0') this.fitToBounds();
+      else if (e.key === 'Enter' && placing) {
+        if (!e.repeat) this.callbacks.onPlace?.(this.toWgs84(this.cssWidth / 2, this.cssHeight / 2));
+      } else if (e.key === 'Backspace' && this.tool === 'measure') this.measure.pop();
+      else return;
+      e.preventDefault();
+      this.scheduleRender();
+    });
+    this.canvas.addEventListener('focus', () => this.scheduleRender());
+    this.canvas.addEventListener('blur', () => this.scheduleRender());
 
     this.canvas.addEventListener('dblclick', (e) => {
       const pos = getPos(e);

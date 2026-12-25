@@ -79,12 +79,15 @@
             <button id="edit" class="outline"><i data-i="edit"></i>Edit figure</button>
           </div>
         </div>
+        <section id="mapGuide" aria-label="Next step" hidden></section>
         <div id="stage">
           <div id="paper">
             <canvas id="sheet"></canvas>
             <canvas
               id="viewport"
-              aria-label="Interactive map. Drag to pan or use the toolbar to zoom and add points."
+              tabindex="0"
+              role="application"
+              aria-label="Interactive map. Arrow keys pan, Shift and arrow keys pan slowly, plus and minus zoom, 0 fits the project. With the point or measure tool, Enter uses the center of the map."
             ></canvas>
           </div>
           <div id="hint" hidden></div>

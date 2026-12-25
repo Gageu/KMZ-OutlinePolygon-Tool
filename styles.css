@@ -429,6 +429,66 @@ footer span + span {
 .figureControls button {
   font-size: 13px;
 }
+#mapGuide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 9px 21px;
+  border-bottom: 1px solid #cfe0d9;
+  background: #eff6f3;
+}
+#mapGuide p {
+  flex: 1 1 280px;
+  margin: 0;
+  white-space: normal;
+}
+#mapGuide strong {
+  color: #202e32;
+  font-weight: 600;
+  margin-right: 4px;
+}
+#mapGuide .actions {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+@media (max-width: 1060px) {
+  #mapGuide {
+    position: relative;
+    padding: 9px 12px;
+  }
+  #mapGuide p {
+    padding-right: 34px;
+  }
+  #mapGuide [data-act='hideGuide'] {
+    position: absolute;
+    top: 3px;
+    right: 6px;
+  }
+}
+#viewport:focus-visible {
+  outline: 3px solid #5dafa1;
+}
+.dropping::after {
+  content: 'Drop files to add them';
+  position: fixed;
+  inset: 10px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  border: 3px dashed var(--green);
+  border-radius: 12px;
+  background: #f3f9f7e6;
+  color: var(--green);
+  font-size: 20px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.formError {
+  padding: 8px 11px;
+  border-radius: 5px;
+}
 #stage {
   flex: 1;
   min-height: 0;
@@ -971,8 +1031,13 @@ aside {
   }
 }
 @media (max-width: 560px) {
+  #export svg:first-child,
   #layout span {
     display: none;
+  }
+  #mapGuide button {
+    font-size: 13px;
+    padding: 6px 9px;
   }
   #edit {
     font-size: 0;

@@ -10,13 +10,14 @@ import { SAMPLES } from './samples.js';
 import { icon } from './icons.js';
 import { example, trailExample } from './example.js';
 import { readLayer, services, colors, point, assess } from './layers.js';
-import { categories, portals, coverageWarning, covers } from './catalog.js';
+import { categories, portals, coverageWarning, covers, guessCategory } from './catalog.js';
 import { products, legacy } from './cells.js';
 import { areaPicker } from './areaPicker.js';
 import { envelope, usa } from './overview.js';
 import { reviewUI } from './reviewUI.js';
 import { paths } from './workflows.js';
 import { screeningLog, summary } from './evidence.js';
+import { parseCoordinates } from './gis.js';
 import { createProject, readProject, selected } from './project.js';
 import { renderSheet, snapshot, formats } from './figure.js';
 import { resources, followup } from './resources.js';
@@ -61,10 +62,7 @@ const map = new MapCanvas($('#viewport'), {
   onPlace: (coords) => {
     if (tool === 'point') {
       p.features.push(point(coords, `Point ${p.features.length + 1}`));
-      if (!p.types.includes('point')) p.types.push('point');
-      p.foldersOff = p.foldersOff.filter((f) => f !== 'Root');
-      p.sites = true;
-      changed('add point');
+      showNewPoints();
       compute();
     } else {
       map.measure.push(coords);
@@ -124,12 +122,19 @@ function step(direction) {
 }
 function dialog(title, content, submit) {
   modal.innerHTML = `<form><div class="line"><h2>${esc(title)}</h2><button type="button" data-act="close" aria-label="Close">${icon('x')}</button></div>${content}
-    ${submit ? '<div class="end"><button type="button" data-act="close">Cancel</button><button class="primary">Apply</button></div>' : ''}</form>`;
+    ${submit ? '<p class="formError warning" role="alert" hidden></p><div class="end"><button type="button" data-act="close">Cancel</button><button class="primary">Apply</button></div>' : ''}</form>`;
   modal.querySelector('form').onsubmit = (e) => {
     e.preventDefault();
     if (submit) {
-      submit(Object.fromEntries(new FormData(e.target)));
-      modal.close();
+      try {
+        submit(Object.fromEntries(new FormData(e.target)));
+        modal.close();
+      } catch (err) {
+        // Keep the form open so nothing has to be typed again.
+        const alert = modal.querySelector('.formError');
+        alert.textContent = err.message;
+        alert.hidden = false;
+      }
     }
   };
   if (!modal.open) modal.showModal();
@@ -173,6 +178,7 @@ function loadProject(data, art = {}) {
   p = data;
   edit = null;
   target = null;
+  hiddenGuides.clear();
   history.reset(p, images);
   showHistory();
   setTool('pan');
@@ -297,8 +303,47 @@ function render() {
     state ||
     `${formatArea(result.areaSqMeters, p.units).primary}  ·  ${result.verification.vertexCount} vertices`;
   figure();
+  mapGuide();
   inspector();
   workspace();
+}
+// One next step above the map while a project still needs a site or a basemap.
+const hiddenGuides = new Set();
+function mapGuide() {
+  const bar = $('#mapGuide');
+  const included = p.features.some((f) => selected(p, f));
+  const id = images.plate
+    ? ''
+    : !p.features.length
+      ? 'site'
+      : !included
+        ? 'filter'
+        : p.base === 'overview'
+          ? 'basemap'
+          : '';
+  bar.hidden = !id || hiddenGuides.has(id);
+  if (bar.hidden || bar.dataset.step === id) return;
+  bar.dataset.step = id;
+  const [title, text, actions] = {
+    site: [
+      'Add your site',
+      'The boundary, screening and report figures all build from it. You can also zoom in and use Add site point.',
+      btn('data-act="import"', 'Import data', 'upload') +
+        btn('data-act="coordinates"', 'Enter coordinates', 'pin'),
+    ],
+    filter: [
+      'All site features are filtered out',
+      'Include the features that describe the site.',
+      btn('data-act="features"', 'Filter features', 'layers'),
+    ],
+    basemap: [
+      'Add a detailed basemap',
+      'The US overview is generalized and unsuitable for a site figure.',
+      btn('data-act="areas"', 'Download map areas', 'download') +
+        btn('data-act="base:grid"', 'Use coordinate grid', 'map'),
+    ],
+  }[id];
+  bar.innerHTML = `<p><strong>${title}</strong> ${text}</p><div class="actions">${actions}<button type="button" data-act="hideGuide" aria-label="Hide this tip">${icon('x')}</button></div>`;
 }
 function swatch(kind) {
   return `<span class="swatch ${kind}" style="--ink:${colors[kind] || 'inherit'}"></span>`;
@@ -387,13 +432,19 @@ function updateHint() {
   if (images.plate) msg = '';
   else if (tool === 'measure') {
     const pts = map.measure;
-    let distance = 0;
+    let distance = 0,
+      enclosed = 0;
     if (pts.length) {
       const plane = new LocalProjection(pts);
       const local = pts.map((c) => plane.toLocal(...c));
       local.slice(1).forEach((a, i) => (distance += Math.hypot(a.x - local[i].x, a.y - local[i].y)));
+      local.forEach((a, i) => {
+        const b = local[(i + 1) % local.length];
+        enclosed += (a.x * b.y - b.x * a.y) / 2;
+      });
+      enclosed = Math.abs(enclosed);
     }
-    msg = `${formatDistance(distance, p.units)} · Click to measure · Esc to clear`;
+    msg = `${formatDistance(distance, p.units)}${pts.length > 2 ? ' · ' + formatArea(enclosed, p.units).primary + ' enclosed' : ''} · Click to measure · Esc to clear`;
   } else if (tool === 'point') msg = 'Click to add points · Esc to finish';
   else if (map.missing)
     msg = map.saved
@@ -502,7 +553,7 @@ function frameMenu() {
 function addLayer() {
   dialog(
     'Add reference layer',
-    action('reference', 'Choose a local file', 'folder') +
+    action('reference', 'Choose local files', 'folder') +
       '<p class="fine">GeoJSON, KML, KMZ, GPX, CSV or zipped shapefile</p><hr><h3>Public data</h3>' +
       action('areas:wetland', 'Select cells on the map', 'map') +
       Object.entries(services)
@@ -567,8 +618,107 @@ function selectFile(role) {
     : ['open', 'template'].includes(role)
       ? '.json'
       : '.geojson,.json,.kmz,.kml,.zip,.gpx,.csv';
-  input.onchange = () => input.files[0] && importData(input.files[0], role);
+  input.multiple = additive.includes(role);
+  input.onchange = () => {
+    const files = [...input.files];
+    if (files.length) additive.includes(role) ? addFiles(files, role) : importData(files[0], role);
+  };
   input.click();
+}
+// These roles add to the open project and accept several files at once.
+const additive = ['append', 'reference'];
+async function addFiles(files, role) {
+  const failed = [],
+    warnings = [];
+  let added = 0;
+  for (const file of files)
+    try {
+      const parsed = await readLayer(file);
+      if (role === 'append') {
+        p.file = p.features.length ? p.file + ', ' + file.name : file.name;
+        p.features = p.features.concat(parsed.features);
+        for (const f of parsed.features)
+          if (f.type !== 'overlay' && !p.types.includes(f.type)) p.types.push(f.type);
+      } else {
+        if (p.layers.length >= 12) throw Error('A sheet holds 12 reference layers. Remove one first.');
+        const features = parsed.features.filter((f) => f.visible && f.type !== 'overlay');
+        if (!features.length) throw Error('No visible vector geometry found.');
+        const name = file.name.replace(/\.[^.]+$/, '').replaceAll('_', ' ');
+        p.layers.push({ name, features, visible: true, kind: guessCategory(name), source: file.name });
+      }
+      added++;
+      warnings.push(...parsed.warnings);
+    } catch (e) {
+      failed.push([file.name, e.message]);
+    }
+  if (added) {
+    changed(role === 'append' ? 'add project features' : added > 1 ? `add ${added} layers` : 'add layer');
+    modal.close();
+    if (role === 'append') {
+      navigate('map');
+      compute(true);
+    } else {
+      tab = 'layers';
+      refresh();
+    }
+  }
+  if (failed.length)
+    dialog(
+      added ? 'Some files were not imported' : 'Import failed',
+      failed.map(([name, why]) => `<p><b>${esc(name)}</b><br>${esc(why)}</p>`).join(''),
+    );
+  else if (role === 'reference' && added === 1) editLayer(p.layers.length - 1);
+  if (warnings.length) notify(warnings.join(' '));
+  else if (role === 'reference' && added > 1)
+    notify(`Added ${added} layers. Check each category and source in the layer options.`);
+}
+let dropped = [];
+function dropFiles(files) {
+  dropped = files;
+  const [file] = files;
+  const picture = /\.(png|jpe?g)$/i.test(file.name);
+  if (files.length === 1 && !picture && (savedProject(file) || !(p.features.length || p.layers.length)))
+    return importData(file, 'site');
+  dialog(
+    files.length > 1 ? `Add ${files.length} files` : 'Add ' + file.name,
+    picture
+      ? action('use:plate', 'Place as finished map image', 'map') +
+          action('use:raster', 'Use as a basemap', 'layers') +
+          action('use:logo', 'Use as logo', 'layout')
+      : action(
+          'use:reference',
+          files.length > 1 ? 'Add as reference layers' : 'Add as reference layer',
+          'layers',
+        ) +
+          action('use:append', 'Add to project features', 'plus') +
+          (files.length > 1 ? '' : action('use:site', 'Start a new project', 'upload')),
+  );
+}
+// Browsers rename repeated downloads to "name.review (1).json".
+const savedProject = (file) => /\.review( ?\(\d+\))?\.json$/i.test(file.name);
+function enterCoordinates() {
+  dialog(
+    'Enter site coordinates',
+    `<p id="coordinateHelp">Latitude, longitude in WGS 84. Put each location on its own line. A name can come first.</p>
+    <label>Locations<textarea name="places" rows="5" required spellcheck="false" aria-describedby="coordinateHelp" placeholder="Trailhead, 47.5301, -121.8102&#10;47°31'48&quot;N 121°48'36&quot;W"></textarea></label>`,
+    ({ places }) => {
+      const added = parseCoordinates(places).map(({ name, coords }, i) =>
+        point(coords, name || `Point ${p.features.length + i + 1}`),
+      );
+      if (!added.length) throw Error('Enter at least one location.');
+      p.features.push(...added);
+      showNewPoints();
+      navigate('map');
+      compute(true);
+    },
+  );
+}
+// Points added by hand must not stay hidden behind an earlier filter.
+function showNewPoints() {
+  if (!p.types.includes('point')) p.types.push('point');
+  p.foldersOff = p.foldersOff.filter((f) => f !== 'Root');
+  p.sites = true;
+  changed('add site points');
 }
 // Opening through the file system API lets Save update the same file.
 async function openProject() {
@@ -678,7 +828,7 @@ async function importData(file, role) {
       };
       return;
     }
-    if (role === 'open' || file.name.endsWith('.review.json')) {
+    if (role === 'open' || savedProject(file)) {
       const data = readProject(JSON.parse(await file.text()));
       const art = await decodeImages(data);
       if (canReplace()) {
@@ -690,28 +840,7 @@ async function importData(file, role) {
     }
     const parsed = await readLayer(file);
     const name = file.name.replace(/\.[^.]+$/, '').replaceAll('_', ' ');
-    if (role === 'reference') {
-      if (p.layers.length >= 12) throw Error('Remove a reference layer first.');
-      const features = parsed.features.filter((f) => f.visible && f.type !== 'overlay');
-      if (!features.length) throw Error('No visible vector geometry found.');
-      p.layers.push({ name, features, visible: true, kind: 'other', source: file.name });
-      changed('add layer');
-      tab = 'layers';
-      refresh();
-      editLayer(p.layers.length - 1);
-      if (parsed.warnings.length) notify(parsed.warnings.join(' '));
-      return;
-    }
-    if (role === 'append') {
-      p.features = p.features.concat(parsed.features);
-      p.file += ', ' + file.name;
-      for (const f of parsed.features)
-        if (f.type !== 'overlay' && !p.types.includes(f.type)) p.types.push(f.type);
-      changed('add project features');
-      modal.close();
-      navigate('map');
-      compute(true);
-    } else if (canReplace()) {
+    if (canReplace()) {
       const types = parsed.features.some((f) => ['polygon', 'line'].includes(f.type))
         ? ['line', 'polygon']
         : parsed.features.some((f) => f.type === 'point')
@@ -731,7 +860,8 @@ function importMenu() {
     `<p>Open KMZ, KML, WGS 84 GeoJSON, GPX, CSV with latitude and longitude, or a zipped shapefile with .prj.</p>` +
       action('site', 'Start project from file', 'upload') +
       action('append', 'Add project features', 'plus') +
-      action('reference', 'Add reference layer', 'layers') +
+      action('coordinates', 'Enter coordinates', 'pin') +
+      action('reference', 'Add reference layers', 'layers') +
       action('template', 'Load template', 'layout') +
       action('plate', 'Place finished map image', 'map') +
       action('open', 'Open saved project', 'folder'),
@@ -948,13 +1078,14 @@ function siteStep(text) {
         : text,
     actions: p.features.length
       ? btn('data-act="features"', 'Filter features', 'layers')
-      : btn('data-act="import"', 'Import data', 'upload'),
+      : btn('data-act="import"', 'Import data', 'upload') +
+        btn('data-act="coordinates"', 'Enter coordinates', 'pin'),
   };
 }
 function screeningGuide() {
   if (result && p.layers.length) return '';
   const site = siteStep(
-    'Import KMZ, KML, GeoJSON, GPX, point CSV or a zipped shapefile, or add points with the map toolbar.',
+    'Import KMZ, KML, GeoJSON, GPX, point CSV or a zipped shapefile, enter coordinates, or add points with the map toolbar.',
   );
   return guide(
     'Set up screening',
@@ -1184,6 +1315,17 @@ async function act(id) {
     case 'reference':
     case 'template':
       selectFile(key);
+      break;
+    case 'use':
+      if (additive.includes(arg)) await addFiles(dropped, arg);
+      else await importData(dropped[0], arg);
+      break;
+    case 'coordinates':
+      enterCoordinates();
+      break;
+    case 'hideGuide':
+      hiddenGuides.add($('#mapGuide').dataset.step);
+      mapGuide();
       break;
     case 'add':
       addLayer();
@@ -1553,11 +1695,18 @@ document.addEventListener('keydown', (e) => {
     step(direction);
   }
 });
-document.addEventListener('dragover', (e) => e.preventDefault());
+let dragTimer;
+document.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  if (!e.dataTransfer.types.includes('Files') || document.querySelector('dialog[open]')) return;
+  document.body.classList.add('dropping');
+  clearTimeout(dragTimer);
+  dragTimer = setTimeout(() => document.body.classList.remove('dropping'), 200);
+});
 document.addEventListener('drop', (e) => {
   e.preventDefault();
-  const file = e.dataTransfer.files[0];
-  if (file && !document.querySelector('dialog[open]')) importData(file, 'site');
+  const files = [...e.dataTransfer.files];
+  if (files.length && !document.querySelector('dialog[open]')) dropFiles(files);
 });
 window.addEventListener('beforeunload', (e) => {
   if (history.dirty) {

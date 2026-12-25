@@ -15,6 +15,7 @@ import {
 import { gridBounds, services, regions, publicBounds } from './catalog.js';
 import { requestLayer, queryURL, serviceLayer } from './layers.js';
 import { icon } from './icons.js';
+import { parseCoordinates } from './gis.js';
 
 const label = ([w, s]) =>
   Math.abs(s) + '° ' + (s < 0 ? 'S' : 'N') + '   ' + Math.abs(w) + '° ' + (w < 0 ? 'W' : 'E');
@@ -373,20 +374,16 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
   canvas.onblur = canvas.onfocus = schedule;
   function suggest() {
     const q = search.value.trim().toLowerCase().replaceAll(',', '').replace(/\s+/g, ' ');
-    // Accept pasted coordinates such as "47.53°, -121.81°" or "(47.53, -121.81)".
-    const coords = search.value
-      .replace(/[°()]/g, ' ')
-      .trim()
-      .split(/[,\s]+/)
-      .map(Number);
+    let place;
+    try {
+      [place] = parseCoordinates(search.value);
+    } catch {
+      // Not coordinates, so search place names instead.
+    }
     choices = [];
-    if (
-      coords.length === 2 &&
-      coords.every(Number.isFinite) &&
-      Math.abs(coords[0]) <= 85 &&
-      Math.abs(coords[1]) <= 180
-    ) {
-      choices = [{ name: coords.join('°, ') + '°', go: () => jump(coords[1], coords[0]) }];
+    if (place && !place.name) {
+      const [lon, lat] = place.coords;
+      choices = [{ name: `${+lat.toFixed(6)}°, ${+lon.toFixed(6)}°`, go: () => jump(lon, lat) }];
     } else {
       const list = q
         ? { ...jumps, ...Object.fromEntries((atlas?.states || []).map((s) => [s.name, s.box])), ...jumps }

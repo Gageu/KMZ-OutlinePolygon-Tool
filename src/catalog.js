@@ -106,6 +106,24 @@ export const categories = {
   other: 'Other',
 };
 
+// Suggest a category from a file name. Review prompts find layers by category,
+// and the user confirms it in Layer details.
+const hints = {
+  wetland: /wetland|\bnwi\b/,
+  flood: /flood|fema|nfhl|sfha/,
+  habitat: /habitat|\bphs\b|species/,
+  cleanup: /clean.?up|contamin|brownfield|superfund/,
+  historic: /historic|nrhp|landmark/,
+  wilderness: /wilderness/,
+  federal: /federal|\bblm\b|usfs|national.?forest/,
+  river: /river|stream|creek|\bnhd\b/,
+  land: /zoning|land.?use|parcel/,
+};
+export function guessCategory(name) {
+  const text = name.toLowerCase().replaceAll('_', ' ');
+  return Object.keys(hints).find((k) => hints[k].test(text)) || 'other';
+}
+
 // Independent, fixed geographic windows. The project, viewport and cursor
 // are deliberately not inputs to either provider selection or extent.
 export const regions = {

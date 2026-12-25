@@ -59,6 +59,7 @@ export function validateFeature(f) {
   return f;
 }
 
+const labels = ['name', 'title', 'label', 'site_name', 'site name', 'sitename', 'site', 'station', 'id'];
 export function geoFeatures(data) {
   if (data?.error) throw Error(data.error.message || 'The service returned an error.');
   if (data?.exceededTransferLimit || data?.properties?.exceededTransferLimit)
@@ -72,6 +73,9 @@ export function geoFeatures(data) {
     // GeoJSON allows features without geometry, such as attribute-only records.
     if (g.type === 'Feature') return g.geometry === null ? undefined : read(g.geometry, g.properties || {});
     if (g.type === 'GeometryCollection') return g.geometries.forEach((c) => read(c, props));
+    const label = labels
+      .map((k) => Object.keys(props).find((n) => n.toLowerCase() === k))
+      .find((k) => props[k]);
     const name = String(
       props.CleanupSiteName ||
         props.RESNAME ||
@@ -82,6 +86,7 @@ export function geoFeatures(data) {
         props.WETLAND_TYPE ||
         props.comname ||
         props.ATTRIBUTE ||
+        props[label] ||
         `Feature ${out.length + 1}`,
     );
     const shapes = g.type.startsWith('Multi') ? g.coordinates : [g.coordinates];
