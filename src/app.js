@@ -36,6 +36,7 @@ import { compile, draft, wordFile, kinds, validateTemplate } from './documents.j
 import { History, sameBoundary } from './history.js';
 import { keepFocus, remember } from './focus.js';
 import { searchControls, updateSearch, validateBoundary } from './numberFields.js';
+import { citationLinks, draftChecks, trackingControl } from './draftChecks.js';
 
 const $ = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -1031,12 +1032,12 @@ function exportMenu() {
     `${p.sample ? '<p>This example contains illustrative data.</p>' : ''}
 <h3>Figure</h3>${action('png', 'Download map image (.png)', 'map')}${action('print', 'Print figure or save as PDF', 'layout')}
     <hr><h3>Review area</h3>${result ? `${action('shape', 'PHS shapefile (.zip)', 'polygon')}${action('kml', 'Google Earth (.kml)', 'globe')}${action('geo', 'GeoJSON (.geojson)', 'download')}${action('preview', 'Preview or copy KML', 'doc')}` : `<p>${esc(state)}</p>`}
-    <hr><h3>Document</h3><label class="check"><input type="checkbox" data-tracking ${p.tracking ? 'checked' : ''}>Include status, assignee and target dates</label>
+    <hr><h3>Document</h3>${trackingControl(p)}
     <p class="fine">Applies to Word drafts and printed documents. Turn this off for copies that leave your team. Unanswered prompts stay marked, and layer notes are always included.</p>
     ${action('word', 'Editable Word draft (.docx)', 'doc')}${action('document', 'Print document or save as PDF', 'layout')}${action('saveTemplate', 'Reusable template (.json)', 'save')}`,
   );
 }
-async function output(key) {
+async function output(key, proceed = false) {
   modal.close();
   if (key === 'saveTemplate') {
     const sections = p.doc.sections.map(({ heading, kind, text }) => ({ heading, kind, text }));
@@ -1072,6 +1073,20 @@ async function output(key) {
   }
   const path = p.review.path;
   const direct = key === 'reviewWord';
+  if (!proceed && (direct || key === 'word' || key === 'document')) {
+    const checks = draftChecks(p, direct, reviews.outdated);
+    if (checks.length) {
+      dialog(
+        'Check citations before export',
+        `<p>Screening has changed. This draft still includes earlier evidence. Choose a prompt to review it.</p>
+        ${citationLinks(checks, esc)}
+        ${trackingControl(p)}
+        <div class="end"><button type="button" data-act="close">Cancel</button>
+          <button type="button" class="outline" data-act="proceed:${key}">${key === 'document' ? 'Print anyway' : 'Download draft anyway'}</button></div>`,
+      );
+      return;
+    }
+  }
   const draftProject = direct
     ? {
         ...p,
@@ -1109,16 +1124,7 @@ async function output(key) {
       direct ? path + '.docx' : 'docx',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     );
-    const checks = [...new Set(draftProject.doc.sections.map((s) => s.kind))]
-      .filter((kind) => Object.hasOwn(paths, kind))
-      .flatMap((kind) => reviews.outdated(p.review, kind)).length;
-    const notes = [
-      p.tracking ? '' : 'Left out status, assignee and target dates. Change this under Export.',
-      checks
-        ? `${checks} ${checks === 1 ? 'prompt has' : 'prompts have'} citations to check. See Open items in Review.`
-        : '',
-    ].filter(Boolean);
-    if (notes.length) notify(notes.join(' '));
+    if (!p.tracking) notify('Left out status, assignee and target dates.');
     return;
   }
   const print = $('#print');
@@ -1181,7 +1187,13 @@ function docHtml(doc) {
 let preview = false;
 function docs() {
   const doc = compile(p, result, hits, near);
-  const bar = `<div class="line"><h1>Documents</h1><div class="actions"><button class="outline" data-act="templates">Templates ${icon('down')}</button><button class="outline" data-act="review">${preview ? 'Edit' : 'Preview'}</button><button class="primary" data-act="word">${icon('download')}Word</button></div></div>`;
+  const checks = draftChecks(p, false, reviews.outdated);
+  const linked = p.doc.sections.some((s) => Object.hasOwn(paths, s.kind));
+  const bar = `<div class="line"><h1>Documents</h1><div class="actions"><button class="outline" data-act="templates">Templates ${icon('down')}</button><button class="outline" data-act="review">${preview ? 'Edit' : 'Preview'}</button><button class="primary" data-act="word">${icon('download')}Word</button></div></div>
+    ${linked ? trackingControl(p) : ''}
+    ${checks.length ? `<details class="draftChecks" ${checks.length === 1 ? 'open' : ''}>
+      <summary>Screening changed · ${checks.length} ${checks.length === 1 ? 'prompt needs' : 'prompts need'} review</summary>
+      ${citationLinks(checks, esc)}</details>` : ''}`;
   if (preview) return bar + `<section class="draft">${docHtml(doc)}</section>`;
   return (
     bar +
@@ -1407,6 +1419,10 @@ async function act(id) {
           .join(''),
       );
       break;
+    case 'proceed':
+      await output(arg, true);
+      break;
+    case 'citation':
     case 'path':
       modal.close();
       if (p.review.path !== arg) {
@@ -1415,6 +1431,10 @@ async function act(id) {
       }
       reviews.reset();
       navigate('workflow');
+      if (key === 'citation') {
+        const [, , group, prompt] = id.split(':');
+        reviews.go(+group, prompt, true);
+      }
       break;
     case 'project':
       projectMenu();
@@ -1809,6 +1829,7 @@ document.addEventListener('input', ({ target: t }) => {
   }
   if (t.dataset.tracking !== undefined) {
     p.tracking = t.checked;
+    all('[data-tracking]').forEach((input) => (input.checked = p.tracking));
     changed('change document details');
     if (page === 'docs') workspace();
   }

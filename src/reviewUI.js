@@ -2,6 +2,7 @@ import { paths, stages, groups, record, reviewStatus, checked, openItems } from 
 import { citeLayer, cite, staleCitations, summary, csv } from './evidence.js';
 import { icon } from './icons.js';
 import { mapSites } from './catalog.js';
+import { trackingControl } from './draftChecks.js';
 
 const guidance = {
   ea: ['NEPA as amended · section 106, level of review', 'https://nepa.gov/law-and-guidance/law'],
@@ -88,6 +89,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       ${r.path === 'sepa' ? `<label class="check"><input type="checkbox" data-nonproject ${r.nonproject ? 'checked' : ''}>Nonproject proposal · Part D</label>` : ''}</div>
       <div class="line"><div><h3>${paths[r.path]}</h3><h1>${title}</h1></div>
       <button class="primary" data-act="reviewWord">${icon('download')}Word draft</button></div>
+      ${trackingControl(p)}
       <div class="guide">${r.path === 'sepa' ? 'Working notes for the agency form. Confirm local procedures.' : 'Use the responsible agency’s current procedures.'} <a href="${url}" target="_blank" rel="noreferrer">${link} ↗</a></div>`;
     if (open) {
       const { items, choices } = openList(r);
@@ -156,12 +158,22 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     <button class="outline wide mobileAttach" data-act="attachReview">Add to document</button>`
     );
   }
-  function go(i, jump) {
+  function go(i, jump, checkCitation = false) {
     group = i;
     refresh();
     work.scrollTop = 0;
-    if (jump) document.getElementById('task-' + jump)?.scrollIntoView({ block: 'start' });
-    else if (matchMedia('(max-width:780px)').matches) work.scrollIntoView({ block: 'start' });
+    if (jump) {
+      const prompt = document.getElementById('task-' + jump);
+      const citation = checkCitation && prompt?.querySelector('.stale');
+      if (citation) {
+        citation.tabIndex = -1;
+        citation.scrollIntoView({ block: 'center' });
+        citation.focus({ preventScroll: true });
+      } else {
+        prompt?.scrollIntoView({ block: 'start' });
+        prompt?.querySelector('[data-entry=status]')?.focus({ preventScroll: true });
+      }
+    } else if (matchMedia('(max-width:780px)').matches) work.scrollIntoView({ block: 'start' });
   }
   function click(b) {
     const { group: g, jump, cite: layer, update, matrix: op } = b.dataset;
@@ -268,6 +280,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
   }
   return {
     outdated,
+    go,
     render,
     outline,
     input,
