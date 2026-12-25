@@ -1,6 +1,6 @@
 # First-run onboarding handoff
 
-Continue on **claude/project-thread-x52cok** on GitHub. It starts with the same commit as the local **codex/first-run-onboarding** branch, branched from **Main** at `fc9a474`, so either can fast-forward to the other. The user wants a design skeleton and a handoff for another agent. This is a working first pass. Get feedback on the layout before expanding it.
+Continue on the local **codex/first-run-onboarding** branch, branched from **Main** at `fc9a474`. The user asked for it to be pushed to GitHub on 2026-12-24. The earlier **claude/project-thread-x52cok** branch is no longer there. Push again only when the user asks. The user wants a design skeleton and a handoff for another agent. This is a working first pass. Get feedback on the layout before expanding it.
 
 ## Start here
 
@@ -24,6 +24,17 @@ The intended flow is start or open a project, choose a task, then learn in conte
 2. The same pass confirmed return to the project, NEPA and SEPA switching, canceling the file chooser, confirming or rejecting project replacement, Start from GIS data, Open project, the checkbox across reloads and the app with storage denied, all without console errors. Print stays separate through the existing `@media print` rule that shows only `#print`. Retest these if the flow changes.
 3. Done: contextual help in empty Screening and Documents states, with buttons for Import data, Filter features, Boundary, Add layer, Download map areas, Screening and Review. Review shows the same kind of help until the current process has its first response. The help markup uses the `steps` class because the worksheet already uses `guide`. The map now shows one next step above the sheet when a project has no site, has filtered out every feature, or still uses the US overview (`mapGuide()` in `src/app.js`). Each tip can be hidden until another project opens.
 4. Done: `src/example.js` now adds layer notes, seven SEPA responses with fictional roles and rolling target dates, and a memo with map, screening, worksheet, sources and next-step sections. Every response starts with "Example only." and none attributes a finding to a real agency. `trailExample()` adds a second example, a fictional trail corridor on the same bundled tiles that follows the NEPA categorical exclusion worksheet. It stores a map view so the figure stays inside tile coverage. Home lists it under the main example card and the project menu lists both. Later examples need their own bundled tiles or the coordinate grid.
+
+5. Done after the first pass, in small commits on this branch:
+   - Undo and redo (`src/history.js`, memory only), saving to the same file, an unsaved-changes marker, and keyboard focus that survives panel redraws and dialogs (`src/focus.js`).
+   - Typed coordinates, several files per import, CSV delimiters and keyboard control of the map.
+   - Legend symbols that match geometry, layer colors and order, and feature labels.
+   - Word drafts with heading styles, page numbers, figure descriptions and a screening results table.
+   - Open items sorted by target date, filtered by assignee, with overdue items marked.
+   - Fixes from two review rounds. Saving: edits, copies and project switches during a slow write, and a message when a file cannot be written. Imports: ambiguous pasted coordinates, inch marks and `PK` columns in CSV files, NAD27 shapefiles, damaged or non-UTF-8 KML and GPX, rotated overlays, and folders that were switched off. Exports and frozen figures always wait for the boundary.
+6. Still open: test Save and Open with the real Chrome or Edge file windows, which were only checked with stand-ins, and try the map with a screen reader. The scale bar can cover feature labels beside it. A ZIP with several shapefiles becomes one reference layer, so its parts share a category.
+
+There is no autosave on purpose, because project files are sensitive and nothing about them is stored in the browser.
 
 ## Working agreement
 
