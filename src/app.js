@@ -152,7 +152,7 @@ modal.addEventListener('close', () => {
   opener = null;
 });
 function dialog(title, content, submit) {
-  modal.innerHTML = `<form><div class="line"><h2>${esc(title)}</h2><button type="button" data-act="close" aria-label="Close">${icon('x')}</button></div>${content}
+  modal.innerHTML = `<form><div class="line"><h2 id="modalTitle">${esc(title)}</h2><button type="button" data-act="close" aria-label="Close">${icon('x')}</button></div>${content}
     ${submit ? '<p class="formError warning" role="alert" hidden></p><div class="end"><button type="button" data-act="close">Cancel</button><button class="primary">Apply</button></div>' : ''}</form>`;
   modal.querySelector('form').onsubmit = (e) => {
     e.preventDefault();
@@ -207,6 +207,7 @@ const reviews = reviewUI({
 });
 function loadProject(data, art = {}) {
   reviews.reset();
+  preview = false;
   images = art;
   p = data;
   edit = null;

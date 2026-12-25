@@ -13,7 +13,7 @@ body:not(.starting) .startOnly,
 .startIntro p {font-size:15px;margin:9px 0 18px}
 .startActions,.startFoot,.startFoot span {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .startActions button {min-height:39px;padding-inline:15px}
-.resume {margin-top:12px;padding:0;color:var(--green);white-space:normal;text-align:left}
+.resume {margin-top:12px;padding:0;color:var(--green);white-space:normal;text-align:left;max-width:100%;overflow-wrap:anywhere}
 .startColumns {display:grid;grid-template-columns:1.58fr 1fr;gap:clamp(30px,5vw,75px);margin:24px 0}
 .startColumns h2 {margin:0 0 13px;font-size:17px;letter-spacing:-.25px}
 .taskList :is(button,a) {display:grid;grid-template-columns:24px 1fr 18px;align-items:center;gap:14px;
