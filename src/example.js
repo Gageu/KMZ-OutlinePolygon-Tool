@@ -262,7 +262,7 @@ export function trailExample() {
       records: {
         ce_decision: item(
           'pending',
-          'A federal transportation grant would fund design and construction, so the funding agency’s NEPA procedures apply. Confirm the responsible official and any cooperating agencies.',
+          'A federal transportation grant would fund design and construction. Ask the funding agency whether NEPA applies, since that can depend on the size of the grant and how much control the agency keeps. Confirm the responsible official and any cooperating agencies.',
           'Fictional grant application',
           'Project manager',
           14,

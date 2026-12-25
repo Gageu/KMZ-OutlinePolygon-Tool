@@ -1,15 +1,15 @@
 import { paths, stages, groups, record, reviewStatus, checked, openItems } from './workflows.js';
 import { citeLayer, summary, csv } from './evidence.js';
 import { icon } from './icons.js';
-import { portals } from './catalog.js';
+import { mapSites } from './catalog.js';
 
 const guidance = {
-  ea: ['NEPA review levels', 'https://uscode.house.gov/us/usc/t42/s4336/'],
+  ea: ['NEPA as amended · section 106, level of review', 'https://nepa.gov/law-and-guidance/law'],
   ce: [
     'CEQ exclusion inventory',
     'https://nepa.gov/agency-nepa-implementation/agency-categorical-exclusions',
   ],
-  eis: ['NEPA statement contents', 'https://uscode.house.gov/us/usc/t42/s4332/'],
+  eis: ['NEPA as amended · section 102, statement contents', 'https://nepa.gov/law-and-guidance/law'],
   sepa: ['Official checklist · WAC 197-11-960', 'https://app.leg.wa.gov/wac/default.aspx?cite=197-11-960'],
 };
 
@@ -93,10 +93,10 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
           const related = kinds?.split(' ') || [];
           const matches = p.layers.map((l, i) => (related.includes(l.kind) ? i : -1)).filter((i) => i !== -1);
           const links = related
-            .filter((k) => portals[k])
+            .filter((k) => mapSites[k])
             .map(
               (k) =>
-                `<a href="${portals[k][1]}" target="_blank" rel="noreferrer">${esc(portals[k][0])} ↗</a>`,
+                `<a href="${mapSites[k][1]}" target="_blank" rel="noreferrer">${esc(mapSites[k][0])} ↗</a>`,
             );
           return `<section class="block prompt" id="task-${key}" data-key="${key}">
         <div class="line"><h2>${label}</h2><select data-entry="status" aria-label="Status for ${label}">${options(stages, item.status)}</select></div>

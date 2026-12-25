@@ -11,17 +11,17 @@ const scope = [
   [
     'decision',
     'Federal action and lead agency',
-    'Identify the federal permit, funding or decision, responsible official, cooperating agencies and current procedures. Explain why NEPA applies.',
+    'Identify the federal permit, funding or decision, responsible official and cooperating agencies. Ask the lead agency whether this is a major Federal action or is excluded, for example because federal funding or control is minimal. Ask whether a state or Tribal review, such as SEPA, already serves the same purpose. Record the answers and which version of the agency’s procedures applies.',
   ],
   [
     'action',
     'Proposed action',
-    'Describe construction, operation, timing, disturbance, connected activities and the complete action. Separate the actual footprint from the search polygon.',
+    'Describe construction, operation, timing, disturbance, connected activities and the complete action. Separate the actual footprint from the review area on the map.',
   ],
   [
     'need',
     'Purpose and need',
-    'What problem must the agency address? Record objectives and constraints without prescribing the outcome.',
+    'What problem must the agency address? Include the project sponsor’s goals where they apply. Record objectives and constraints without prescribing the outcome.',
   ],
   [
     'area',
@@ -80,7 +80,7 @@ const consult = [
   [
     'engage',
     'Public involvement',
-    'Identify notices, outreach, access to materials, comments, responses and changes. Cite the comment record.',
+    'Identify notices, outreach, access to materials, comments, responses and changes. Cite the comment record. A sponsor applying for a federal approval that needs an EA or EIS also submits a list of known permits and approvals and a record of early engagement, up to 20 pages.',
   ],
   [
     'measures',
@@ -92,7 +92,7 @@ const alternatives = [
   [
     'choices',
     'Alternatives considered',
-    'Explain the range, feasibility, screening criteria and reasons for dropping options. Describe the no-action baseline.',
+    'Explain the range, feasibility, screening criteria and reasons for dropping options. Ask the lead agency to confirm that each option meets the purpose and need and the goals of any non-Federal sponsor. Describe the no-action baseline.',
   ],
   [
     'matrix',
@@ -117,7 +117,7 @@ const track = {
         [
           'eaRecord',
           'Decision record',
-          'Record the agency’s actual finding of no significant impact or direction to prepare an EIS, date, conditions and document reference. Leave open until confirmed.',
+          'Record the agency’s actual finding of no significant impact or direction to prepare an EIS, date, conditions and document reference. Leave open until confirmed. An assessment is limited to 75 pages, not counting citations and appendices, and is normally due within one year. Confirm the start date with the agency.',
         ],
       ],
     ],
@@ -130,7 +130,7 @@ const track = {
         [
           'notice',
           'Notice and scoping',
-          'Record notice of intent, significant issues, scope changes, cooperating roles, schedule and public record.',
+          'Record the notice of intent, its comment period, significant issues, scope changes, cooperating roles, schedule and public record. The notice asks for comments on alternatives, impacts and relevant information, and describes the general location with a summary of any map data. An EIS is limited to 150 pages, or 300 if extraordinarily complex, not counting citations and appendices, and is normally due within two years. Confirm the start date with the agency.',
         ],
       ],
     ],
@@ -168,7 +168,7 @@ const track = {
         [
           'deis',
           'Draft EIS and comments',
-          'Record filing, circulation, comment periods, substantive comments and response locations. Use Comments to organize correspondence.',
+          'Ask whether the agency will issue a draft EIS for comment. If so, record filing, circulation, comment periods, substantive comments and response locations. Use Comments to organize correspondence.',
         ],
         [
           'feis',
@@ -192,7 +192,7 @@ const track = {
         [
           'authority',
           'Candidate exclusion',
-          'Cite the current agency procedure, CE identifier, effective date and exact scope. Identify any authority for using another agency’s exclusion.',
+          'Cite the current agency procedure or statute, CE identifier, effective date and exact scope. Identify any authority for using another agency’s exclusion. If exclusions are combined, cite each one and ask the agency to confirm the combination. The same or similar exclusions with size, acreage or dollar limits cannot be used repeatedly for one action.',
         ],
         [
           'criteria',
@@ -241,7 +241,7 @@ const track = {
         [
           'lead',
           'Applicability and lead agency',
-          'Define the entire proposal, agency decisions, exemptions considered and local thresholds. Confirm lead agency and current SEPA procedures.',
+          'Define the entire proposal and agency decisions. Check exemptions in the SEPA rules, the statute and local code, including local thresholds, and record the citation relied on. Confirm lead agency and current SEPA procedures.',
         ],
         [
           'prior',
@@ -357,7 +357,7 @@ const track = {
       ]),
     ],
     [
-      'C · Certification',
+      'C · Signature',
       [
         [
           'signature',

@@ -19,7 +19,7 @@ import {
   layerColor,
   symbolOf,
 } from './layers.js';
-import { categories, portals, coverageWarning, covers } from './catalog.js';
+import { categories, mapSites, coverageWarning, covers } from './catalog.js';
 import { products, legacy } from './cells.js';
 import { areaPicker } from './areaPicker.js';
 import { envelope, usa } from './overview.js';
@@ -29,7 +29,7 @@ import { screeningLog, summary } from './evidence.js';
 import { parseCoordinates } from './gis.js';
 import { createProject, readProject, selected, onWorld } from './project.js';
 import { renderSheet, snapshot, formats } from './figure.js';
-import { resources, followup } from './resources.js';
+import { resources, followup, lawChecked } from './resources.js';
 import { compile, draft, wordFile, kinds, validateTemplate } from './documents.js';
 import { History, sameBoundary } from './history.js';
 import { keepFocus, remember } from './focus.js';
@@ -1289,7 +1289,7 @@ function screening() {
         const focus = hits[i] || [],
           close = near[i] || [],
           count = focus.length + close.length;
-        const portal = portals[l.kind];
+        const portal = mapSites[l.kind];
         return `<section class="block">
         <div class="line"><h2>${layerSwatch(l)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.ringWgs84, p.searchMeters) ? 'Check extent' : 'No mapped match'}</strong></div>
         <p class="fine">${esc(l.source)}</p><p class="${coverageWarning(l, result?.ringWgs84, p.searchMeters) ? 'warning' : ''}">${esc(summary(p, i, result, hits, near))}</p>
@@ -1325,7 +1325,7 @@ function drawWorkspace() {
       ? screening()
       : page === 'docs'
         ? docs()
-        : `<h1>Resources</h1><p>Government references for planning a review. Links open external sites without project parameters.</p>${Object.entries(
+        : `<h1>Resources</h1><p>Government references for planning a review. Links open external sites without project parameters.</p><p>${lawChecked}</p>${Object.entries(
             resources,
           )
             .map(

@@ -30,6 +30,20 @@ export const portals = {
     'https://fws.maps.arcgis.com/apps/mapviewer/index.html?webmap=9d8de5e265ad4fe09893cf75b8dbfb77',
     'Separate proposed from final units. Check rules, effective dates, species lists and consultation needs. Verify marine species separately.',
   ],
+  wetland: [
+    'USFWS · National Wetlands Inventory',
+    'https://www.fws.gov/program/national-wetlands-inventory/wetlands-mapper',
+    'Review wetland types, imagery dates and gaps. Confirm site conditions and jurisdiction separately.',
+  ],
+};
+// Every official map to link to. The app has no flood download, so FEMA is only a link.
+export const mapSites = {
+  ...portals,
+  flood: [
+    'FEMA · Flood Map Service Center',
+    'https://msc.fema.gov/portal/home',
+    'Verify effective panels, dates, flood hazard areas and revisions against local floodplain rules.',
+  ],
 };
 export const services = {
   federal: [
