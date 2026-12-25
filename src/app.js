@@ -21,6 +21,8 @@ import { createProject, readProject, selected } from './project.js';
 import { renderSheet, snapshot, formats } from './figure.js';
 import { resources, followup } from './resources.js';
 import { compile, draft, wordFile, kinds, validateTemplate } from './documents.js';
+import { History, sameBoundary } from './history.js';
+import { keepFocus } from './focus.js';
 
 const $ = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -50,7 +52,9 @@ let p,
   state = '',
   tool = 'pan',
   toastTimer,
-  dirty = false;
+  target = null;
+const history = new History();
+const modifier = /Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 const map = new MapCanvas($('#viewport'), {
   onHoverCoords: (lat, lon) => ($('#coords').textContent = `${lat.toFixed(5)}°, ${lon.toFixed(5)}°`),
   onRender: () => updateHint(),
@@ -60,7 +64,7 @@ const map = new MapCanvas($('#viewport'), {
       if (!p.types.includes('point')) p.types.push('point');
       p.foldersOff = p.foldersOff.filter((f) => f !== 'Root');
       p.sites = true;
-      dirty = true;
+      changed('add point');
       compute();
     } else {
       map.measure.push(coords);
@@ -68,11 +72,55 @@ const map = new MapCanvas($('#viewport'), {
     }
   },
 });
-function notify(msg) {
+// Pass undoable for a removal so the message offers a way back.
+function notify(msg, undoable = false) {
   clearTimeout(toastTimer);
-  $('#toast').textContent = msg;
+  $('#toast').innerHTML = esc(msg) + (undoable ? '<button type="button" data-act="undo">Undo</button>' : '');
   $('#toast').hidden = false;
-  toastTimer = setTimeout(() => ($('#toast').hidden = true), 5000);
+  toastTimer = setTimeout(() => ($('#toast').hidden = true), undoable ? 9000 : 5000);
+}
+
+// Record an edit once the current handler finishes, so callers can report it
+// before or after they update the project.
+let edit = null;
+function changed(label, key) {
+  if ($('#toast button')) $('#toast').hidden = true;
+  if (!edit) queueMicrotask(recordEdit);
+  edit = { label, key };
+}
+function recordEdit() {
+  if (!edit) return;
+  history.record(p, images, edit.label, edit.key);
+  edit = null;
+  showHistory();
+}
+function showHistory() {
+  for (const key of ['undo', 'redo']) {
+    const label = history[key + 'Label'];
+    const button = $('#' + key);
+    button.disabled = !label;
+    const name = key === 'undo' ? 'Undo' : 'Redo';
+    button.title = `${name}${label ? ': ' + label : ''} (${modifier}${key === 'undo' ? 'Z' : 'Y'})`;
+    button.setAttribute('aria-label', name + (label ? ': ' + label : ''));
+  }
+  const { dirty } = history;
+  $('#save').classList.toggle('unsaved', dirty);
+  $('#save .sr').textContent = dirty ? ' · unsaved changes' : '';
+  $('#save').title = `Save project file (${modifier}S)${dirty ? ' · Unsaved changes' : ''}`;
+  // Titles reach browser history, so this never includes the project name.
+  document.title = (dirty ? '• ' : '') + 'NEPA / SEPA Review Tool';
+}
+function step(direction) {
+  recordEdit();
+  const state = history[direction]();
+  if (!state) return;
+  const before = p;
+  p = state.project;
+  images = state.art;
+  showHistory();
+  if (sameBoundary(before, p)) refresh();
+  else compute();
+  notify(`${direction === 'undo' ? 'Undone' : 'Redone'}: ${state.label}`);
 }
 function dialog(title, content, submit) {
   modal.innerHTML = `<form><div class="line"><h2>${esc(title)}</h2><button type="button" data-act="close" aria-label="Close">${icon('x')}</button></div>${content}
@@ -116,16 +164,17 @@ const reviews = reviewUI({
   work,
   side: panel,
   getData: () => ({ p, hits, near, result }),
-  changed: () => {
-    dirty = true;
-  },
+  changed,
   intro: () => reviewGuide(),
 });
 function loadProject(data, art = {}) {
   reviews.reset();
   images = art;
   p = data;
-  dirty = false;
+  edit = null;
+  target = null;
+  history.reset(p, images);
+  showHistory();
   setTool('pan');
   navigate('map');
   tab = 'layers';
@@ -137,6 +186,12 @@ function loadProject(data, art = {}) {
   if (!p.view && !p.features.length) map.showBox(usa);
 }
 let revision = 0;
+const calculating = 'Calculating boundary…';
+const waiting = [];
+// Exports wait for the current settings instead of using an outdated boundary.
+async function boundaryReady() {
+  if (state === calculating) await new Promise((resolve) => waiting.push(resolve));
+}
 function compute(fit = false, reuse = false) {
   const requestId = ++revision;
   if (!reuse) {
@@ -148,7 +203,7 @@ function compute(fit = false, reuse = false) {
   near = [];
   const features = p.features.filter((f) => selected(p, f));
   map.setData({ includedFeatures: features, excludedFeatures: p.features.filter((f) => !selected(p, f)) });
-  state = features.length ? 'Calculating boundary…' : 'Select or add site geometry';
+  state = features.length ? calculating : 'Select or add site geometry';
   render();
   if (!features.length) return;
   if (fit) map.fitToBounds();
@@ -160,6 +215,7 @@ function compute(fit = false, reuse = false) {
   const finish = (res, error) => {
     state = error || (res?.verification.valid ? '' : 'Boundary verification failed');
     if (!state) result = res;
+    waiting.splice(0).forEach((resolve) => resolve());
     refresh();
     if (fit) map.fitToBounds();
   };
@@ -219,7 +275,17 @@ function figure() {
   $('#coords').hidden = $('#projection').hidden = !!images.plate;
   if (images.plate) $('#basemap').textContent = 'Finished map · Frame settings';
 }
+// Rebuilding a panel while a button is held down loses the click, and doing it
+// during a change event loses the field that Tab is moving to. Wait for both.
+let pressing = false,
+  settling = false,
+  stale = false;
+function letGo() {
+  if (!pressing && !settling && stale) render();
+}
 function render() {
+  stale = pressing || settling;
+  if (stale) return;
   $('#sample').hidden = !p.sample;
   $('#location').textContent = p.location || 'Set project location';
   $('#project span').textContent = p.name;
@@ -243,6 +309,31 @@ function row(kind, label, visible, edit, key, count = '') {
     <button aria-label="Options for ${esc(label)}" data-act="${edit}">${icon('more')}</button></div>`;
 }
 function inspector() {
+  // Replacing a number field mid-entry moves its caret. Leave an uncommitted
+  // value alone and update only the results. Its change event redraws the rest.
+  const el = document.activeElement;
+  const results = $('#boundaryResult');
+  if (
+    results &&
+    page === 'map' &&
+    tab === 'boundary' &&
+    el.type === 'number' &&
+    panel.contains(el) &&
+    el.value !== el.defaultValue
+  ) {
+    results.innerHTML = boundaryResult();
+    panel.querySelector('[data-act=shape]').disabled = !result;
+    return;
+  }
+  keepFocus($('main'), drawInspector);
+}
+function boundaryResult() {
+  if (!result) return `<p>${esc(state)}</p>`;
+  const v = result.verification;
+  return `<div class="stats"><strong>${icon('check')}Containment verified</strong>${p.mode === 'concave' && result.usedConvexFallback ? 'Convex fallback<br>' : ''}
+    ${formatArea(result.areaSqMeters, p.units).primary} · ${v.vertexCount} vertices<br>Perimeter ${formatDistance(result.perimeterMeters, p.units)}<br>Clearance ${formatDistance(v.minClearance, p.units)}${result.savingsPercent > 0 ? '<br>' + result.savingsPercent.toFixed(1) + '% smaller than convex' : ''}</div>`;
+}
+function drawInspector() {
   if (page === 'workflow') return reviews.outline();
   all('[data-tab]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tab === tab));
   const site = map.includedFeatures;
@@ -263,18 +354,12 @@ function inspector() {
       <button class="outline wide areasLink" data-act="areas">${icon('download')}Download map areas</button>`;
     return;
   }
-  const v = result?.verification;
   panel.innerHTML = `<h3>Query polygon</h3>
     <label>Method<select data-setting="mode">${options({ concave: 'Tight fit (concave)', convex: 'Convex hull' }, p.mode)}</select></label>
     <div class="pair">${field('vertices', 'Max vertices', p.vertices, 'type="number" min="3" max="1000" data-setting="vertices"')}
     ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" data-setting="buffer"`)}</div>
     <label>Units<select data-setting="units">${options({ imperial: 'Feet & acres', metric: 'Meters & hectares' }, p.units)}</select></label>
-    ${
-      result
-        ? `<div class="stats"><strong>${icon('check')}Containment verified</strong>${p.mode === 'concave' && result.usedConvexFallback ? 'Convex fallback<br>' : ''}
-    ${formatArea(result.areaSqMeters, p.units).primary} · ${v.vertexCount} vertices<br>Perimeter ${formatDistance(result.perimeterMeters, p.units)}<br>Clearance ${formatDistance(v.minClearance, p.units)}${result.savingsPercent > 0 ? '<br>' + result.savingsPercent.toFixed(1) + '% smaller than convex' : ''}</div>`
-        : `<p>${esc(state)}</p>`
-    }
+    <div id="boundaryResult" role="status">${boundaryResult()}</div>
     ${action('features', 'Filter project features', 'layers')}
     ${check('labels', 'Number vertices', p.labels)}${check('ghost', 'Compare convex outline', p.ghost)}${check('excluded', 'Show excluded features', p.excluded)}
     <button class="outline wide" data-act="shape" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
@@ -344,7 +429,7 @@ function editLayer(i) {
     ${action('remove:' + i, 'Remove layer', 'x')}`,
     (data) => {
       Object.assign(l, data);
-      dirty = true;
+      changed('edit layer details');
       render();
     },
   );
@@ -355,6 +440,7 @@ function projectMenu() {
     action('details', 'Edit project details', 'edit') +
       action('new', 'New project', 'plus') +
       action('open', 'Open saved project', 'folder') +
+      action('saveCopy', 'Save a copy', 'save') +
       '<hr><h3>Examples</h3>' +
       action('sample', 'Snoqualmie River Restoration', 'map') +
       action('sample:trail', 'Kimball Creek Trail Connector', 'map') +
@@ -372,7 +458,7 @@ function editFigure() {
       action('frames', 'Frame, logo and legend', 'layout'),
     (data) => {
       Object.assign(f, data);
-      dirty = true;
+      changed('edit figure');
       render();
     },
   );
@@ -407,7 +493,7 @@ function frameMenu() {
     plate
       ? (d) => {
           p.plateSource = d.plateSource;
-          dirty = true;
+          changed('edit map source');
           render();
         }
       : null,
@@ -456,7 +542,7 @@ function areas(kind) {
     esc,
     save,
     commit: (source, boxes) => {
-      dirty = true;
+      changed(source ? 'add map cells' : 'remove map cell');
       refresh();
       if (!source) return;
       if (!p.plate && p.offline[source]) {
@@ -472,7 +558,7 @@ function areas(kind) {
   });
 }
 const canReplace = () =>
-  !dirty || confirm('Replace the current project? Save a project file first to keep your changes.');
+  !history.dirty || confirm('Replace the current project? Save a project file first to keep your changes.');
 function selectFile(role) {
   const input = $('#file');
   input.value = '';
@@ -483,6 +569,20 @@ function selectFile(role) {
       : '.geojson,.json,.kmz,.kml,.zip,.gpx,.csv';
   input.onchange = () => input.files[0] && importData(input.files[0], role);
   input.click();
+}
+// Opening through the file system API lets Save update the same file.
+async function openProject() {
+  if (!window.showOpenFilePicker) return selectFile('open');
+  let file;
+  try {
+    [file] = await showOpenFilePicker({
+      types: [{ description: 'Review project', accept: { 'application/json': ['.json'] } }],
+    });
+  } catch (e) {
+    if (e.name !== 'AbortError') selectFile('open');
+    return;
+  }
+  if (await importData(await file.getFile(), 'open')) target = file;
 }
 async function importData(file, role) {
   try {
@@ -509,7 +609,7 @@ async function importData(file, role) {
           images.raster = art.raster;
           p.raster = raster;
           p.base = 'raster';
-          dirty = true;
+          changed('add map image');
           render();
         },
       );
@@ -534,7 +634,7 @@ async function importData(file, role) {
       Object.assign(p, data);
       images = art;
       setTool('pan');
-      dirty = true;
+      changed(role === 'plate' ? 'place finished map' : 'add ' + role);
       modal.close();
       render();
       navigate('map');
@@ -553,7 +653,7 @@ async function importData(file, role) {
           preview = false;
         }
         p.figure = data.figure;
-        dirty = true;
+        changed('apply template');
         render();
         navigate('map');
         modal.close();
@@ -584,6 +684,7 @@ async function importData(file, role) {
       if (canReplace()) {
         modal.close();
         loadProject(data, art);
+        return true;
       }
       return;
     }
@@ -594,7 +695,7 @@ async function importData(file, role) {
       const features = parsed.features.filter((f) => f.visible && f.type !== 'overlay');
       if (!features.length) throw Error('No visible vector geometry found.');
       p.layers.push({ name, features, visible: true, kind: 'other', source: file.name });
-      dirty = true;
+      changed('add layer');
       tab = 'layers';
       refresh();
       editLayer(p.layers.length - 1);
@@ -606,7 +707,7 @@ async function importData(file, role) {
       p.file += ', ' + file.name;
       for (const f of parsed.features)
         if (f.type !== 'overlay' && !p.types.includes(f.type)) p.types.push(f.type);
-      dirty = true;
+      changed('add project features');
       modal.close();
       navigate('map');
       compute(true);
@@ -636,20 +737,45 @@ function importMenu() {
       action('open', 'Open saved project', 'folder'),
   );
 }
+const fileName = (ext) => (p.name.replace(/[^\w.-]+/g, '_') || 'review') + '.' + ext;
 function download(data, ext, type) {
   const a = document.createElement('a');
-  a.download = (p.name.replace(/[^\w.-]+/g, '_') || 'review') + '.' + ext;
+  a.download = fileName(ext);
   a.href = URL.createObjectURL(new Blob([data], { type }));
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
-function save() {
-  download(
-    JSON.stringify({ ...p, view: [map.centerX, map.centerY, map.worldPx] }),
-    'review.json',
-    'application/json',
-  );
-  dirty = false;
+// Browsers with file access update one file that the user picked. The others
+// download a new copy. Returns false when the user cancels.
+async function save(copy = false) {
+  recordEdit();
+  const data = JSON.stringify({ ...p, view: [map.centerX, map.centerY, map.worldPx] });
+  if (window.showSaveFilePicker) {
+    try {
+      const file =
+        (!copy && target) ||
+        (await showSaveFilePicker({
+          suggestedName: fileName('review.json'),
+          types: [{ description: 'Review project', accept: { 'application/json': ['.review.json'] } }],
+        }));
+      const writer = await file.createWritable();
+      await writer.write(data);
+      await writer.close();
+      target = file;
+      history.markSaved();
+      showHistory();
+      notify('Saved ' + file.name);
+      return true;
+    } catch (e) {
+      if (e.name === 'AbortError') return false;
+      // A moved file or a blocked picker falls through to a download.
+      target = null;
+    }
+  }
+  download(data, 'review.json', 'application/json');
+  history.markSaved();
+  showHistory();
+  return true;
 }
 function exportMenu() {
   dialog(
@@ -672,7 +798,9 @@ async function output(key) {
     notify('Template includes section text and figure settings.');
     return;
   }
+  await boundaryReady();
   if (['kml', 'shape', 'geo', 'preview'].includes(key)) {
+    if (!result) throw Error(state);
     const name = (p.sample ? 'Sample - ' : '') + p.name + ' Boundary';
     const args = {
       name,
@@ -807,19 +935,27 @@ function featureInfo(feature, meters) {
   return `<details><summary>${esc(feature.name)} · ${meters === 0 ? 'Overlap' : formatDistance(meters, p.units)}</summary>
     <dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') || 'No additional attributes'}</dl></details>`;
 }
-const btn = (attr, label, glyph) => `<button type="button" class="outline" ${attr}>${glyph ? icon(glyph) : ''}${label}</button>`;
+const btn = (attr, label, glyph) =>
+  `<button type="button" class="outline" ${attr}>${glyph ? icon(glyph) : ''}${label}</button>`;
 function siteStep(text) {
   const included = p.features.some((f) => selected(p, f));
   return {
     done: included,
     title: 'Add site geometry',
-    text: p.features.length && !included ? 'All site features are filtered out. Include the features that describe the site.' : text,
-    actions: p.features.length ? btn('data-act="features"', 'Filter features', 'layers') : btn('data-act="import"', 'Import data', 'upload'),
+    text:
+      p.features.length && !included
+        ? 'All site features are filtered out. Include the features that describe the site.'
+        : text,
+    actions: p.features.length
+      ? btn('data-act="features"', 'Filter features', 'layers')
+      : btn('data-act="import"', 'Import data', 'upload'),
   };
 }
 function screeningGuide() {
   if (result && p.layers.length) return '';
-  const site = siteStep('Import KMZ, KML, GeoJSON, GPX, point CSV or a zipped shapefile, or add points with the map toolbar.');
+  const site = siteStep(
+    'Import KMZ, KML, GeoJSON, GPX, point CSV or a zipped shapefile, or add points with the map toolbar.',
+  );
   return guide(
     'Set up screening',
     [
@@ -827,18 +963,21 @@ function screeningGuide() {
       {
         done: !!result,
         title: 'Check the query boundary',
-        text: !site.done || !state
-          ? 'Screening measures from the verified polygon around the site. Confirm it covers what you expect.'
-          : state.endsWith('…')
-            ? esc(state)
-            : `${esc(state.replace(/\.$/, ''))}. Open Boundary to adjust the method, vertices or buffer.`,
+        text:
+          !site.done || !state
+            ? 'Screening measures from the verified polygon around the site. Confirm it covers what you expect.'
+            : state.endsWith('…')
+              ? esc(state)
+              : `${esc(state.replace(/\.$/, ''))}. Open Boundary to adjust the method, vertices or buffer.`,
         actions: btn('data-act="boundary"', 'Boundary', 'polygon'),
       },
       {
         done: p.layers.length > 0,
         title: 'Add reference layers',
         text: 'Load your own GIS files or download public data for the area. Set each layer’s category so review prompts can find it.',
-        actions: btn('data-act="add"', 'Add layer', 'plus') + btn('data-act="areas"', 'Download map areas', 'download'),
+        actions:
+          btn('data-act="add"', 'Add layer', 'plus') +
+          btn('data-act="areas"', 'Download map areas', 'download'),
       },
     ],
     'Results for every reference layer appear here once these steps are done, including hidden layers.',
@@ -903,14 +1042,13 @@ function screening() {
     <div class="line searchDistance"><label>Nearby search (${ft ? 'ft' : 'm'})<input id="searchDistance" type="number" min="0" step="any" value="${+(p.searchMeters / factor).toFixed(2)}"></label><button data-act="distance" class="outline">Update</button>
     <span>Use 0 for overlap only. This is a search aid, not a regulatory buffer.</span></div>
     ${screeningGuide()}
-    ${
-      p.layers
-        .map((l, i) => {
-          const focus = hits[i] || [],
-            close = near[i] || [],
-            count = focus.length + close.length;
-          const portal = portals[l.kind];
-          return `<section class="block">
+    ${p.layers
+      .map((l, i) => {
+        const focus = hits[i] || [],
+          close = near[i] || [],
+          count = focus.length + close.length;
+        const portal = portals[l.kind];
+        return `<section class="block">
         <div class="line"><h2>${swatch(l.kind)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.ringWgs84, p.searchMeters) ? 'Check extent' : 'No mapped match'}</strong></div>
         <p class="fine">${esc(l.source)}</p><p class="${coverageWarning(l, result?.ringWgs84, p.searchMeters) ? 'warning' : ''}">${esc(summary(p, i, result, hits, near))}</p>
         <div class="findings">${focus
@@ -925,13 +1063,15 @@ function screening() {
         <label>Review notes<textarea data-note="${i}" rows="2" placeholder="Record source checks, dates and follow-up…">${esc(l.notes)}</textarea></label>
         <div class="line"><button data-act="locate:${i}">${icon('map')}View on map</button><button data-act="layer:${i}">Layer details</button></div>
       </section>`;
-        })
-        .join('')
-    }
+      })
+      .join('')}
     <h2>Washington habitat review</h2><p>Check the boundary and export a shapefile for <a target="_blank" rel="noreferrer" href="https://geodataservices.wdfw.wa.gov/hp/phs/">WDFW PHS on the Web</a>. Review the report separately.</p>
     <button data-act="shape" class="outline" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
 }
 function workspace() {
+  keepFocus($('main'), drawWorkspace);
+}
+function drawWorkspace() {
   if (page === 'map') return;
   if (page === 'workflow') {
     reviews.outline();
@@ -978,14 +1118,18 @@ async function act(id) {
       start.hide();
       break;
     case 'nepa':
-      dialog('Choose a NEPA worksheet', ['ea', 'eis', 'ce']
-        .map((path) => action('path:' + path, paths[path].split(' · ')[1], 'checklist')).join(''));
+      dialog(
+        'Choose a NEPA worksheet',
+        ['ea', 'eis', 'ce']
+          .map((path) => action('path:' + path, paths[path].split(' · ')[1], 'checklist'))
+          .join(''),
+      );
       break;
     case 'path':
       modal.close();
       if (p.review.path !== arg) {
         p.review.path = arg;
-        dirty = true;
+        changed('change review process');
       }
       reviews.reset();
       navigate('workflow');
@@ -1000,7 +1144,7 @@ async function act(id) {
           field('location', 'Location', p.location, 'maxlength="100"'),
         (data) => {
           Object.assign(p, data);
-          dirty = true;
+          changed('edit project details');
           render();
         },
       );
@@ -1011,7 +1155,11 @@ async function act(id) {
         modal.close();
         loadProject(
           createProject(
-            key !== 'sample' ? {} : arg === 'trail' ? trailExample() : { ...example(), mode: 'convex', vertices: 9 },
+            key !== 'sample'
+              ? {}
+              : arg === 'trail'
+                ? trailExample()
+                : { ...example(), mode: 'convex', vertices: 9 },
           ),
         );
       }
@@ -1028,8 +1176,10 @@ async function act(id) {
     case 'import':
       importMenu();
       break;
-    case 'site':
     case 'open':
+      await openProject();
+      break;
+    case 'site':
     case 'append':
     case 'reference':
     case 'template':
@@ -1047,7 +1197,7 @@ async function act(id) {
       if (!Number.isFinite(meters) || meters < 0 || meters > 10000)
         throw Error('Enter a search distance between zero and 10 km (32,808 ft).');
       p.searchMeters = meters;
-      dirty = true;
+      changed('change nearby search');
       refresh();
       break;
     }
@@ -1058,7 +1208,7 @@ async function act(id) {
       const kind = p.review.path;
       if (!p.doc.sections.some((s) => s.kind === kind)) {
         p.doc.sections.push({ kind, heading: paths[kind], text: '' });
-        dirty = true;
+        changed('add worksheet to document');
       }
       preview = false;
       navigate('docs');
@@ -1071,22 +1221,20 @@ async function act(id) {
       editLayer(i);
       break;
     case 'remove':
-      if (confirm('Remove this layer and its notes?')) {
-        modal.close();
-        p.layers.splice(i, 1);
-        dirty = true;
-        refresh();
-      }
+      modal.close();
+      changed('remove layer');
+      notify('Removed ' + p.layers.splice(i, 1)[0].name, true);
+      refresh();
       break;
     case 'toggle':
       if (Number.isInteger(i)) p.layers[i].visible = !p.layers[i].visible;
       else p[arg] = !p[arg];
-      dirty = true;
+      changed('change visible layers');
       render();
       break;
     case 'locate':
       if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
-      dirty = true;
+      changed('show layer');
       p.layers[i].visible = true;
       p.outline = true;
       render();
@@ -1115,17 +1263,16 @@ async function act(id) {
           field('lat', 'Latitude', f.points[0][1], 'type="number" min="-85" max="85" step="any" required') +
           action('removePoint:' + i, 'Delete point', 'x'),
         (d) => {
-          f.name = d.name;
-          f.points = [[Number(d.lon), Number(d.lat)]];
-          dirty = true;
+          p.features[i] = { ...f, name: d.name, points: [[Number(d.lon), Number(d.lat)]] };
+          changed('edit point');
           compute();
         },
       );
       break;
     }
     case 'removePoint':
-      p.features.splice(i, 1);
-      dirty = true;
+      changed('delete point');
+      notify('Deleted ' + p.features.splice(i, 1)[0].name, true);
       compute();
       modal.close();
       break;
@@ -1149,7 +1296,7 @@ async function act(id) {
       break;
     case 'legend':
       p.figure.legend = p.figure.legend === false;
-      dirty = true;
+      changed('change legend');
       render();
       frameMenu();
       break;
@@ -1160,7 +1307,7 @@ async function act(id) {
         delete p.plate;
         delete p.plateSource;
       }
-      dirty = true;
+      changed('remove artwork');
       render();
       frameMenu();
       break;
@@ -1174,7 +1321,7 @@ async function act(id) {
       delete p.plateSource;
       images = { raster: images.raster };
       modal.close();
-      dirty = true;
+      changed('reset title block');
       render();
       map.fitToBounds();
       break;
@@ -1182,7 +1329,7 @@ async function act(id) {
       p.figure.frame = structuredClone(reportFrame);
       if (images.background) p.figure.frame.elements.unshift({ type: 'background', rect: [0, 0, 100, 96] });
       modal.close();
-      dirty = true;
+      changed('use report exhibit');
       render();
       map.fitToBounds();
       break;
@@ -1199,7 +1346,7 @@ async function act(id) {
       break;
     case 'format':
       p.figure.format = arg;
-      dirty = true;
+      changed('change sheet format');
       modal.close();
       render();
       map.fitToBounds();
@@ -1215,7 +1362,7 @@ async function act(id) {
       else basemaps();
       break;
     case 'base':
-      dirty = true;
+      changed('change basemap');
       p.base = arg;
       if (p.offline[arg] && !p.features.length) map.frameCells(p.offline[arg].cells);
       else if (arg === 'overview' && !p.features.length) map.showBox(usa);
@@ -1223,7 +1370,15 @@ async function act(id) {
       render();
       break;
     case 'save':
-      save();
+      await save();
+      break;
+    case 'saveCopy':
+      modal.close();
+      await save(true);
+      break;
+    case 'undo':
+    case 'redo':
+      step(key);
       break;
     case 'export':
       exportMenu();
@@ -1248,7 +1403,7 @@ async function act(id) {
     case 'draft':
       if (confirm('Replace this draft with the selected template?')) {
         p.doc = draft(arg);
-        dirty = true;
+        changed('replace draft');
         preview = false;
         modal.close();
         workspace();
@@ -1268,30 +1423,35 @@ async function act(id) {
         section.frozen = snapshot(sheet, map).toDataURL();
         section.ratio = sheet.width / sheet.height;
       }
-      dirty = true;
+      changed(section.frozen ? 'freeze figure' : 'reconnect figure');
       workspace();
       break;
     }
     case 'section':
       p.doc.sections.push({ kind: 'text', text: '', heading: 'New section' });
-      dirty = true;
+      changed('add section');
       workspace();
       work.scrollTop = work.scrollHeight;
       break;
     case 'delete':
-      if (confirm('Remove this section?')) {
-        p.doc.sections.splice(i, 1);
-        dirty = true;
-        workspace();
-      }
+      changed('remove section');
+      notify('Removed ' + (p.doc.sections.splice(i, 1)[0].heading || 'section'), true);
+      workspace();
       break;
     case 'up':
     case 'down': {
       const sections = p.doc.sections,
         j = i + (key === 'up' ? -1 : 1);
       [sections[i], sections[j]] = [sections[j], sections[i]];
-      dirty = true;
+      changed('move section');
       workspace();
+      // Stay with the section that moved.
+      for (const way of [key, key === 'up' ? 'down' : 'up']) {
+        const button = work.querySelector(`[data-act="${way}:${j}"]`);
+        if (button.disabled) continue;
+        button.focus();
+        break;
+      }
       break;
     }
     default:
@@ -1316,12 +1476,12 @@ document.addEventListener('input', ({ target: t }) => {
   const { doc, index, note } = t.dataset;
   if (doc) {
     (doc === 'title' ? p.doc : p.doc.sections[index])[doc] = t.value;
-    dirty = true;
+    changed(doc === 'kind' ? 'change section type' : 'edit document', `doc:${doc}:${index}`);
     if (doc === 'kind') workspace();
   }
   if (note !== undefined) {
     p.layers[note].notes = t.value;
-    dirty = true;
+    changed('edit review notes', 'note:' + note);
   }
 });
 document.addEventListener('change', ({ target: t }) => {
@@ -1348,12 +1508,50 @@ document.addEventListener('change', ({ target: t }) => {
       );
     p[key] = t.value;
   }
-  dirty = true;
+  const geometry = ['vertices', 'mode', 'buffer', 'units'].includes(key);
+  changed(
+    geometry
+      ? 'change boundary settings'
+      : ['folder', 'type', 'hidden'].includes(key)
+        ? 'filter features'
+        : 'change map options',
+  );
+  settling = true;
+  setTimeout(() => {
+    settling = false;
+    letGo();
+  });
   if (['ghost', 'labels', 'excluded'].includes(key)) render();
-  else compute(false, ['vertices', 'mode', 'buffer', 'units'].includes(key));
+  else compute(false, geometry);
 });
+document.addEventListener('pointerdown', (e) => (pressing = !!e.target.closest('button,a')), true);
+for (const type of ['pointerup', 'pointercancel'])
+  document.addEventListener(
+    type,
+    () =>
+      setTimeout(() => {
+        pressing = false;
+        letGo();
+      }),
+    true,
+  );
+// The click runs before that timer, and its action may render right away.
+document.addEventListener('click', () => (pressing = false), true);
+const textField = (el) => el.matches?.('textarea,input:not([type=checkbox])');
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !document.querySelector('dialog[open]')) setTool('pan');
+  const open = document.querySelector('dialog[open]');
+  if (e.key === 'Escape' && !open) setTool('pan');
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const key = e.key.toLowerCase();
+  const direction = key === 'y' || (key === 'z' && e.shiftKey) ? 'redo' : key === 'z' ? 'undo' : '';
+  if (key === 's' && !e.shiftKey) {
+    e.preventDefault();
+    if (!open && $('#start').hidden) act('save');
+  } else if (direction && !open && $('#start').hidden && !textField(e.target)) {
+    // Text fields keep the browser's own undo.
+    e.preventDefault();
+    step(direction);
+  }
 });
 document.addEventListener('dragover', (e) => e.preventDefault());
 document.addEventListener('drop', (e) => {
@@ -1362,7 +1560,7 @@ document.addEventListener('drop', (e) => {
   if (file && !document.querySelector('dialog[open]')) importData(file, 'site');
 });
 window.addEventListener('beforeunload', (e) => {
-  if (dirty) {
+  if (history.dirty) {
     e.preventDefault();
     e.returnValue = true;
   }

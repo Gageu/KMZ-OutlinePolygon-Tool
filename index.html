@@ -32,8 +32,10 @@
       <div class="actions">
         <button class="startOnly" data-page="resources"><i data-i="book"></i>Resources</button>
         <button id="privacy"><i data-i="shield"></i><span id="network">Local only</span></button>
-        <button class="outline" id="save" title="Save project file">
-          <i data-i="save"></i><span>Save</span>
+        <button id="undo" title="Undo" aria-keyshortcuts="Control+Z" disabled><i data-i="undo"></i></button>
+        <button id="redo" title="Redo" aria-keyshortcuts="Control+Y" disabled><i data-i="redo"></i></button>
+        <button class="outline" id="save" title="Save project file" aria-keyshortcuts="Control+S">
+          <i data-i="save"></i><span>Save</span><span class="sr"></span>
         </button>
         <button class="primary" id="export"><i data-i="download"></i>Export<i data-i="down"></i></button>
       </div>

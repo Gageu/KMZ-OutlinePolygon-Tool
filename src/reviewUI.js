@@ -126,7 +126,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       const citation = citeLayer(p, +cite, result, hits, near);
       if (!item.source.includes(citation)) item.source = [item.source, citation].filter(Boolean).join('\n');
       b.closest('section').querySelector('[data-entry=source]').value = item.source;
-      changed();
+      changed('cite layer');
       notify('Added a snapshot of the layer citation.');
       return;
     }
@@ -153,16 +153,16 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
         'text/csv',
       );
     }
+    changed('edit alternatives table');
     if (op === 'row') m.rows.push(Array(m.names.length + 1).fill(''));
     else if (op === 'column') {
       m.names.push('Alternative ' + m.names.length);
       m.rows.forEach((row) => row.push(''));
     } else if (op === 'pop' && m.names.length > 2) {
-      if (!confirm('Remove the last alternative and its comparisons?')) return;
-      m.names.pop();
+      notify('Removed ' + (m.names.pop() || 'alternative'), true);
       m.rows.forEach((row) => row.pop());
-    } else if (Number.isInteger(+op) && confirm('Remove this comparison row?')) m.rows.splice(+op, 1);
-    changed();
+    } else if (Number.isInteger(+op))
+      notify('Removed ' + (m.rows.splice(+op, 1)[0][0] || 'comparison row'), true);
     refresh();
   }
   function input(t) {
@@ -170,7 +170,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     const r = getData().p.review;
     if (d.process !== undefined) {
       r.path = t.value;
-      changed();
+      changed('change review process');
       go(0);
       return;
     }
@@ -180,7 +180,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     }
     if (d.nonproject !== undefined) {
       r.nonproject = t.checked;
-      changed();
+      changed('change proposal type');
       go(0);
       return;
     }
@@ -196,13 +196,13 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
         item.status = 'open';
         t.closest('section').querySelector('select').value = 'open';
       }
-      changed();
+      changed('edit worksheet', `review:${r.path}:${t.closest('[data-key]').dataset.key}:${d.entry}`);
       outline();
     }
     if (d.col !== undefined) {
       const m = r.matrix;
       (d.row === undefined ? m.names : m.rows[+d.row])[+d.col] = t.value;
-      changed();
+      changed('edit alternatives table', `matrix:${d.row}:${d.col}`);
     }
   }
   return {

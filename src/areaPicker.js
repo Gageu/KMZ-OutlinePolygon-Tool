@@ -579,8 +579,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
           update();
           break;
         case 'save':
-          save();
-          note('Project file downloaded with all saved cells.');
+          if (await save()) note('Project file saved with all downloaded cells.');
           break;
         case 'download':
           await start();

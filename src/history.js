@@ -1,0 +1,75 @@
+// Undo history for the open project. It lives in memory only and is never
+// written to browser storage.
+
+// Imported geometry, map tiles and embedded images are replaced rather than
+// edited in place, so snapshots share them instead of copying megabytes.
+const shared = new Set(['tiles', 'cells', 'bounds', 'raster']);
+export function copyProject(value, key) {
+  if (value === null || typeof value !== 'object' || shared.has(key)) return value;
+  if (key === 'features') return [...value];
+  if (Array.isArray(value)) return value.map((v) => copyProject(v));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, copyProject(v, k)]));
+}
+
+const pause = 1500;
+export class History {
+  constructor(limit = 100) {
+    this.limit = limit;
+    this.entries = [];
+    this.at = -1;
+  }
+  #entry(project, art, label, key, time) {
+    return { project: copyProject(project), art: { ...art }, label, key, time };
+  }
+  reset(project, art = {}) {
+    this.entries = [this.#entry(project, art, '')];
+    this.at = 0;
+    this.saved = this.entries[0];
+  }
+  // Consecutive edits with the same key, such as typing in one field, become
+  // one step. A saved state always stays separate so it can be returned to.
+  record(project, art, label, key, now = Date.now()) {
+    const top = this.entries[this.at];
+    const next = this.#entry(project, art, label, key, now);
+    this.entries.length = this.at + 1;
+    if (key && top.key === key && now - top.time < pause && top !== this.saved) this.entries[this.at] = next;
+    else this.entries.push(next);
+    if (this.entries.length > this.limit) this.entries.shift();
+    this.at = this.entries.length - 1;
+  }
+  markSaved() {
+    this.saved = this.entries[this.at];
+  }
+  get dirty() {
+    return this.entries[this.at] !== this.saved;
+  }
+  get undoLabel() {
+    return this.at > 0 ? this.entries[this.at].label : '';
+  }
+  get redoLabel() {
+    return this.entries[this.at + 1]?.label || '';
+  }
+  #restore(label) {
+    const { project, art } = this.entries[this.at];
+    return { project: copyProject(project), art: { ...art }, label };
+  }
+  undo() {
+    if (this.at < 1) return null;
+    const { label } = this.entries[this.at--];
+    return this.#restore(label);
+  }
+  redo() {
+    if (this.at >= this.entries.length - 1) return null;
+    return this.#restore(this.entries[++this.at].label);
+  }
+}
+
+const geometryKeys = ['hidden', 'mode', 'vertices', 'buffer', 'units'];
+// Restoring a text edit should not rebuild an identical boundary.
+export function sameBoundary(a, b) {
+  const list = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
+  return (
+    geometryKeys.every((k) => a[k] === b[k]) &&
+    ['features', 'types', 'foldersOff'].every((k) => list(a[k], b[k]))
+  );
+}

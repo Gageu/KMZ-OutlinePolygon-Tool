@@ -187,6 +187,27 @@ header .actions {
   font-size: 13px;
   margin-right: 6px;
 }
+:is(#undo, #redo) {
+  padding: 7px;
+  color: #39474b;
+}
+#undo {
+  margin-right: -7px;
+}
+#save {
+  position: relative;
+}
+#save.unsaved::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  background: #c8720c;
+}
 main {
   display: flex;
   flex: 1;
@@ -477,6 +498,17 @@ footer {
   min-width: 0;
   overflow-wrap: anywhere;
   z-index: 2;
+}
+#toast button {
+  min-height: 0;
+  margin: -4px -8px -4px 12px;
+  padding: 4px 9px;
+  color: #a9e6d3;
+  font-weight: 600;
+}
+#toast button:hover {
+  background: #ffffff1f;
+  color: #fff;
 }
 dialog {
   border: 1px solid var(--line);

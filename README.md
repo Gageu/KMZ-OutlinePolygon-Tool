@@ -36,7 +36,7 @@ Use the same local server as the map. Try the three fictional examples, includin
 7. **Review** holds separate NEPA assessment, impact statement, categorical exclusion and Washington SEPA worksheets. Choose the process, enter findings and evidence, assign follow-ups and set target dates. The EA and EIS share an editable alternatives table. Enable Part D for a nonproject SEPA proposal. **Cite layer** copies the current summary and notes. Update citations after changes. **Open items** exports the remaining tasks to CSV. **Word draft** exports the chosen worksheet with screening and sources. **Add to document** links the worksheet to your own report.
 8. **Sheet format and templates** or **Edit figure → Frame, logo and legend** controls presentation. See the [template guide and internal AI instructions](templates/README.md). Export a sheet as PNG, or print to PDF. Check scale, clipping, attribution and symbology before distribution.
 9. **Documents** creates working notes or a memo. Edit headings, move sections, add narrative, live map, layer sources or results. Freeze a map to retain that view before preparing another figure. Non-frozen map sections follow the same current map. Word exports contain editable text and embedded figures. The tool does not import arbitrary DOCX, PDF or ArcGIS layouts.
-10. **Save** downloads a plain `.review.json` file. Reopen it through **Import data → Open saved project**. No autosave. Project files include coordinates, reference geometry, original GIS attributes, worksheet responses, assignments, annotations, frozen figures and any embedded artwork. Handle them as sensitive data. A template is different from a project and should be reviewed before sharing.
+10. **Save** (Ctrl+S) writes a plain `.review.json` file. Chrome and Edge ask where to save once, then update that same file. Other browsers download a new copy each time. An orange dot on **Save** marks unsaved changes. Reopen a project through **Import data → Open saved project**, and use **Save a copy** in the project menu for a separate version. No autosave. **Undo** and **Redo** (Ctrl+Z, Ctrl+Y) cover the last 100 changes since the project was opened and are kept in memory only. Inside a text field those keys undo typing. Project files include coordinates, reference geometry, original GIS attributes, worksheet responses, assignments, annotations, frozen figures and any embedded artwork. Handle them as sensitive data. A template is different from a project and should be reviewed before sharing.
 
 ## Download map areas
 
@@ -58,7 +58,7 @@ Use the same local server as the map. Try the three fictional examples, includin
 
 The map uses Web Mercator and the optimizer and screening use site-scale local metric projections. Use conventional local extents, WGS 84 longitude/latitude and valid geometries. Crossing the date line, polar data, very large regional layers and surveying are outside scope. Clip large layers locally before import. Check topology and source currency independently. Screenings count features that touch or intersect, without computing affected acreage, legal buffers or thresholds. KML overlay bounds are optional project geometry. Embedded overlay images and external links are not loaded.
 
-- `src/project.js` holds project defaults, selection and offline restore rules.
+- `src/project.js` holds project defaults, selection and offline restore rules. `src/history.js` keeps undo snapshots in memory. Replace imported features, tiles and images instead of editing them in place, because snapshots share them. `src/focus.js` keeps keyboard focus when a panel is redrawn.
 - `src/gis.js` and `src/layers.js` normalize inputs and screen geometry. The optional public services, fixed areas and basemaps are defined in `src/catalog.js`. `src/areaPicker.js` handles cell selection, `src/cells.js` manages offline tiles and layer merging, and `src/overview.js` renders the navigation map. Shapefile reading uses the bundled shpjs 6.2.0 ESM distribution with a local globalThis binding. See [third-party notices](vendor/SHAPEFILE-LICENSES.txt).
 - `src/workflows.js` defines prompts, worksheet state and output. `src/reviewUI.js` renders the editor and `src/evidence.js` supplies citations and CSV exports.
 - `src/polygonOptimizer.js` and `src/optimizerWorker.js` build, cache and verify boundaries. Writers stay independent of the display.
@@ -68,5 +68,5 @@ The map uses Web Mercator and the optimizer and screening use site-scale local m
 Run all tests with Node.js 22.12+ or newer.
 
 ```powershell
-node --test --test-concurrency=1 tests/run.test.mjs tests/review.test.mjs tests/workflows.test.mjs tests/cells.test.mjs
+node --test --test-concurrency=1 tests/*.test.mjs
 ```
