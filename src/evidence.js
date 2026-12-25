@@ -1,5 +1,6 @@
 import { coverageWarning } from './catalog.js';
 import { formatDistance } from './geo.js';
+import { leftOut } from './layers.js';
 export function summary(p, i, result, hits, near) {
   const layer = p.layers[i];
   if (!result) return 'Screening unavailable until a boundary is verified.';
@@ -10,6 +11,7 @@ export function summary(p, i, result, hits, near) {
       ? `${inside.length} of ${layer.features.length} features touch or overlap the query area.`
       : 'No features returned. Check source coverage.',
     p.searchMeters ? `${around.length} additional within ${formatDistance(p.searchMeters, p.units)}.` : '',
+    leftOut(layer),
     coverageWarning(layer, result.ringWgs84, p.searchMeters),
   ]
     .filter(Boolean)
@@ -35,7 +37,7 @@ export function screeningTable(p, result, hits, near) {
         .filter(Boolean)
         .join('\n') ||
         (l.features.length ? 'No mapped match' : 'No features returned. Check source coverage.'),
-      [coverageWarning(l, result.ringWgs84, p.searchMeters), l.notes].filter(Boolean).join('\n'),
+      [leftOut(l), coverageWarning(l, result.ringWgs84, p.searchMeters), l.notes].filter(Boolean).join('\n'),
     ];
   });
   // Keep the number and its unit on one line in a narrow column.

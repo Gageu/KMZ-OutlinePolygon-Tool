@@ -1,6 +1,8 @@
 import { fixedCell, products, validateOffline } from './cells.js';
 import { draft, validateTemplate } from './documents.js';
 import { colors, validateFeature } from './layers.js';
+
+const texts = (list) => Array.isArray(list) && list.every((v) => typeof v === 'string');
 import { newReview, validateReview } from './workflows.js';
 
 export function createProject(data = {}) {
@@ -102,6 +104,11 @@ export function readProject(data) {
       throw Error('Invalid reference layer.');
     if (l.color !== undefined && !/^#[0-9a-f]{6}$/i.test(l.color)) throw Error('Invalid layer color.');
     l.features.forEach(validateFeature);
+    if (l.limits !== undefined && !texts(l.limits)) throw Error('Invalid layer import notes.');
+    if (l.omitted !== undefined) {
+      if (!Array.isArray(l.omitted) || !l.omitted.length) throw Error('Invalid switched-off features.');
+      l.omitted.forEach(validateFeature);
+    }
   }
   return createProject({
     ...data,

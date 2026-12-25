@@ -1,11 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCoordinates, csvData, gpxData, shapes } from '../src/gis.js';
-import { geoFeatures, readLayer, referenceLayers } from '../src/layers.js';
+import {
+  geoFeatures,
+  readLayer,
+  referenceLayers,
+  includeOmitted,
+  leftOut,
+  requestLayer,
+  screen,
+} from '../src/layers.js';
 import { parseKmlText } from '../src/kmlParser.js';
 import { buildStoredZip, generateShapefileZip } from '../src/shapefileWriter.js';
 import { parseZipDirectory, readZipEntry } from '../src/zip.js';
 import { guessCategory, categories } from '../src/catalog.js';
+import { createProject, readProject } from '../src/project.js';
+import { summary, screeningTable, screeningLog } from '../src/evidence.js';
 
 const near = ([lon, lat], x, y) =>
   assert.ok(Math.abs(lon - x) < 1e-6 && Math.abs(lat - y) < 1e-6, `${lon}, ${lat}`);
@@ -350,4 +360,101 @@ test('shapefiles that share a name or have no features are told apart', async ()
   assert.deepEqual(warnings, ['county_data.zip: roads has no features.']);
   parsed.features = parsed.features.map((f) => ({ ...f, visible: false }));
   assert.throws(() => referenceLayers(parsed, zip.name), /No visible/);
+});
+
+const switchedPlace = (name, x, visibility = 1) =>
+  `<Placemark><name>${name}</name><visibility>${visibility}</visibility><Polygon><outerBoundaryIs><LinearRing><coordinates>${x},47.5 ${x + 0.01},47.5 ${x + 0.01},47.51 ${x},47.51 ${x},47.5</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>`;
+
+test('features switched off in a KML stay with the layer and are reported', async () => {
+  const kml = `<kml><Document>${switchedPlace('Far', -120)}${switchedPlace('Off', -121.8, 0)}<Folder><name>Off folder</name><visibility>0</visibility>${switchedPlace('In folder', -121.8, 0)}</Folder></Document></kml>`;
+  const { layers, warnings } = referenceLayers(await readLayer(new File([kml], 'agency.kml')), 'agency.kml');
+  const [layer] = layers;
+  assert.deepEqual(
+    layer.features.map((f) => f.name),
+    ['Far'],
+  );
+  assert.match(leftOut(layer), /^2 features switched off/);
+  assert.match(warnings.join(), /^agency\.kml: 2 features/);
+
+  const ring = [
+    [-121.799, 47.501],
+    [-121.798, 47.501],
+    [-121.798, 47.502],
+  ];
+  const project = createProject({ layers });
+  const result = { ringWgs84: ring };
+  assert.match(summary(project, 0, result, [[]], [[]]), /switched off/);
+  assert.match(JSON.stringify(screeningTable(project, result, [[]], [[]])), /switched off/);
+  assert.match(screeningLog(project, result, [[]], [[]]), /switched off/);
+  assert.equal(readProject(JSON.parse(JSON.stringify(project))).layers[0].omitted.length, 2);
+  assert.throws(() => readProject({ ...project, layers: [{ ...layer, omitted: 'x' }] }), /switched-off/);
+
+  assert.equal(screen(ring, [layer])[0].length, 0);
+  includeOmitted(layer);
+  assert.equal(screen(ring, [layer])[0].length, 2);
+  assert.equal(leftOut(layer), '');
+  assert.throws(
+    () => referenceLayers({ features: [{ ...layer.features[0], visible: false }] }, 'a.kml'),
+    /No visible.*Google Earth/,
+  );
+});
+
+// A stand-in service that sends two records at a time, in a fixed order only when asked.
+function pagedService(t, ids, change = (page) => page) {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const q = new URL(url).searchParams;
+    calls.push(q);
+    const at = +(q.get('resultOffset') || 0);
+    const list = q.get('orderByFields') ? ids : [...ids].reverse();
+    const page = {
+      type: 'FeatureCollection',
+      features: list.slice(at, at + 2).map((id) => ({
+        type: 'Feature',
+        properties: { OBJECTID: id },
+        geometry: { type: 'Point', coordinates: [id, 1] },
+      })),
+      ...(at + 2 < ids.length && { properties: { exceededTransferLimit: true } }),
+    };
+    return { ok: true, json: async () => change(page, at) };
+  });
+  return calls;
+}
+
+test('a public layer larger than one response is downloaded in pages', async (t) => {
+  const calls = pagedService(t, [1, 2, 3, 4, 5]);
+  const layer = await requestLayer('wetland', [0, 0, 9, 9]);
+  assert.deepEqual(
+    layer.features.map((f) => f.attributes.OBJECTID),
+    [1, 2, 3, 4, 5],
+  );
+  assert.deepEqual(
+    calls.map((q) => q.get('resultOffset')),
+    [null, '0', '2', '4'],
+  );
+  assert.ok(calls.every((q) => q.get('geometry') === '0,0,9,9'));
+});
+
+test('a download that repeats records, stops early or gets no answer adds nothing', async (t) => {
+  const box = [0, 0, 9, 9];
+  const same = {
+    type: 'Feature',
+    properties: { OBJECTID: 1 },
+    geometry: { type: 'Point', coordinates: [1, 1] },
+  };
+  pagedService(t, [1, 2, 3, 4, 5], (page) => ({ ...page, features: [same] }));
+  await assert.rejects(requestLayer('wetland', box), /changed during/);
+  pagedService(t, [1, 2, 3, 4, 5], (page, at) => (at ? { ...page, features: [] } : page));
+  await assert.rejects(requestLayer('wetland', box), /truncated/);
+  pagedService(
+    t,
+    Array.from({ length: 99 }, (_, i) => i + 1),
+  );
+  await assert.rejects(requestLayer('wetland', box), /more than 40 records/);
+  pagedService(t, [1, 2, 3], (page, at) => (at ? { error: { message: 'Service busy' } } : page));
+  await assert.rejects(requestLayer('wetland', box), /Service busy/);
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('Failed to fetch');
+  });
+  await assert.rejects(requestLayer('wetland', box), /did not respond/);
 });

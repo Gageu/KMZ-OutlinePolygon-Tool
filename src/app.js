@@ -12,6 +12,8 @@ import { example, trailExample } from './example.js';
 import {
   readLayer,
   referenceLayers,
+  leftOut,
+  includeOmitted,
   services,
   colors,
   point,
@@ -507,6 +509,11 @@ function filters() {
     <button type="button" class="primary wide" data-act="close">Done</button>`,
   );
 }
+function leftOutHtml(l, i) {
+  const n = l.omitted?.length;
+  return `${leftOut(l) ? `<p class="warning">${esc(leftOut(l))}</p>` : ''}
+    ${n ? action('include:' + i, `Include ${n} switched-off ${n === 1 ? 'feature' : 'features'}`, 'eye') : ''}`;
+}
 function editLayer(i) {
   const l = p.layers[i],
     shown = layerColor(l);
@@ -516,6 +523,7 @@ function editLayer(i) {
     <div class="pair"><label>Category<select name="kind">${options(categories, l.kind)}</select></label>
     ${field('color', 'Color', shown, 'type="color"')}</div>
     ${field('source', 'Source and date', l.source, 'required')}
+    <div class="leftOut" role="status">${leftOutHtml(l, i)}</div>
     <div class="actions order"><button type="button" class="outline" data-act="raise:${i}">↑ Move up</button>
     <button type="button" class="outline" data-act="lower:${i}">↓ Move down</button><span class="fine"><span role="status"></span> Lower layers draw on top.</span></div>
     ${action('remove:' + i, 'Remove layer', 'x')}`,
@@ -537,8 +545,8 @@ function layerPlace(i) {
   const up = button('raise'),
     down = button('lower'),
     count = p.layers.length;
-  for (const [key, b] of Object.entries({ raise: up, lower: down, remove: button('remove') }))
-    b.dataset.act = key + ':' + i;
+  for (const key of ['raise', 'lower', 'remove', 'include'])
+    if (button(key)) button(key).dataset.act = key + ':' + i;
   if (i && i < count - 1) up.disabled = down.disabled = false;
   else {
     const [end, other] = i ? [down, up] : [up, down];
@@ -1291,8 +1299,8 @@ function screening() {
           count = focus.length + close.length;
         const portal = mapSites[l.kind];
         return `<section class="block">
-        <div class="line"><h2>${layerSwatch(l)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.ringWgs84, p.searchMeters) ? 'Check extent' : 'No mapped match'}</strong></div>
-        <p class="fine">${esc(l.source)}</p><p class="${coverageWarning(l, result?.ringWgs84, p.searchMeters) ? 'warning' : ''}">${esc(summary(p, i, result, hits, near))}</p>
+        <div class="line"><h2>${layerSwatch(l)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.ringWgs84, p.searchMeters) ? 'Check extent' : leftOut(l) ? 'Check source file' : 'No mapped match'}</strong></div>
+        <p class="fine">${esc(l.source)}</p><p class="${leftOut(l) || coverageWarning(l, result?.ringWgs84, p.searchMeters) ? 'warning' : ''}">${esc(summary(p, i, result, hits, near))}</p>
         <div class="findings">${focus
           .slice(0, 30)
           .map((f) => featureInfo(f, 0))
@@ -1486,6 +1494,17 @@ async function act(id) {
       changed('reorder layers');
       refresh();
       layerPlace(j);
+      break;
+    }
+    case 'include': {
+      const l = p.layers[i],
+        n = l.omitted.length;
+      includeOmitted(l);
+      changed('include switched-off features');
+      refresh();
+      modal.querySelector('.leftOut').innerHTML =
+        `<p>Included ${n} ${n === 1 ? 'feature' : 'features'} in the map and screening.</p>${leftOutHtml(l, i)}`;
+      modal.querySelector('[name=name]').focus();
       break;
     }
     case 'toggle':

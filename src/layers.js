@@ -176,17 +176,37 @@ export async function readLayer(file) {
   };
 }
 
+// What screening cannot see in a layer's source file. Features switched off in
+// Google Earth stay with the layer, so that they can be included later.
+export function leftOut({ omitted = [], limits = [] }) {
+  const n = omitted.length;
+  return [
+    n ? `${n} ${n === 1 ? 'feature' : 'features'} switched off in the source file not screened.` : '',
+    ...limits,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+export function includeOmitted(layer) {
+  layer.features = [...layer.features, ...layer.omitted.map((f) => ({ ...f, visible: true }))];
+  delete layer.omitted;
+}
+
 // Turn an imported file into reference layers. A ZIP with several shapefiles
 // gives one layer each, so that each has its own name, category and source.
-export function referenceLayers({ features, parts }, fileName) {
-  const shown = features.filter((f) => f.visible && f.type !== 'overlay');
-  if (!shown.length) throw Error('No visible vector geometry found.');
-  const warnings = [];
-  const left = features.length - shown.length;
-  if (left)
-    warnings.push(
-      `${fileName}: left out ${left} hidden or image overlay ${left === 1 ? 'feature' : 'features'}.`,
+export function referenceLayers({ features, parts = [], warnings: limits = [] }, fileName) {
+  const vectors = features.filter((f) => f.type !== 'overlay');
+  const shown = vectors.filter((f) => f.visible);
+  const omitted = vectors.filter((f) => !f.visible);
+  if (!shown.length)
+    throw Error(
+      'No visible vector geometry found.' +
+        (omitted.length ? ' Switch the features on in Google Earth and save the file again.' : ''),
     );
+  const warnings = [];
+  const images = features.length - vectors.length;
+  if (images)
+    limits = [...limits, `${images} image ${images === 1 ? 'overlay' : 'overlays'} cannot be screened.`];
   const title = fileName.replace(/\.[^.]+$/, '').replaceAll('_', ' ');
   const layer = (name, source, features) => ({
     name,
@@ -195,7 +215,15 @@ export function referenceLayers({ features, parts }, fileName) {
     kind: guessCategory(name),
     source,
   });
-  if (parts.length < 2) return { layers: [layer(title, fileName, shown)], warnings };
+  if (parts.length < 2) {
+    const only = {
+      ...layer(title, fileName, shown),
+      ...(omitted.length && { omitted }),
+      ...(limits.length && { limits }),
+    };
+    if (leftOut(only)) warnings.push(`${fileName}: ${leftOut(only)}`);
+    return { layers: [only], warnings };
+  }
   const last = (path) => path.split('/').at(-1);
   const layers = [];
   for (const path of parts) {
@@ -287,7 +315,7 @@ export function assess(ring, layers, radius) {
   });
 }
 
-export function queryURL(id, bounds) {
+export function queryURL(id, bounds, page) {
   const [, url] = services[id];
   const params = new URLSearchParams({
     f: 'geojson',
@@ -298,17 +326,52 @@ export function queryURL(id, bounds) {
     spatialRel: 'esriSpatialRelIntersects',
     returnGeometry: true,
     outFields: '*',
+    ...page,
   });
   return url + '/query?' + params;
 }
+const truncated = (data) => !!(data?.exceededTransferLimit || data?.properties?.exceededTransferLimit);
 export async function requestLayer(id, bounds, signal) {
-  const response = await fetch(queryURL(id, bounds), {
-    signal,
-    referrerPolicy: 'no-referrer',
-    credentials: 'omit',
-  });
-  if (!response.ok) throw Error('Map service unavailable. Try a local file.');
-  return serviceLayer(id, bounds, await response.json());
+  async function get(page) {
+    let response;
+    try {
+      response = await fetch(queryURL(id, bounds, page), {
+        signal,
+        referrerPolicy: 'no-referrer',
+        credentials: 'omit',
+      });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw Error('This provider did not respond.');
+    }
+    if (!response.ok) throw Error('Map service unavailable. Try a local file.');
+    return response.json();
+  }
+  const data = await get();
+  return serviceLayer(id, bounds, truncated(data) ? await allPages(data, get) : data);
+}
+// A service sends a limited number of records at a time. Start again in record
+// order, because the first response has no fixed order to continue from.
+async function allPages(first, get) {
+  const orderByFields = Object.keys(first.features?.[0]?.properties || {}).find((k) =>
+    /^objectid(_\d+)?$/i.test(k),
+  );
+  if (!orderByFields) return first;
+  const features = [],
+    seen = new Set();
+  for (let i = 0; i < 20; i++) {
+    const data = await get({ orderByFields, resultOffset: features.length });
+    if (data?.error || !Array.isArray(data?.features)) return data;
+    for (const f of data.features) {
+      const record = f.properties?.[orderByFields];
+      if (seen.has(record)) throw Error('The records changed during the download. Try again.');
+      seen.add(record);
+    }
+    features.push(...data.features);
+    if (!truncated(data)) return { ...data, features };
+    if (!data.features.length) return first;
+  }
+  throw Error(`This cell has more than ${features.length} records. Use the provider’s GIS download.`);
 }
 export function serviceLayer(id, bounds, data, filename = '') {
   const [name, url, kind, owner] = services[id];

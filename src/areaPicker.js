@@ -12,7 +12,7 @@ import {
   latitude,
   longitude,
 } from './cells.js';
-import { gridBounds, services, regions, publicBounds } from './catalog.js';
+import { gridBounds, services, regions, publicBounds, portals } from './catalog.js';
 import { requestLayer, queryURL, serviceLayer } from './layers.js';
 import { icon } from './icons.js';
 import { parseCoordinates } from './gis.js';
@@ -511,7 +511,8 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
       if (task.signal.aborted) {
         note(task.signal.reason?.name === 'AbortError' ? 'Download cancelled.' : task.signal.reason.message);
       } else if (failed) {
-        status.innerHTML = `${esc(e.message)}. Batch unchanged. <a target="_blank" rel="noreferrer" href="${esc(queryURL(kind, failed))}">Open GeoJSON for ${label(failed)} ↗</a><p>Save the full response and import only this cell’s file.</p><button data-do="response" class="outline">Load saved response</button>`;
+        const [provider, site] = portals[services[kind][2]];
+        status.innerHTML = `${esc(e.message.replace(/\.$/, ''))}. Batch unchanged. <a target="_blank" rel="noreferrer" href="${esc(queryURL(kind, failed))}">Open GeoJSON for ${label(failed)} ↗</a><p>Save the full response and import only this cell’s file.</p><button data-do="response" class="outline">Load saved response</button><p>Or check the provider’s own map: <a target="_blank" rel="noreferrer" href="${esc(site)}">${esc(provider)} ↗</a></p>`;
       } else note(e.message);
     } finally {
       task.abort();
