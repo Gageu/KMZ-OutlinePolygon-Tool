@@ -2,6 +2,7 @@ import { paths, stages, groups, record, reviewStatus, checked, openItems } from 
 import { citeLayer, cite, staleCitations, summary, csv } from './evidence.js';
 import { icon } from './icons.js';
 import { mapSites } from './catalog.js';
+import { trackingControl } from './draftChecks.js';
 
 const guidance = {
   ea: ['NEPA as amended · section 106, level of review', 'https://nepa.gov/law-and-guidance/law'],
@@ -64,14 +65,14 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       <label>Review process<select data-process>${options(paths, r.path)}</select></label>
       ${r.path === 'sepa' ? `<label class="check"><input type="checkbox" data-nonproject ${r.nonproject ? 'checked' : ''}>Nonproject proposal · Part D</label>` : ''}
       <div class="line"><h3>Worksheet</h3><span>${progress.done} / ${progress.total} reviewed</span></div>
-      <progress max="${progress.total}" value="${progress.done}"></progress>
+      <progress aria-label="Worksheet items reviewed" max="${progress.total}" value="${progress.done}"></progress>
       ${list.map(([title, tasks], i) => `<button data-group="${i}" aria-pressed="${group === i}">${title}<small>${tasks.filter(([k]) => checked(record(r, k))).length}/${tasks.length}</small></button>`).join('')}
       <button data-group="-1" aria-pressed="${group === -1}">Open items<small>${progress.outstanding.length}</small></button>
       ${checks ? `<button class="warning" data-group="-1">Citations to check<small>${checks}</small></button>` : ''}
       <hr><button class="outline wide" data-act="attachReview">${icon('plus')}Add to document</button></div>`;
   }
   function matrix(m) {
-    return `<div class="matrix"><table><thead><tr><th>Comparison</th>${m.names.map((v, i) => `<th><input aria-label="Alternative ${i + 1}" data-col="${i}" value="${esc(v)}"></th>`).join('')}<th></th></tr></thead><tbody>
+    return `<div class="matrix"><table><thead><tr><th>Comparison</th>${m.names.map((v, i) => `<th><input aria-label="Alternative ${i + 1}" data-col="${i}" value="${esc(v)}"></th>`).join('')}<th><span class="sr">Row actions</span></th></tr></thead><tbody>
     ${m.rows.map((row, j) => `<tr>${row.map((v, i) => `<td><textarea rows="3" aria-label="${esc(i ? m.names[i - 1] : 'Topic')} · row ${j + 1}" data-row="${j}" data-col="${i}">${esc(v)}</textarea></td>`).join('')}<td><button data-matrix="${j}" aria-label="Delete comparison row ${j + 1}">${icon('x')}</button></td></tr>`).join('')}
     </tbody></table></div>
     <div class="actions"><button data-matrix="row">+ Topic</button><button data-matrix="column">+ Alternative</button>${m.names.length > 2 ? '<button data-matrix="pop">Remove last alternative</button>' : ''}</div>
@@ -91,6 +92,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       ${r.path === 'sepa' ? `<label class="check"><input type="checkbox" data-nonproject ${r.nonproject ? 'checked' : ''}>Nonproject proposal · Part D</label>` : ''}</div>
       <div class="line"><div><h3>${paths[r.path]}</h3><h1>${title}</h1></div>
       <button class="primary" data-act="reviewWord">${icon('download')}Word draft</button></div>
+      ${trackingControl(p)}
       <div class="guide">${r.path === 'sepa' ? 'Working notes for the agency form. Confirm local procedures.' : 'Use the responsible agency’s current procedures.'} <a href="${url}" target="_blank" rel="noreferrer">${link} ↗</a></div>`;
     if (open) {
       const { items, choices } = openList(r);
@@ -159,12 +161,22 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     <button class="outline wide mobileAttach" data-act="attachReview">Add to document</button>`
     );
   }
-  function go(i, jump) {
+  function go(i, jump, checkCitation = false) {
     group = i;
     refresh();
     work.scrollTop = 0;
-    if (jump) document.getElementById('task-' + jump)?.scrollIntoView({ block: 'start' });
-    else if (matchMedia('(max-width:780px)').matches) work.scrollIntoView({ block: 'start' });
+    if (jump) {
+      const prompt = document.getElementById('task-' + jump);
+      const citation = checkCitation && prompt?.querySelector('.stale');
+      if (citation) {
+        citation.tabIndex = -1;
+        citation.scrollIntoView({ block: 'center' });
+        citation.focus({ preventScroll: true });
+      } else {
+        prompt?.scrollIntoView({ block: 'start' });
+        prompt?.querySelector('[data-entry=status]')?.focus({ preventScroll: true });
+      }
+    } else if (matchMedia('(max-width:780px)').matches) work.scrollIntoView({ block: 'start' });
   }
   function click(b) {
     const { group: g, jump, cite: layer, update, matrix: op } = b.dataset;
@@ -279,6 +291,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
   }
   return {
     outdated,
+    go,
     render,
     outline,
     input,

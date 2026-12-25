@@ -36,6 +36,8 @@ import { resources, followup, lawChecked } from './resources.js';
 import { compile, draft, wordFile, kinds, validateTemplate } from './documents.js';
 import { History, sameBoundary } from './history.js';
 import { keepFocus, remember } from './focus.js';
+import { searchControls, searchState, updateSearch, validateBoundary } from './numberFields.js';
+import { citationLinks, draftChecks, trackingControl } from './draftChecks.js';
 
 const $ = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -153,7 +155,7 @@ modal.addEventListener('close', () => {
   opener = null;
 });
 function dialog(title, content, submit) {
-  modal.innerHTML = `<form><div class="line"><h2>${esc(title)}</h2><button type="button" data-act="close" aria-label="Close">${icon('x')}</button></div>${content}
+  modal.innerHTML = `<form><div class="line"><h2 id="modalTitle">${esc(title)}</h2><button type="button" data-act="close" aria-label="Close">${icon('x')}</button></div>${content}
     ${submit ? '<p class="formError warning" role="alert" hidden></p><div class="end"><button type="button" data-act="close">Cancel</button><button class="primary">Apply</button></div>' : ''}</form>`;
   modal.querySelector('form').onsubmit = (e) => {
     e.preventDefault();
@@ -208,6 +210,9 @@ const reviews = reviewUI({
 });
 function loadProject(data, art = {}) {
   reviews.reset();
+  preview = false;
+  work.replaceChildren();
+  panel.replaceChildren();
   images = art;
   p = data;
   edit = null;
@@ -410,7 +415,15 @@ function inspector() {
     panel.querySelector('[data-act=shape]').disabled = !result;
     return;
   }
+  const rejected = panel.querySelectorAll('input[data-setting][aria-invalid=true]');
   keepFocus($('main'), drawInspector);
+  for (const previous of rejected) {
+    const next = panel.querySelector(`input[data-setting="${previous.dataset.setting}"]`);
+    if (next && next.max === previous.max && next.defaultValue === previous.defaultValue) {
+      next.value = previous.value;
+      validateBoundary(next);
+    }
+  }
 }
 function boundaryResult() {
   if (!result) return `<p>${esc(state)}</p>`;
@@ -441,8 +454,10 @@ function drawInspector() {
   }
   panel.innerHTML = `<h3>Review area</h3><p>The shape around your site features, with the buffer below. It is not a property or project limit.</p>
     <label>Method<select data-setting="mode">${options({ concave: 'Tight fit (concave)', convex: 'Convex hull' }, p.mode)}</select></label>
-    <div class="pair">${field('vertices', 'Max vertices', p.vertices, 'type="number" min="3" max="1000" data-setting="vertices"')}
-    ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" data-setting="buffer"`)}</div>
+    <div class="pair">${field('vertices', 'Max vertices', p.vertices, 'type="number" min="3" max="1000" required data-setting="vertices" aria-describedby="verticesError"')}
+    ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" required data-setting="buffer" data-unit="${p.units === 'metric' ? 'm' : 'ft'}" aria-describedby="bufferError"`)}</div>
+    <div class="fieldError" id="verticesError" role="alert"></div>
+    <div class="fieldError" id="bufferError" role="alert"></div>
     <label>Units<select data-setting="units">${options({ imperial: 'Feet & acres', metric: 'Meters & hectares' }, p.units)}</select></label>
     <div id="boundaryResult" role="status">${boundaryResult()}</div>
     ${action('features', 'Filter project features', 'layers')}
@@ -1015,17 +1030,22 @@ async function save(copy = false) {
   return true;
 }
 function exportMenu() {
+  const search = page === 'screen' && p.doc.sections.some((s) => s.kind === 'results')
+    ? searchState(p, $('#searchDistance').valueAsNumber)
+    : null;
   dialog(
     'Export',
     `${p.sample ? '<p>This example contains illustrative data.</p>' : ''}
 <h3>Figure</h3>${action('png', 'Download map image (.png)', 'map')}${action('print', 'Print figure or save as PDF', 'layout')}
     <hr><h3>Review area</h3>${result ? `${action('shape', 'PHS shapefile (.zip)', 'polygon')}${action('kml', 'Google Earth (.kml)', 'globe')}${action('geo', 'GeoJSON (.geojson)', 'download')}${action('preview', 'Preview or copy KML', 'doc')}` : `<p>${esc(state)}</p>`}
-    <hr><h3>Document</h3><label class="check"><input type="checkbox" data-tracking ${p.tracking ? 'checked' : ''}>Include status, assignee and target dates</label>
+    <hr><h3>Document</h3>
+    ${search?.pending ? `<p class="warning">This document uses ${search.scope}. Close Export to apply the new search distance.</p>` : ''}
+    ${trackingControl(p)}
     <p class="fine">Applies to Word drafts and printed documents. Turn this off for copies that leave your team. Unanswered prompts stay marked, and layer notes are always included.</p>
     ${action('word', 'Editable Word draft (.docx)', 'doc')}${action('document', 'Print document or save as PDF', 'layout')}${action('saveTemplate', 'Reusable template (.json)', 'save')}`,
   );
 }
-async function output(key) {
+async function output(key, proceed = false) {
   modal.close();
   if (key === 'saveTemplate') {
     const sections = p.doc.sections.map(({ heading, kind, text }) => ({ heading, kind, text }));
@@ -1061,6 +1081,20 @@ async function output(key) {
   }
   const path = p.review.path;
   const direct = key === 'reviewWord';
+  if (!proceed && (direct || key === 'word' || key === 'document')) {
+    const checks = draftChecks(p, direct, reviews.outdated);
+    if (checks.length) {
+      dialog(
+        'Check citations before export',
+        `<p>Screening has changed. This draft still includes earlier evidence. Choose a prompt to review it.</p>
+        ${citationLinks(checks, esc)}
+        ${trackingControl(p)}
+        <div class="end"><button type="button" data-act="close">Cancel</button>
+          <button type="button" class="outline" data-act="proceed:${key}">${key === 'document' ? 'Print anyway' : 'Download draft anyway'}</button></div>`,
+      );
+      return;
+    }
+  }
   const draftProject = direct
     ? {
         ...p,
@@ -1098,16 +1132,7 @@ async function output(key) {
       direct ? path + '.docx' : 'docx',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     );
-    const checks = [...new Set(draftProject.doc.sections.map((s) => s.kind))]
-      .filter((kind) => Object.hasOwn(paths, kind))
-      .flatMap((kind) => reviews.outdated(p.review, kind)).length;
-    const notes = [
-      p.tracking ? '' : 'Left out status, assignee and target dates. Change this under Export.',
-      checks
-        ? `${checks} ${checks === 1 ? 'prompt has' : 'prompts have'} citations to check. See Open items in Review.`
-        : '',
-    ].filter(Boolean);
-    if (notes.length) notify(notes.join(' '));
+    if (!p.tracking) notify('Left out status, assignee and target dates.');
     return;
   }
   const print = $('#print');
@@ -1170,7 +1195,13 @@ function docHtml(doc) {
 let preview = false;
 function docs() {
   const doc = compile(p, result, hits, near);
-  const bar = `<div class="line"><h1>Documents</h1><div class="actions"><button class="outline" data-act="templates">Templates ${icon('down')}</button><button class="outline" data-act="review">${preview ? 'Edit' : 'Preview'}</button><button class="primary" data-act="word">${icon('download')}Word</button></div></div>`;
+  const checks = draftChecks(p, false, reviews.outdated);
+  const linked = p.doc.sections.some((s) => Object.hasOwn(paths, s.kind));
+  const bar = `<div class="line"><h1>Documents</h1><div class="actions"><button class="outline" data-act="templates">Templates ${icon('down')}</button><button class="outline" data-act="review">${preview ? 'Edit' : 'Preview'}</button><button class="primary" data-act="word">${icon('download')}Word</button></div></div>
+    ${linked ? trackingControl(p) : ''}
+    ${checks.length ? `<details class="draftChecks" ${checks.length === 1 ? 'open' : ''}>
+      <summary>Screening changed · ${checks.length} ${checks.length === 1 ? 'prompt needs' : 'prompts need'} review</summary>
+      ${citationLinks(checks, esc)}</details>` : ''}`;
   if (preview) return bar + `<section class="draft">${docHtml(doc)}</section>`;
   return (
     bar +
@@ -1200,9 +1231,9 @@ function featureInfo(feature, meters) {
   return `<details><summary>${esc(feature.name)} · ${meters === 0 ? 'Overlap' : formatDistance(meters, p.units)}</summary>
     <dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') || 'No additional attributes'}</dl></details>`;
 }
-const btn = (attr, label, glyph) =>
-  `<button type="button" class="outline" ${attr}>${glyph ? icon(glyph) : ''}${label}</button>`;
-function siteStep(text) {
+const btn = (attr, label, glyph, primary = false) =>
+  `<button type="button" class="${primary ? 'primary' : 'outline'}" ${attr}>${glyph ? icon(glyph) : ''}${label}</button>`;
+function siteStep(text, primary = false) {
   const included = p.features.some((f) => selected(p, f));
   return {
     done: included,
@@ -1212,8 +1243,8 @@ function siteStep(text) {
         ? 'All site features are filtered out. Include the features that describe the site.'
         : text,
     actions: p.features.length
-      ? btn('data-act="features"', 'Filter features', 'layers')
-      : btn('data-act="import"', 'Import data', 'upload') +
+      ? btn('data-act="features"', 'Filter features', 'layers', primary)
+      : btn('data-act="import"', 'Import data', 'upload', primary) +
         btn('data-act="coordinates"', 'Enter coordinates', 'pin'),
   };
 }
@@ -1221,6 +1252,7 @@ function screeningGuide() {
   if (result && p.layers.length) return '';
   const site = siteStep(
     'Import KMZ, KML, GeoJSON, GPX, point CSV or a zipped shapefile, enter coordinates, or add points with the map toolbar.',
+    true,
   );
   return guide(
     'Set up screening',
@@ -1235,14 +1267,14 @@ function screeningGuide() {
             : state.endsWith('…')
               ? esc(state)
               : `${esc(state.replace(/\.$/, ''))}. Open Boundary to adjust the method, vertices or buffer.`,
-        actions: btn('data-act="boundary"', 'Boundary', 'polygon'),
+        actions: btn('data-act="boundary"', 'Boundary', 'polygon', site.done),
       },
       {
         done: p.layers.length > 0,
         title: 'Add reference layers',
         text: 'Load your own GIS files or download public data for the area. Set each layer’s category so review prompts can find it.',
         actions:
-          btn('data-act="add"', 'Add layer', 'plus') +
+          btn('data-act="add"', 'Add layer', 'plus', !!result) +
           btn('data-act="areas"', 'Download map areas', 'download'),
       },
     ],
@@ -1300,13 +1332,10 @@ function docsGuide() {
   );
 }
 function screening() {
-  const ft = p.units === 'imperial',
-    factor = ft ? METERS_PER_FOOT : 1;
   return `<div class="line"><h1>Screening</h1><div class="actions"><button class="outline" data-act="screenCSV" ${p.layers.length ? '' : 'disabled'}>${icon('download')}CSV</button>
-    <button class="primary" data-act="add">${icon('plus')}Add layer</button></div></div>
+    <button class="outline" ${result && p.layers.length ? 'data-add-layer' : ''} data-act="add">${icon('plus')}Add layer</button></div></div>
     <p>${p.sample ? 'Sample project with illustrative layers. ' : ''}Checks include hidden reference layers. Distances start at the edge of the review area. An overlap calls for review. No match cannot establish absence.</p>
-    <div class="line searchDistance"><label>Nearby search (${ft ? 'ft' : 'm'})<input id="searchDistance" type="number" min="0" step="any" value="${+(p.searchMeters / factor).toFixed(2)}"></label><button data-act="distance" class="outline">Update</button>
-    <span>Use 0 for overlap only. This is a search aid, not a regulatory buffer.</span></div>
+    ${searchControls(p)}
     ${screeningGuide()}
     ${p.layers
       .map((l, i) => {
@@ -1335,7 +1364,14 @@ function screening() {
     <button data-act="shape" class="outline" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
 }
 function workspace() {
+  const previous = work.querySelector('#searchDistance');
   keepFocus($('main'), drawWorkspace);
+  if (page === 'screen') {
+    const input = $('#searchDistance');
+    if (previous && previous.dataset.unit === input.dataset.unit && previous.defaultValue === input.defaultValue)
+      input.value = previous.value;
+    updateSearch(work, p);
+  }
 }
 function drawWorkspace() {
   if (page === 'map') return;
@@ -1391,6 +1427,10 @@ async function act(id) {
           .join(''),
       );
       break;
+    case 'proceed':
+      await output(arg, true);
+      break;
+    case 'citation':
     case 'path':
       modal.close();
       if (p.review.path !== arg) {
@@ -1399,6 +1439,10 @@ async function act(id) {
       }
       reviews.reset();
       navigate('workflow');
+      if (key === 'citation') {
+        const [, , group, prompt] = id.split(':');
+        reviews.go(+group, prompt, true);
+      }
       break;
     case 'project':
       projectMenu();
@@ -1468,17 +1512,27 @@ async function act(id) {
     case 'areas':
       areas(arg);
       break;
-    case 'distance': {
+    case 'resetDistance': {
       const input = $('#searchDistance');
-      const meters = input.valueAsNumber * (p.units === 'imperial' ? METERS_PER_FOOT : 1);
-      if (!Number.isFinite(meters) || meters < 0 || meters > 10000)
-        throw Error('Enter a search distance between zero and 10 km (32,808 ft).');
+      input.value = input.defaultValue;
+      updateSearch(work, p);
+      input.focus();
+      break;
+    }
+    case 'distance': {
+      const { error, meters, pending } = updateSearch(work, p);
+      if (error) return $('#searchDistance').focus();
+      if (!pending) return;
       p.searchMeters = meters;
       changed('change nearby search');
+      // Keep focus on the field when the Apply button becomes disabled.
+      $('#searchDistance').value = $('#searchDistance').defaultValue;
+      $('#searchDistance').focus({ preventScroll: true });
       refresh();
       break;
     }
     case 'screenCSV':
+      if (updateSearch(work, p).pending) return $('#searchDistance').focus();
       download(screeningLog(p, result, hits, near), 'screening.csv', 'text/csv');
       break;
     case 'attachReview': {
@@ -1774,6 +1828,8 @@ document.addEventListener('click', (e) => {
     act(d.act || b.id).catch((e) => dialog('Action unavailable', `<p>${esc(e.message)}</p>`));
 });
 document.addEventListener('input', ({ target: t }) => {
+  if (t.id === 'searchDistance') updateSearch(work, p);
+  if (t.matches('input[data-setting][aria-invalid=true]')) validateBoundary(t);
   if (page === 'workflow') reviews.input(t);
   const { doc, index, note } = t.dataset;
   if (doc) {
@@ -1783,6 +1839,7 @@ document.addEventListener('input', ({ target: t }) => {
   }
   if (t.dataset.tracking !== undefined) {
     p.tracking = t.checked;
+    all('[data-tracking]').forEach((input) => (input.checked = p.tracking));
     changed('change document details');
     if (page === 'docs') workspace();
   }
@@ -1802,11 +1859,7 @@ document.addEventListener('change', ({ target: t }) => {
     else list.splice(list.indexOf(item), 1);
   } else if (t.type === 'checkbox') p[key] = t.checked;
   else if (t.type === 'number') {
-    if (!t.value || !t.validity.valid) {
-      notify('Enter a number within the allowed range.');
-      t.value = p[key];
-      return;
-    }
+    if (!validateBoundary(t)) return;
     p[key] = Number(t.value);
   } else {
     if (key === 'units')
@@ -1849,7 +1902,6 @@ document.addEventListener('keydown', (e) => {
   const open = document.querySelector('dialog[open]');
   if (e.key === 'Escape' && !open) setTool('pan');
   if (e.key === 'Enter' && e.target.id === 'searchDistance') {
-    // Without this, the same press would also close an error message.
     e.preventDefault();
     if (!e.repeat) $('[data-act=distance]').click();
   }
@@ -1865,7 +1917,7 @@ document.addEventListener('keydown', (e) => {
       const valid = el.value && el.validity.valid;
       el.blur();
       el.focus();
-      // Leave the message about the refused number on screen.
+      // Keep the attempted number and its inline correction on screen.
       if (!valid) return;
     }
     act('save');

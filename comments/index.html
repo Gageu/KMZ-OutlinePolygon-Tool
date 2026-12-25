@@ -26,7 +26,7 @@
       </div>
     </header>
     <div id="alert" role="alert" hidden></div>
-    <section id="welcome">
+    <section id="welcome" role="main">
       <div>
         <h2>Review handwritten assignments</h2>
         <p>
@@ -50,9 +50,9 @@
         alt="Fictional comment with three handwritten margin assignments"
       />
     </section>
-    <dialog id="folders">
+    <dialog id="folders" aria-labelledby="folderTitle">
       <form>
-        <h2>Open a local batch</h2>
+        <h2 id="folderTitle">Open a local batch</h2>
         <p>
           Select the folders containing the original messages and marked scans. They can be the same folder.
           Subfolders are included.
@@ -106,7 +106,7 @@
         </div>
       </form>
     </dialog>
-    <div id="workspaceReview" hidden>
+    <div id="workspaceReview" role="main" hidden>
       <div id="queue" class="line">
         <select id="filter" aria-label="Filter comments"></select>
         <button id="prev" aria-label="Previous comment" title="Previous comment (Alt + left)">
@@ -117,6 +117,12 @@
           <i data-i="right"></i>
         </button>
         <div id="progress"></div>
+        <select id="paneView" aria-label="Document layout">
+          <option value="side">Side by side</option>
+          <option value="stack">Stacked</option>
+          <option value="scan">Original scan</option>
+          <option value="copy">Digital copy</option>
+        </select>
         <div class="line zoom">
           <button id="minus" aria-label="Zoom out"><i data-i="minus"></i></button>
           <button id="fit" title="Fit width">100%</button>
@@ -126,15 +132,15 @@
       <div id="compare">
         <section class="pane">
           <div class="paneHead">
-            <i data-i="scan"></i><strong>Original scan</strong><span id="scanPages"></span>
+            <i data-i="scan"></i><strong id="sourceTitle">Original scan</strong><span id="scanPages"></span>
           </div>
-          <div id="source" class="scroll"></div>
+          <div id="source" class="scroll" role="region" aria-labelledby="sourceTitle" tabindex="0"></div>
         </section>
         <section class="pane">
           <div class="paneHead">
-            <i data-i="doc"></i><strong>Digital copy</strong><span id="draftPages"></span>
+            <i data-i="doc"></i><strong id="draftTitle">Digital copy</strong><span id="draftPages"></span>
           </div>
-          <div id="draft" class="scroll"></div>
+          <div id="draft" class="scroll" role="region" aria-labelledby="draftTitle" tabindex="0"></div>
         </section>
         <section id="review">
           <div id="details">
@@ -175,7 +181,8 @@
             </label>
           </div>
           <div id="decision">
-            <p class="warning" id="warning"></p>
+            <p class="warning" id="warning" role="status"></p>
+            <button class="outline wide" type="button" id="showScanPage" hidden></button>
             <label class="check"
               ><input type="checkbox" id="checked" />I verified the message, all pages and every
               assignment.</label
@@ -186,11 +193,11 @@
         </section>
       </div>
     </div>
-    <dialog id="busy">
+    <dialog id="busy" aria-labelledby="activity">
       <h2 id="activity"></h2>
       <p id="step"></p>
     </dialog>
-    <dialog id="wordPicker">
+    <dialog id="wordPicker" aria-labelledby="wordTitle">
       <h2 id="wordTitle">Select Word text</h2>
       <p class="hint" id="wordHelp">
         Highlight the exact text shown on the scan, then choose Use selection. Only the selected portion is

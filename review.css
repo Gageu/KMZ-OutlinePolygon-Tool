@@ -140,6 +140,31 @@
   margin-top: 6px;
   overflow-wrap: anywhere;
 }
+.inner > .draftTracking {
+  margin: -6px 0 16px;
+  color: var(--muted);
+}
+.draftChecks {
+  background: #fff5d9;
+  color: #78410a;
+  padding: 12px 16px;
+  border-left: 3px solid #ac610c;
+  margin: 0 0 16px;
+}
+.draftChecks summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.draftChecks .issue {
+  border-bottom: 0;
+  padding: 10px 4px 4px;
+}
+.draftChecks .issue small {
+  color: inherit;
+}
+dialog .end {
+  flex-wrap: wrap;
+}
 .openFilter {
   align-items: flex-end;
 }
@@ -189,6 +214,32 @@
 .searchDistance input {
   width: 110px;
   margin: 0;
+}
+.searchFeedback {
+  margin: -8px 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.searchFeedback.pending,
+.fieldError:not(:empty) {
+  background: #fff3dc;
+  color: #78410a;
+  border-left: 3px solid #ac610c;
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.fieldError:not(:empty) {
+  margin-top: 8px;
+}
+.searchFeedback button {
+  min-height: 28px;
+  padding: 2px 6px;
+  display: inline-block;
+  text-decoration: underline;
+}
+input[aria-invalid=true] {
+  border-color: #a34b1c;
 }
 .findings {
   max-height: 300px;

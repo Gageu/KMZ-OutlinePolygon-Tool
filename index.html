@@ -36,7 +36,7 @@
       </nav>
       <div class="actions">
         <button class="startOnly" data-page="resources"><i data-i="book"></i>Resources</button>
-        <button id="privacy"><i data-i="shield"></i><span id="network">Local only</span></button>
+        <button id="privacy" aria-label="Local only · How project data is handled" title="How project data is handled"><i data-i="shield"></i><span id="network">Local only</span></button>
         <button id="undo" title="Undo" aria-keyshortcuts="Control+Z" disabled><i data-i="undo"></i></button>
         <button id="redo" title="Redo" aria-keyshortcuts="Control+Y" disabled><i data-i="redo"></i></button>
         <button class="outline" id="save" title="Save project file" aria-keyshortcuts="Control+S">
@@ -101,7 +101,7 @@
       </article>
       <article id="workspace" hidden></article>
     </main>
-    <dialog id="modal"></dialog>
+    <dialog id="modal" aria-labelledby="modalTitle"></dialog>
     <input type="file" id="file" hidden />
     <div id="toast" role="status" hidden></div>
     <div id="print"></div>
