@@ -1,0 +1,208 @@
+// Optional end-to-end tests. Run with "node tests/ui.browser.cjs" with
+// playwright-core on NODE_PATH, Python 3 and Chrome installed. No build needed.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { readFile } = require('node:fs/promises');
+const { resolve } = require('node:path');
+const { chromium } = require('playwright-core');
+
+let server, browser, base;
+before(async () => {
+  // An unused loopback port keeps the test independent of any developer server.
+  server = spawn('python', ['-u', '-m', 'http.server', '0', '--bind', '127.0.0.1'], {
+    cwd: resolve(__dirname, '..'),
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  await once(server, 'spawn');
+  const [line] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(10000) });
+  base = 'http://127.0.0.1:' + /port (\d+)/.exec(String(line))[1] + '/';
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+});
+after(async () => {
+  server?.kill();
+  await browser?.close();
+});
+
+async function newPage(t) {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  await page.route('**/*', (route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort(),
+  );
+  return page;
+}
+
+async function sample(t) {
+  const page = await newPage(t);
+  await page.goto(base);
+  await page.click('#start [data-act=sample]');
+  await page.click('nav [data-page=screen]');
+  await page.waitForSelector('.findings details');
+  return page;
+}
+
+test('home wraps a long name and only resuming retains document preview', async (t) => {
+  const page = await newPage(t);
+  await page.goto(base);
+  await page.click('[data-act="sample:trail"]');
+  await page.click('nav [data-page=docs]');
+  await page.click('[data-act=review]');
+  await page.click('.brand');
+  await page.click('.resume');
+  assert.ok(await page.isVisible('#workspace .draft'));
+  await page.click('.brand');
+  await page.click('[data-act=new]');
+  await page.click('nav [data-page=docs]');
+  assert.ok(await page.isVisible('#workspace .steps'));
+  await page.click('#project');
+  await page.click('#modal [data-act=details]');
+  await page.fill('#modal input[name=name]', 'X'.repeat(90));
+  await page.click('#modal .primary');
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.click('.brand');
+  assert.equal(await page.locator('#start').evaluate((el) => el.scrollWidth), 360);
+  await page.click('#privacy');
+  assert.ok(await page.getByRole('dialog', { name: 'Local processing' }).isVisible());
+});
+
+test('CSV uses the applied distance and rejected boundary edits stay visible', async (t) => {
+  const page = await sample(t);
+  const distance = page.locator('#searchDistance');
+  const csv = page.locator('[data-act=screenCSV]');
+  async function exportCSV() {
+    const [download] = await Promise.all([page.waitForEvent('download'), csv.click()]);
+    return readFile(await download.path(), 'utf8');
+  }
+  await distance.fill('-1');
+  await distance.press('Enter');
+  assert.ok(await csv.isDisabled());
+  assert.equal(await distance.getAttribute('aria-invalid'), 'true');
+  await page.click('[data-act=resetDistance]');
+  assert.equal(await distance.inputValue(), '0');
+  await distance.fill('5000');
+  assert.match(await page.innerText('#searchStatus'), /overlaps only/);
+  assert.ok(await csv.isDisabled());
+  await distance.press('Enter');
+  const first = await exportCSV();
+  assert.equal(first.match(/"Nearby"/g)?.length, 4);
+  await page.click('#undo');
+  await distance.fill('5000');
+  await page.click('[data-act=distance]');
+  assert.equal(await exportCSV(), first);
+  await page.click('nav [data-page=map]');
+  await page.click('[data-tab=boundary]');
+  const buffer = page.locator('[data-setting=buffer]');
+  await buffer.fill('-5');
+  await buffer.press('Tab');
+  assert.equal(await buffer.inputValue(), '-5');
+  assert.match(await page.innerText('#bufferError'), /420 ft/);
+});
+
+test('Word and print warn before output and link to the changed citation', async (t) => {
+  const page = await sample(t);
+  const downloads = [];
+  page.on('download', (file) => downloads.push(file));
+  await page.click('nav [data-page=workflow]');
+  await page.click('#inspector [data-group="2"]');
+  await page.click('[data-cite="0"]');
+  await page.click('nav [data-page=screen]');
+  await page.fill('[data-note="0"]', 'Revised field note');
+  await page.click('nav [data-page=docs]');
+  await page.click('[data-act=word]');
+  await page.uncheck('#modal [data-tracking]');
+  assert.equal(await page.isChecked('#workspace [data-tracking]'), false);
+  await page.keyboard.press('Escape');
+  await page.click('#export');
+  await page.click('#modal [data-act=document]');
+  assert.ok(await page.isVisible('#modal [data-act="proceed:document"]'));
+  await page.click('#modal [data-act^="citation:"]');
+  assert.ok(await page.isVisible('.stale:focus'));
+  await page.click('[data-act=reviewWord]');
+  assert.ok(await page.isVisible('#modal [data-act="proceed:reviewWord"]'));
+  assert.equal(downloads.length, 0);
+  await page.keyboard.press('Escape');
+  await page.click('[data-update="0"]');
+  await page.click('nav [data-page=docs]');
+  assert.equal(await page.locator('.draftChecks').count(), 0);
+  const [file] = await Promise.all([page.waitForEvent('download'), page.click('[data-act=word]')]);
+  assert.match(file.suggestedFilename(), /\.docx$/);
+  assert.equal(await file.failure(), null);
+});
+
+test('failed previews block approval until retry and fresh verification, including page two', async (t) => {
+  const page = await newPage(t);
+  // Only intercept the preview export. Recognition inside the real scan module
+  // still uses its own render function and the bundled sample PDF.
+  await page.route('**/comments/scan.js', (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body: `export * from './scan.js?real';
+        import { render as original } from './scan.js?real';
+        const failed = new Set();
+        export async function render(pdf, page) {
+          if (pdf.numPages === 2 && !failed.has(page)) {
+            failed.add(page);
+            throw new Error('Simulated preview failure');
+          }
+          return original(pdf, page);
+        }`,
+    }),
+  );
+  await page.goto(base + 'comments/');
+  await page.click('#sample');
+  await page.selectOption('#jump', { index: 2 });
+  const label = page.locator('.locate').filter({ hasText: 'p. 2' }).first();
+  await label.waitFor({ timeout: 60000 });
+  await page.fill('#notes', 'Keep on retry');
+  for (const number of [1, 2]) {
+    const holder = page.locator('[data-scan-page="' + number + '"]');
+    await holder.locator('button').waitFor();
+    assert.ok(await page.isDisabled('#checked'));
+    assert.ok(await page.isDisabled('#approve'));
+    assert.ok(await page.isEnabled('#flag'));
+    await page.keyboard.press('Control+Enter');
+    assert.equal(await page.inputValue('#jump'), '2');
+    await page.click('#showScanPage');
+    assert.ok(await holder.locator('button:focus').isVisible());
+    await page.keyboard.press('Enter');
+    await holder.locator('canvas').waitFor();
+  }
+  assert.equal(await page.inputValue('#notes'), 'Keep on retry');
+  assert.equal(await page.isChecked('#checked'), false);
+  assert.ok(await page.isDisabled('#approve'));
+  await page.check('#checked');
+  assert.ok(await page.isEnabled('#approve'));
+
+  for (let i = 0; i < 3; i++) await page.click('#plus');
+  await label.press('Enter');
+  assert.ok(await page.isVisible('.locate:focus[aria-pressed=true]'));
+  for (const mode of ['stack', 'side', 'copy', 'scan', 'stack']) {
+    await page.selectOption('#paneView', mode);
+    const visible = await page.evaluate(() => {
+      const { part, id } = document.querySelector('#marks .entry.active').dataset;
+      const mark = document.querySelector('#draft [data-part="' + part + '"][data-index="' + id + '"] text');
+      const box = document.querySelector('#draft').getBoundingClientRect();
+      const label = mark.getBoundingClientRect();
+      const source = document.querySelector('#source');
+      const second = source.querySelector('[data-scan-page="2"]').getBoundingClientRect();
+      return {
+        copy:
+          !!box.width && label.left >= box.left && label.right <= box.right &&
+          label.top >= box.top && label.bottom <= box.bottom,
+        scan:
+          !!source.clientWidth && second.top < source.getBoundingClientRect().bottom &&
+          second.bottom > source.getBoundingClientRect().top &&
+          second.right <= source.getBoundingClientRect().right + 1,
+      };
+    });
+    assert.deepEqual(visible, { copy: mode !== 'scan', scan: mode !== 'copy' }, mode);
+  }
+});
