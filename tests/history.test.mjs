@@ -78,6 +78,21 @@ test('typing in one field is one step, and saved states stay reachable', () => {
   assert.equal(h.undoLabel, 'step 8');
 });
 
+test('edits made while a file is being written stay unsaved', () => {
+  const h = new History();
+  const p = createProject();
+  h.reset(p);
+  p.name = 'First';
+  h.record(p, {}, 'edit name', 'name', 0);
+  const written = h.current;
+  p.name = 'First and more';
+  h.record(p, {}, 'edit name', 'name', 10);
+  h.markSaved(written);
+  assert.equal(h.dirty, true);
+  h.markSaved();
+  assert.equal(h.dirty, false);
+});
+
 test('only geometry changes need a new boundary after undo', () => {
   const a = createProject({ ...example() });
   const b = copyProject(a);

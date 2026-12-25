@@ -68,6 +68,9 @@ test('KML holes survive parsing and JSON project reload', () => {
   assert.equal(saved.base, 'grid');
   assert.deepEqual(screen(area, saved.layers), [[]]);
   assert.throws(() => readProject({ ...p, view: [0, 0, 0] }));
+  // A map dragged off the world must not make the saved project unreadable.
+  assert.deepEqual(readProject({ ...p, view: [-2.45, 0.386, 256] }).view, [0, 0.386, 256]);
+  assert.equal(readProject({ ...p, view: [0.1, 0.3, 256 * 2 ** 24] }).view[2], 256 * 2 ** 23);
 });
 test('templates validate offline assets, map slots and dynamic fields', () => {
   const dir = new URL('../templates/', import.meta.url);

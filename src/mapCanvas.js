@@ -103,7 +103,7 @@ export class MapCanvas {
   }
 
   setOptions(opts) {
-    if ('saved' in opts && opts.saved !== this.prevSet) {
+    if ('saved' in opts && opts.saved?.tiles !== this.prevSet?.tiles) {
       this.prevSet = null;
       this.savedImages?.clear();
     }
@@ -384,7 +384,7 @@ export class MapCanvas {
   }
 
   _drawSaved(ctx, w, h) {
-    if (this.prevSet !== this.saved) {
+    if (this.prevSet?.tiles !== this.saved.tiles) {
       this.prevSet = this.saved;
       this.savedImages = new Map();
       this.tileBoxes = Object.keys(this.saved.tiles).map((id) => [id, tileBox(id)]);

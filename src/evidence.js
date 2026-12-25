@@ -38,7 +38,9 @@ export function screeningTable(p, result, hits, near) {
       [coverageWarning(l, result.ringWgs84, p.searchMeters), l.notes].filter(Boolean).join('\n'),
     ];
   });
-  const nearby = p.searchMeters ? ['Within ' + formatDistance(p.searchMeters, p.units)] : [];
+  // Keep the number and its unit on one line in a narrow column.
+  const distance = formatDistance(p.searchMeters, p.units).replace(' ', '\u00a0');
+  const nearby = p.searchMeters ? ['Additional within ' + distance] : [];
   return [
     {
       rows: [['Reference layer', 'Overlapping', ...nearby, 'Matches', 'Notes and limits'], ...rows],

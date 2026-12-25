@@ -21,7 +21,7 @@ const label = ([w, s]) =>
   Math.abs(s) + '° ' + (s < 0 ? 'S' : 'N') + '   ' + Math.abs(w) + '° ' + (w < 0 ? 'W' : 'E');
 const limit = 12;
 const zoomGrid = 150000;
-export function areaPicker({ project: p, site, initial, esc, commit, save }) {
+export function areaPicker({ project: p, site, initial, esc, commit, save, closed }) {
   const modal = document.createElement('dialog');
   modal.id = 'areas';
   modal.setAttribute('aria-labelledby', 'areaTitle');
@@ -453,9 +453,9 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
     if (old) p.layers[p.layers.indexOf(old)] = combined;
     else p.layers.push(combined);
   }
-  function apply(kind, boxes) {
+  function apply(kind, boxes, label) {
     if (Object.hasOwn(products, kind)) p.base = kind;
-    commit(kind, boxes);
+    commit(kind, boxes, label);
   }
   async function start() {
     if (controller) {
@@ -466,8 +466,10 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
       boxes = fresh(),
       old = layer();
     if (!boxes.length) {
+      // Looking at cells that already show is not an edit.
+      const hidden = raster() ? p.base !== kind : old && !old.visible;
       if (old) old.visible = true;
-      apply(kind, selected.length ? selected : saved());
+      apply(kind, selected.length ? selected : saved(), hidden ? 'show map cells' : '');
       modal.close();
       return;
     }
@@ -632,6 +634,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
     controller?.abort();
     observer.disconnect();
     modal.remove();
+    closed();
   };
   overview()
     .then((data) => {

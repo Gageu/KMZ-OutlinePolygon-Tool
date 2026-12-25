@@ -169,7 +169,7 @@ export function compile(p, result, hits, near = []) {
 // embedded figures. Never interpret project or template input as markup.
 function xml(s) {
   return String(s)
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;');

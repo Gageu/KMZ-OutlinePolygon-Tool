@@ -37,8 +37,12 @@ export class History {
     if (this.entries.length > this.limit) this.entries.shift();
     this.at = this.entries.length - 1;
   }
-  markSaved() {
-    this.saved = this.entries[this.at];
+  get current() {
+    return this.entries[this.at];
+  }
+  // Pass the entry that was written when more edits may have followed it.
+  markSaved(entry = this.current) {
+    this.saved = entry;
   }
   get dirty() {
     return this.entries[this.at] !== this.saved;

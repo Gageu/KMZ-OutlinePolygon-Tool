@@ -87,7 +87,7 @@ test('The results table lists every layer with matches and limits', () => {
     widths.reduce((a, b) => a + b),
     100,
   );
-  assert.match(rows[0][2], /^Within /);
+  assert.match(rows[0][2], /^Additional within /);
   const row = (name) => rows.find((r) => r[0] === name);
   assert.equal(row('Flood zones')[1], '1 of 1');
   assert.match(row('Flood zones')[3], /\(overlap\)/);

@@ -40,6 +40,10 @@ export function createProject(data = {}) {
     ...data,
   };
 }
+// A map dragged past the edge of the world would open blank, and one fitted to
+// a tiny image can pass the closest zoom.
+const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
+export const onWorld = ([x, y, size]) => [clamp(x, 0, 1), clamp(y, 0, 1), clamp(size, 256, 256 * 2 ** 23)];
 export function readProject(data) {
   validateTemplate(data);
   validateOffline(data);
@@ -85,9 +89,7 @@ export function readProject(data) {
       (!Array.isArray(data.view) ||
         data.view.length !== 3 ||
         !data.view.every(Number.isFinite) ||
-        data.view[2] < 256 ||
-        data.view[2] > 256 * 2 ** 23 ||
-        data.view.slice(0, 2).some((v) => Math.abs(v) > 2)))
+        data.view[2] < 256))
   )
     throw Error('Invalid project file.');
   data.features.forEach(validateFeature);
@@ -103,6 +105,7 @@ export function readProject(data) {
   }
   return createProject({
     ...data,
+    ...(data.view && { view: onWorld(data.view) }),
     base:
       ['overview', 'sample'].includes(data.base) ||
       (data.base === 'raster' && data.raster) ||

@@ -18,12 +18,12 @@ import { reviewUI } from './reviewUI.js';
 import { paths } from './workflows.js';
 import { screeningLog, summary } from './evidence.js';
 import { parseCoordinates } from './gis.js';
-import { createProject, readProject, selected } from './project.js';
+import { createProject, readProject, selected, onWorld } from './project.js';
 import { renderSheet, snapshot, formats } from './figure.js';
 import { resources, followup } from './resources.js';
 import { compile, draft, wordFile, kinds, validateTemplate } from './documents.js';
 import { History, sameBoundary } from './history.js';
-import { keepFocus } from './focus.js';
+import { keepFocus, remember } from './focus.js';
 
 const $ = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
@@ -53,7 +53,9 @@ let p,
   state = '',
   tool = 'pan',
   toastTimer,
-  target = null;
+  target = null,
+  opened = 0,
+  picking = false;
 const history = new History();
 const modifier = /Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 const map = new MapCanvas($('#viewport'), {
@@ -75,7 +77,11 @@ function notify(msg, undoable = false) {
   clearTimeout(toastTimer);
   $('#toast').innerHTML = esc(msg) + (undoable ? '<button type="button" data-act="undo">Undo</button>' : '');
   $('#toast').hidden = false;
-  toastTimer = setTimeout(() => ($('#toast').hidden = true), undoable ? 9000 : 5000);
+  // Longer messages stay long enough to read.
+  toastTimer = setTimeout(
+    () => ($('#toast').hidden = true),
+    Math.max(undoable ? 9000 : 5000, msg.length * 70),
+  );
 }
 
 // Record an edit once the current handler finishes, so callers can report it
@@ -120,6 +126,20 @@ function step(direction) {
   else compute();
   notify(`${direction === 'undo' ? 'Undone' : 'Redone'}: ${state.label}`);
 }
+// The control that opened a dialog may be redrawn before the dialog closes.
+function focused() {
+  const el = document.activeElement,
+    main = $('main');
+  return el !== main && main.contains(el) ? remember(main, el) : null;
+}
+let opener = null;
+modal.addEventListener('close', () => {
+  if (modal.open) return;
+  // Until the next frame, focus can still be on a button in the closed dialog.
+  const el = document.activeElement;
+  if (el === document.body || modal.contains(el)) opener?.()?.focus({ preventScroll: true });
+  opener = null;
+});
 function dialog(title, content, submit) {
   modal.innerHTML = `<form><div class="line"><h2>${esc(title)}</h2><button type="button" data-act="close" aria-label="Close">${icon('x')}</button></div>${content}
     ${submit ? '<p class="formError warning" role="alert" hidden></p><div class="end"><button type="button" data-act="close">Cancel</button><button class="primary">Apply</button></div>' : ''}</form>`;
@@ -137,7 +157,9 @@ function dialog(title, content, submit) {
       }
     }
   };
-  if (!modal.open) modal.showModal();
+  if (modal.open) return;
+  opener = focused();
+  modal.showModal();
 }
 modal.onclick = (e) => {
   if (e.target === modal) modal.close();
@@ -178,6 +200,8 @@ function loadProject(data, art = {}) {
   p = data;
   edit = null;
   target = null;
+  opened++;
+  waiting.length = 0;
   hiddenGuides.clear();
   history.reset(p, images);
   showHistory();
@@ -211,7 +235,10 @@ function compute(fit = false, reuse = false) {
   map.setData({ includedFeatures: features, excludedFeatures: p.features.filter((f) => !selected(p, f)) });
   state = features.length ? calculating : 'Select or add site geometry';
   render();
-  if (!features.length) return;
+  if (!features.length) {
+    waiting.splice(0).forEach((resolve) => resolve());
+    return;
+  }
   if (fit) map.fitToBounds();
   const params = {
     mode: p.mode,
@@ -480,8 +507,8 @@ function editLayer(i) {
     <div class="pair"><label>Category<select name="kind">${options(categories, l.kind)}</select></label>
     ${field('color', 'Color', shown, 'type="color"')}</div>
     ${field('source', 'Source and date', l.source, 'required')}
-    <div class="actions order"><button type="button" class="outline" data-act="raise:${i}" ${i ? '' : 'disabled'}>↑ Move up</button>
-    <button type="button" class="outline" data-act="lower:${i}" ${i < p.layers.length - 1 ? '' : 'disabled'}>↓ Move down</button><span class="fine">Lower layers draw on top.</span></div>
+    <div class="actions order"><button type="button" class="outline" data-act="raise:${i}">↑ Move up</button>
+    <button type="button" class="outline" data-act="lower:${i}">↓ Move down</button><span class="fine"><span role="status"></span> Lower layers draw on top.</span></div>
     ${action('remove:' + i, 'Remove layer', 'x')}`,
     ({ color, ...data }) => {
       Object.assign(l, data);
@@ -492,6 +519,25 @@ function editLayer(i) {
       render();
     },
   );
+  layerPlace(i);
+}
+// Moving a layer updates its open dialog in place, so typed details and the
+// focused button stay.
+function layerPlace(i) {
+  const button = (key) => modal.querySelector(`[data-act^="${key}:"]`);
+  const up = button('raise'),
+    down = button('lower'),
+    count = p.layers.length;
+  for (const [key, b] of Object.entries({ raise: up, lower: down, remove: button('remove') }))
+    b.dataset.act = key + ':' + i;
+  if (i && i < count - 1) up.disabled = down.disabled = false;
+  else {
+    const [end, other] = i ? [down, up] : [up, down];
+    other.disabled = count < 2;
+    if (document.activeElement === end) other.focus();
+    end.disabled = true;
+  }
+  modal.querySelector('.order [role=status]').textContent = `Layer ${i + 1} of ${count}.`;
 }
 function projectMenu() {
   dialog(
@@ -593,6 +639,7 @@ function basemaps() {
 }
 function areas(kind) {
   modal.close();
+  const back = focused();
   const site = result?.ringWgs84 || map.includedFeatures.flatMap((f) => [...f.points, ...f.polylines.flat()]);
   areaPicker({
     project: p,
@@ -600,8 +647,11 @@ function areas(kind) {
     initial: kind || (p.offline[p.base] ? p.base : 'topo'),
     esc,
     save,
-    commit: (source, boxes) => {
-      changed(source ? 'add map cells' : 'remove map cell');
+    closed: () => {
+      if (document.activeElement === document.body) back?.()?.focus({ preventScroll: true });
+    },
+    commit: (source, boxes, label = source ? 'add map cells' : 'remove map cell') => {
+      if (label) changed(label);
       refresh();
       if (!source) return;
       if (!p.plate && p.offline[source]) {
@@ -647,10 +697,21 @@ async function addFiles(files, role) {
         p.features = p.features.concat(parsed.features);
         for (const f of parsed.features)
           if (f.type !== 'overlay' && !p.types.includes(f.type)) p.types.push(f.type);
+        // New features must not stay out of the boundary behind an earlier filter.
+        const off = p.foldersOff.filter((id) => parsed.features.some((f) => f.folderId === id));
+        if (off.length) {
+          p.foldersOff = p.foldersOff.filter((id) => !off.includes(id));
+          warnings.push(`Folder turned back on: ${off.join(', ')}.`);
+        }
       } else {
         if (p.layers.length >= 12) throw Error('A sheet holds 12 reference layers. Remove one first.');
         const features = parsed.features.filter((f) => f.visible && f.type !== 'overlay');
         if (!features.length) throw Error('No visible vector geometry found.');
+        const left = parsed.features.length - features.length;
+        if (left)
+          warnings.push(
+            `${file.name}: left out ${left} hidden or image overlay ${left === 1 ? 'feature' : 'features'}.`,
+          );
         const name = file.name.replace(/\.[^.]+$/, '').replaceAll('_', ' ');
         p.layers.push({ name, features, visible: true, kind: guessCategory(name), source: file.name });
       }
@@ -684,7 +745,7 @@ let dropped = [];
 function dropFiles(files) {
   dropped = files;
   const [file] = files;
-  const picture = /\.(png|jpe?g)$/i.test(file.name);
+  const picture = files.length === 1 && /\.(png|jpe?g)$/i.test(file.name);
   if (files.length === 1 && !picture && (savedProject(file) || !(p.features.length || p.layers.length)))
     return importData(file, 'site');
   dialog(
@@ -707,7 +768,7 @@ const savedProject = (file) => /\.review( ?\(\d+\))?\.json$/i.test(file.name);
 function enterCoordinates() {
   dialog(
     'Enter site coordinates',
-    `<p id="coordinateHelp">Latitude, longitude in WGS 84. Put each location on its own line. A name can come first.</p>
+    `<p id="coordinateHelp">Latitude, longitude in WGS 84. Put each location on its own line. A name and a comma can come first.</p>
     <label>Locations<textarea name="places" rows="5" required spellcheck="false" aria-describedby="coordinateHelp" placeholder="Trailhead, 47.5301, -121.8102&#10;47°31'48&quot;N 121°48'36&quot;W"></textarea></label>`,
     ({ places }) => {
       const added = parseCoordinates(places).map(({ name, coords }, i) =>
@@ -876,9 +937,9 @@ function importMenu() {
   );
 }
 const fileName = (ext) => (p.name.replace(/[^\w.-]+/g, '_') || 'review') + '.' + ext;
-function download(data, ext, type) {
+function download(data, ext, type, name = fileName(ext)) {
   const a = document.createElement('a');
-  a.download = fileName(ext);
+  a.download = name;
   a.href = URL.createObjectURL(new Blob([data], { type }));
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
@@ -887,32 +948,49 @@ function download(data, ext, type) {
 // download a new copy. Returns false when the user cancels.
 async function save(copy = false) {
   recordEdit();
-  const data = JSON.stringify({ ...p, view: [map.centerX, map.centerY, map.worldPx] });
+  const data = JSON.stringify({ ...p, view: onWorld([map.centerX, map.centerY, map.worldPx]) });
+  // Edits, or another project, can follow while the file is being written. Only
+  // the state in the file counts as saved, and only for the project it is from.
+  const written = history.current,
+    project = opened,
+    name = fileName('review.json');
+  async function saved(file) {
+    // Later saves stay with the original after a copy to another file.
+    const separate = copy && target && !(await file?.isSameEntry(target));
+    if (separate || project !== opened) return;
+    target = file;
+    history.markSaved(written);
+    showHistory();
+  }
   if (window.showSaveFilePicker) {
     try {
-      const file =
-        (!copy && target) ||
-        (await showSaveFilePicker({
-          suggestedName: fileName('review.json'),
-          types: [{ description: 'Review project', accept: { 'application/json': ['.review.json'] } }],
-        }));
+      let file = !copy && target;
+      if (!file) {
+        if (picking) return false;
+        picking = true;
+        try {
+          file = await showSaveFilePicker({
+            suggestedName: name,
+            types: [{ description: 'Review project', accept: { 'application/json': ['.review.json'] } }],
+          });
+        } finally {
+          picking = false;
+        }
+      }
       const writer = await file.createWritable();
       await writer.write(data);
       await writer.close();
-      target = file;
-      history.markSaved();
-      showHistory();
+      await saved(file);
       notify('Saved ' + file.name);
       return true;
     } catch (e) {
       if (e.name === 'AbortError') return false;
       // A moved file or a blocked picker falls through to a download.
-      target = null;
+      notify(`That file could not be written. Downloaded ${name} instead.`);
     }
   }
-  download(data, 'review.json', 'application/json');
-  history.markSaved();
-  showHistory();
+  download(data, 'review.json', 'application/json', name);
+  await saved(null);
   return true;
 }
 function exportMenu() {
@@ -937,6 +1015,8 @@ async function output(key) {
     return;
   }
   await boundaryReady();
+  // The click may come before the redraw that a held button postponed.
+  if (stale) figure();
   if (['kml', 'shape', 'geo', 'preview'].includes(key)) {
     if (!result) throw Error(state);
     const name = (p.sample ? 'Sample - ' : '') + p.name + ' Boundary';
@@ -1395,7 +1475,7 @@ async function act(id) {
       [p.layers[i], p.layers[j]] = [p.layers[j], p.layers[i]];
       changed('reorder layers');
       refresh();
-      editLayer(j);
+      layerPlace(j);
       break;
     }
     case 'toggle':
@@ -1406,7 +1486,8 @@ async function act(id) {
       break;
     case 'locate':
       if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
-      changed('show layer');
+      // Looking at a layer that already shows is not an edit.
+      if (!p.layers[i].visible || !p.outline) changed('show layer');
       p.layers[i].visible = true;
       p.outline = true;
       render();
@@ -1592,6 +1673,10 @@ async function act(id) {
         delete section.frozen;
         delete section.ratio;
       } else {
+        await boundaryReady();
+        if (stale) figure();
+        // Undo may have replaced the draft during the wait.
+        if (!p.doc.sections.includes(section)) break;
         section.frozen = snapshot(sheet, map).toDataURL();
         section.ratio = sheet.width / sheet.height;
       }
@@ -1723,7 +1808,17 @@ document.addEventListener('keydown', (e) => {
   const direction = key === 'y' || (key === 'z' && e.shiftKey) ? 'redo' : key === 'z' ? 'undo' : '';
   if (key === 's' && !e.shiftKey) {
     e.preventDefault();
-    if (!open && $('#start').hidden) act('save');
+    if (open || !$('#start').hidden) return;
+    // A number still being typed is applied only when its field loses focus.
+    const el = document.activeElement;
+    if (el.matches('input[data-setting][type=number]')) {
+      const valid = el.value && el.validity.valid;
+      el.blur();
+      el.focus();
+      // Leave the message about the refused number on screen.
+      if (!valid) return;
+    }
+    act('save');
   } else if (direction && !open && $('#start').hidden && !textField(e.target)) {
     // Text fields keep the browser's own undo.
     e.preventDefault();
