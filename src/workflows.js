@@ -447,6 +447,29 @@ export function reviewStatus(review, path = review.path) {
   const outstanding = items.filter(([key]) => !checked(record(review, key, path)));
   return { total: items.length, done: items.length - outstanding.length, outstanding };
 }
+// The outstanding items for one assignee, or for everyone, by target date with
+// undated items last. The @ keeps names apart from the other group keys.
+export function openItems(review, owner, today) {
+  const people = new Map();
+  const all = reviewStatus(review).outstanding.map(([key, label]) => {
+    const item = record(review, key);
+    const name = item.owner.trim();
+    const group = name ? '@' + name.toLowerCase() : 'none';
+    if (!people.has(group)) people.set(group, { key: group, label: name || 'Unassigned', count: 0 });
+    people.get(group).count++;
+    return { key, label, item, name, group, overdue: !!item.due && item.due < today };
+  });
+  const sorted = [...people.values()].sort(
+    (a, b) => (a.key === 'none') - (b.key === 'none') || a.label.localeCompare(b.label),
+  );
+  const choices = sorted.length > 1 ? [{ key: '', label: 'Everyone', count: all.length }, ...sorted] : [];
+  const chosen = choices.some(({ key }) => key === owner) ? owner : '';
+  const date = ({ item }) => item.due || '~';
+  const items = all
+    .filter(({ group }) => !chosen || group === chosen)
+    .sort((a, b) => (date(a) < date(b) ? -1 : +(date(a) > date(b))));
+  return { items, choices, owner: chosen };
+}
 // Limit each printed table to three alternatives so that long descriptions
 // remain readable on letter paper. Repeat the topic column in each table.
 function comparisonTables({ names, rows }) {

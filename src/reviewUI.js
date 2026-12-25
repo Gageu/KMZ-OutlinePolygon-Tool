@@ -1,4 +1,4 @@
-import { paths, stages, groups, record, reviewStatus, checked } from './workflows.js';
+import { paths, stages, groups, record, reviewStatus, checked, openItems } from './workflows.js';
 import { citeLayer, summary, csv } from './evidence.js';
 import { icon } from './icons.js';
 import { portals } from './catalog.js';
@@ -14,10 +14,21 @@ const guidance = {
 };
 
 export function reviewUI({ esc, options, notify, download, refresh, work, side, getData, changed, intro }) {
-  let group = 0;
+  let group = 0,
+    path,
+    owner = '';
+  // The view and its CSV share this list. The filter is never part of the project.
+  function openList(r) {
+    const list = openItems(r, owner, new Date().toLocaleDateString('sv-SE'));
+    owner = list.owner;
+    return list;
+  }
   function outline() {
     const { p } = getData(),
       r = p.review;
+    // Undo can change the process too, so check on every redraw.
+    if (path !== r.path) owner = '';
+    path = r.path;
     const list = groups(r);
     if (group >= list.length) group = 0;
     const progress = reviewStatus(r);
@@ -44,8 +55,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     const progress = reviewStatus(r);
     const [link, url] = guidance[r.path];
     const open = group === -1;
-    const [title, tasks] = open ? ['Open items', progress.outstanding] : list[group];
-    const today = new Date().toLocaleDateString('sv-SE');
+    const [title, tasks] = open ? ['Open items'] : list[group];
     const mobile = Object.fromEntries(list.map(([t], i) => [i, t]));
     const head = `<div class="mobileOutline"><select aria-label="Review process" data-process>${options(paths, r.path)}</select>
       <select aria-label="Worksheet section" data-go>${options({ ...mobile, '-1': `Open items (${progress.outstanding.length})` }, String(group))}</select>
@@ -53,21 +63,27 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       <div class="line"><div><h3>${paths[r.path]}</h3><h1>${title}</h1></div>
       <button class="primary" data-act="reviewWord">${icon('download')}Word draft</button></div>
       <div class="guide">${r.path === 'sepa' ? 'Working notes for the agency form. Confirm local procedures.' : 'Use the responsible agency’s current procedures.'} <a href="${url}" target="_blank" rel="noreferrer">${link} ↗</a></div>`;
-    if (open)
+    if (open) {
+      const { items, choices } = openList(r);
+      const names = Object.fromEntries(choices.map(({ key, label, count }) => [key, `${label} (${count})`]));
       return (
         head +
         `<p>Items stay open until you record a response or rationale and mark them reviewed or not applicable. This tracks your work only.</p>
-      <button class="outline" data-matrix="log">${icon('download')}Open items CSV</button>
+      <div class="line openFilter">${choices.length ? `<label>Assigned to<select data-owner>${options(names, owner)}</select></label>` : ''}
+      <button class="outline" data-matrix="log">${icon('download')}Open items CSV</button></div>
       ${
-        tasks
-          .map(([key, label]) => {
-            const rec = record(r, key);
-            return `<button class="issue" data-group="${list.findIndex(([, items]) => items.some(([k]) => k === key))}" data-jump="${key}"><span>${label}<small>${esc(rec.owner || 'Unassigned')} · ${rec.status === 'pending' ? 'Follow-up' : 'Open'}</small></span><span class="${rec.due && rec.due < today ? 'flag' : ''}">${esc(rec.due)}</span>${icon('right')}</button>`;
-          })
-          .join('') ||
-        '<p>All prompts have a recorded disposition. Confirm agency requirements separately.</p>'
-      }`
+        items.length
+          ? `<p class="fine">${items.length} ${items.length === 1 ? 'item' : 'items'} shown · ${items.filter((i) => i.overdue).length} overdue</p>`
+          : '<p>All prompts have a recorded disposition. Confirm agency requirements separately.</p>'
+      }
+      ${items
+        .map(
+          ({ key, label, item, name, overdue }) =>
+            `<button class="issue" data-group="${list.findIndex(([, prompts]) => prompts.some(([k]) => k === key))}" data-jump="${key}"><span>${label}<small>${esc(name || 'Unassigned')} · ${item.status === 'pending' ? 'Follow-up' : 'Open'}</small></span><span class="${overdue ? 'flag' : ''}">${overdue ? 'Overdue · ' : ''}${esc(item.due)}</span>${icon('right')}</button>`,
+        )
+        .join('')}`
       );
+    }
     return (
       head +
       (intro?.() || '') +
@@ -131,19 +147,16 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       return;
     }
     if (op === 'log') {
-      const rows = reviewStatus(r).outstanding.map(([key, label]) => {
-        const rec = record(r, key);
-        return [
-          p.name,
-          paths[r.path],
-          label,
-          rec.status === 'pending' ? 'Follow-up' : 'Open',
-          rec.owner,
-          rec.due,
-          rec.text,
-          rec.source,
-        ];
-      });
+      const rows = openList(r).items.map(({ label, item }) => [
+        p.name,
+        paths[r.path],
+        label,
+        item.status === 'pending' ? 'Follow-up' : 'Open',
+        item.owner,
+        item.due,
+        item.text,
+        item.source,
+      ]);
       return download(
         csv([
           ['Project', 'Process', 'Item', 'Status', 'Assigned to', 'Target', 'Response', 'Evidence'],
@@ -176,6 +189,11 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     }
     if (d.go !== undefined) {
       go(+t.value);
+      return;
+    }
+    if (d.owner !== undefined) {
+      owner = t.value;
+      refresh();
       return;
     }
     if (d.nonproject !== undefined) {
@@ -212,6 +230,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     click,
     reset() {
       group = 0;
+      owner = '';
     },
   };
 }

@@ -149,7 +149,7 @@ const field = (name, label, value, extra = '') =>
   `<label>${label}<input name="${name}" value="${esc(value)}" ${extra}></label>`;
 const options = (obj, value) =>
   Object.entries(obj)
-    .map(([k, v]) => `<option value="${k}" ${k === value ? 'selected' : ''}>${esc(v)}</option>`)
+    .map(([k, v]) => `<option value="${esc(k)}" ${k === value ? 'selected' : ''}>${esc(v)}</option>`)
     .join('');
 const check = (id, label, value) =>
   `<label class="check"><input type="checkbox" data-setting="${id}" ${value ? 'checked' : ''}>${esc(label)}</label>`;
@@ -1713,6 +1713,11 @@ const textField = (el) => el.matches?.('textarea,input:not([type=checkbox])');
 document.addEventListener('keydown', (e) => {
   const open = document.querySelector('dialog[open]');
   if (e.key === 'Escape' && !open) setTool('pan');
+  if (e.key === 'Enter' && e.target.id === 'searchDistance') {
+    // Without this, the same press would also close an error message.
+    e.preventDefault();
+    if (!e.repeat) $('[data-act=distance]').click();
+  }
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
   const key = e.key.toLowerCase();
   const direction = key === 'y' || (key === 'z' && e.shiftKey) ? 'redo' : key === 'z' ? 'undo' : '';

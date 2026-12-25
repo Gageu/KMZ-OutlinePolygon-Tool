@@ -138,6 +138,14 @@
   display: block;
   color: var(--muted);
   margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.openFilter {
+  align-items: flex-end;
+}
+.openFilter label {
+  margin: 0;
+  min-width: 0;
 }
 .matrix {
   overflow: auto;
