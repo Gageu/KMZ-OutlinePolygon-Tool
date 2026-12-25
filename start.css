@@ -1,0 +1,89 @@
+/* Keep home separate from the figure editor and its print layout. */
+button.brand { justify-content:flex-start; text-align:left; border:0; border-radius:0 }
+button.brand:hover {background:none}
+body:not(.starting) .startOnly,
+.starting :is(main,header nav,#undo,#redo,#save,#export) {display:none}
+.starting header {padding-block:0;min-height:60px}
+.starting #privacy {display:flex}
+.starting #privacy span {display:inline}
+#start {flex:1;overflow:auto;background:#f7f9f8}
+.startInner {max-width:1110px;margin:auto;padding:clamp(26px,5vh,62px) 36px 26px}
+.startIntro {border-bottom:1px solid var(--line);padding-bottom:24px}
+#startTitle {font-size:clamp(25px,3vw,34px);letter-spacing:-1px;line-height:1.2;outline:none}
+.startIntro p {font-size:15px;margin:9px 0 18px}
+.startActions,.startFoot,.startFoot span {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.startActions button {min-height:39px;padding-inline:15px}
+.resume {margin-top:12px;padding:0;color:var(--green);white-space:normal;text-align:left;max-width:100%;overflow-wrap:anywhere}
+.startColumns {display:grid;grid-template-columns:1.58fr 1fr;gap:clamp(30px,5vw,75px);margin:24px 0}
+.startColumns h2 {margin:0 0 13px;font-size:17px;letter-spacing:-.25px}
+.taskList :is(button,a) {display:grid;grid-template-columns:24px 1fr 18px;align-items:center;gap:14px;
+ width:100%;padding:13px 6px;text-align:left;white-space:normal;text-decoration:none;color:inherit;border:0;border-radius:0;
+ border-bottom:1px solid var(--line)}
+.taskList :is(button,a):last-child {border-bottom:0}
+.taskList :is(button,a):hover {background:#eaf2ef;color:var(--green)}
+.taskList svg:first-child {width:22px;height:22px;color:var(--green)}
+.taskList svg:last-child {color:#768887;width:16px}
+.taskList strong {display:block;font-size:15px;font-weight:600;margin-bottom:4px}
+.startColumns small {display:block;color:#566769;font-size:13px;font-weight:400;line-height:1.4}
+.samplePanel {background:white;border:1px solid #d3deda;border-radius:9px;overflow:hidden}
+.sampleMap {display:block;width:100%;height:auto;border-bottom:1px solid var(--line)}
+.samplePanel>div {padding:19px 21px}
+.samplePanel h3 {text-transform:none;letter-spacing:-.25px;font-size:17px;color:#213435;margin:0 0 5px}
+.samplePanel p {font-size:14px;margin:13px 0 16px;white-space:normal}
+.samplePanel button {color:var(--green)}
+.moreExample {display:grid;grid-template-columns:20px 1fr 16px;gap:12px;width:100%;margin-top:10px;padding:12px 14px;text-align:left;white-space:normal;
+ background:white;border:1px solid #d3deda;border-radius:9px}
+.moreExample svg {width:18px;color:var(--green)}
+.moreExample svg:last-child {width:16px;color:#768887}
+.moreExample strong {display:block;font-weight:600;margin-bottom:2px}
+.startFoot {border-top:1px solid var(--line);padding-top:18px;justify-content:space-between;color:#516467;font-size:13px}
+.startFoot span {flex-wrap:nowrap}
+.startFoot svg {color:var(--green);flex:none}
+.startFoot label {margin:0}
+@media(min-width:901px) and (max-height:790px){
+ .startInner {padding-block:22px 14px}
+ .startIntro {padding-bottom:17px}
+ .startColumns {margin:17px 0;grid-template-columns:1.8fr 1fr}
+ .startColumns h2 {margin-bottom:8px}
+ .taskList :is(button,a){padding-block:10px}
+ .samplePanel>div{padding:14px 18px}
+ .startFoot {padding-top:12px}
+ .samplePanel p{margin:9px 0 12px}
+}
+@media(max-width:900px){
+ .startInner {padding:25px 20px}
+ .startColumns {grid-template-columns:1fr;gap:20px}
+ .samplePanel {display:grid;grid-template-columns:40% 1fr;align-items:center}
+ .sampleMap {height:100%;background:#f1f3ed}
+}
+@media(max-width:550px){
+ .starting .brand {width:auto}
+ .starting #privacy span,.starting .startOnly svg{display:none}
+ .starting header .actions {gap:0}
+ .startActions button {padding-inline:10px}
+ .samplePanel {display:block}
+ .sampleMap {height:auto}
+ .taskList :is(button,a){padding-inline:0;gap:10px}
+}
+
+/* Contextual help in empty Screening and Documents pages. */
+.steps {background:white;border:1px solid #cfe0d9;border-left:4px solid var(--green);border-radius:8px;padding:18px 22px;margin:16px 0 22px}
+.steps h2 {margin:0 0 6px;font-size:16px}
+.steps ol {list-style:none;margin:0;padding:0}
+.steps li {display:grid;grid-template-columns:26px 1fr auto;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid var(--line)}
+.steps li:last-child {border-bottom:0}
+.steps .step {display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--pale);color:var(--green);font-weight:700;font-size:13px}
+.steps .step svg {width:15px;height:15px}
+.steps strong {display:block;font-weight:600}
+.steps li p {margin:3px 0 0;color:var(--muted);white-space:normal}
+.steps li.done strong {color:var(--muted);font-weight:500}
+.steps li.done p {display:none}
+.steps .stepActions {display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.steps > .fine {margin:8px 0 0}
+/* Visually hidden text for screen readers, used across the app. */
+.sr {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:620px){
+ .steps {padding:14px 16px}
+ .steps li {grid-template-columns:26px 1fr;align-items:start}
+ .steps .stepActions {grid-column:2;justify-content:flex-start}
+}

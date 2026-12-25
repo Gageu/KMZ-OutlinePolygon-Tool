@@ -12,15 +12,16 @@ import {
   latitude,
   longitude,
 } from './cells.js';
-import { gridBounds, services, regions, publicBounds } from './catalog.js';
+import { gridBounds, services, regions, publicBounds, portals } from './catalog.js';
 import { requestLayer, queryURL, serviceLayer } from './layers.js';
 import { icon } from './icons.js';
+import { parseCoordinates } from './gis.js';
 
 const label = ([w, s]) =>
   Math.abs(s) + '° ' + (s < 0 ? 'S' : 'N') + '   ' + Math.abs(w) + '° ' + (w < 0 ? 'W' : 'E');
 const limit = 12;
 const zoomGrid = 150000;
-export function areaPicker({ project: p, site, initial, esc, commit, save }) {
+export function areaPicker({ project: p, site, initial, esc, commit, save, closed }) {
   const modal = document.createElement('dialog');
   modal.id = 'areas';
   modal.setAttribute('aria-labelledby', 'areaTitle');
@@ -373,18 +374,16 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
   canvas.onblur = canvas.onfocus = schedule;
   function suggest() {
     const q = search.value.trim().toLowerCase().replaceAll(',', '').replace(/\s+/g, ' ');
-    const coords = search.value
-      .trim()
-      .split(/[,\s]+/)
-      .map(Number);
+    let place;
+    try {
+      [place] = parseCoordinates(search.value);
+    } catch {
+      // Not coordinates, so search place names instead.
+    }
     choices = [];
-    if (
-      coords.length === 2 &&
-      coords.every(Number.isFinite) &&
-      Math.abs(coords[0]) <= 85 &&
-      Math.abs(coords[1]) <= 180
-    ) {
-      choices = [{ name: coords.join('°, ') + '°', go: () => jump(coords[1], coords[0]) }];
+    if (place && !place.name) {
+      const [lon, lat] = place.coords;
+      choices = [{ name: `${+lat.toFixed(6)}°, ${+lon.toFixed(6)}°`, go: () => jump(lon, lat) }];
     } else {
       const list = q
         ? { ...jumps, ...Object.fromEntries((atlas?.states || []).map((s) => [s.name, s.box])), ...jumps }
@@ -454,9 +453,9 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
     if (old) p.layers[p.layers.indexOf(old)] = combined;
     else p.layers.push(combined);
   }
-  function apply(kind, boxes) {
+  function apply(kind, boxes, label) {
     if (Object.hasOwn(products, kind)) p.base = kind;
-    commit(kind, boxes);
+    commit(kind, boxes, label);
   }
   async function start() {
     if (controller) {
@@ -467,8 +466,10 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
       boxes = fresh(),
       old = layer();
     if (!boxes.length) {
+      // Looking at cells that already show is not an edit.
+      const hidden = raster() ? p.base !== kind : old && !old.visible;
       if (old) old.visible = true;
-      apply(kind, selected.length ? selected : saved());
+      apply(kind, selected.length ? selected : saved(), hidden ? 'show map cells' : '');
       modal.close();
       return;
     }
@@ -510,7 +511,8 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
       if (task.signal.aborted) {
         note(task.signal.reason?.name === 'AbortError' ? 'Download cancelled.' : task.signal.reason.message);
       } else if (failed) {
-        status.innerHTML = `${esc(e.message)}. Batch unchanged. <a target="_blank" rel="noreferrer" href="${esc(queryURL(kind, failed))}">Open GeoJSON for ${label(failed)} ↗</a><p>Save the full response and import only this cell’s file.</p><button data-do="response" class="outline">Load saved response</button>`;
+        const [provider, site] = portals[services[kind][2]];
+        status.innerHTML = `${esc(e.message.replace(/\.$/, ''))}. Batch unchanged. <a target="_blank" rel="noreferrer" href="${esc(queryURL(kind, failed))}">Open GeoJSON for ${label(failed)} ↗</a><p>Save the full response and import only this cell’s file.</p><button data-do="response" class="outline">Load saved response</button><p>Or check the provider’s own map: <a target="_blank" rel="noreferrer" href="${esc(site)}">${esc(provider)} ↗</a></p>`;
       } else note(e.message);
     } finally {
       task.abort();
@@ -577,8 +579,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
           update();
           break;
         case 'save':
-          save();
-          note('Project file downloaded with all saved cells.');
+          if (await save()) note('Project file saved with all downloaded cells.');
           break;
         case 'download':
           await start();
@@ -634,6 +635,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save }) {
     controller?.abort();
     observer.disconnect();
     modal.remove();
+    closed();
   };
   overview()
     .then((data) => {

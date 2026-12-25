@@ -120,7 +120,8 @@ export function credit(p) {
     set.cells.length +
     (set.cells.length === 1 ? ' cell' : ' cells') +
     ' · last download ' +
-    set.date + ' UTC'
+    set.date +
+    ' UTC'
   );
 }
 
@@ -143,8 +144,10 @@ export function mergeLayers(old, added) {
     }
     for (const key of local) seen.add(key);
   }
+  const limits = [...new Set(layers.flatMap((l) => l.limits || []))];
   const result = {
     ...layers[0],
+    ...(limits.length && { limits }),
     cells,
     features,
     source: layers.map((l) => l.source).join('\n'),

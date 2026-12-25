@@ -12,14 +12,20 @@
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./review.css" />
     <link rel="stylesheet" href="./areas.css" />
+    <link rel="stylesheet" href="./start.css" />
     <link rel="icon" href="./mark.svg" />
   </head>
   <body>
+    <!-- src/app.js removes this as its last step. It appears only after a few seconds. -->
+    <p id="loading">
+      If this message stays, the app could not start. Open it from its web address or a local web server
+      instead of double-clicking the file, then reload the page in an up-to-date browser.
+    </p>
     <header>
-      <div class="brand">
+      <button class="brand" data-act="home" title="Home">
         <img src="./mark.svg" width="40" alt="" />
-        <div>NEPA / SEPA<small>REVIEW TOOL</small></div>
-      </div>
+        <span>NEPA / SEPA<small>REVIEW TOOL</small></span>
+      </button>
       <nav aria-label="Workspace">
         <button data-page="map"><i data-i="map"></i>Map</button>
         <button data-page="screen"><i data-i="scan"></i>Screening<span id="flags"></span></button>
@@ -29,13 +35,17 @@
         <button data-page="resources"><i data-i="book"></i>Resources</button>
       </nav>
       <div class="actions">
-        <button id="privacy"><i data-i="shield"></i><span id="network">Local only</span></button>
-        <button class="outline" id="save" title="Save project file">
-          <i data-i="save"></i><span>Save</span>
+        <button class="startOnly" data-page="resources"><i data-i="book"></i>Resources</button>
+        <button id="privacy" aria-label="Local only · How project data is handled" title="How project data is handled"><i data-i="shield"></i><span id="network">Local only</span></button>
+        <button id="undo" title="Undo" aria-keyshortcuts="Control+Z" disabled><i data-i="undo"></i></button>
+        <button id="redo" title="Redo" aria-keyshortcuts="Control+Y" disabled><i data-i="redo"></i></button>
+        <button class="outline" id="save" title="Save project file" aria-keyshortcuts="Control+S">
+          <i data-i="save"></i><span>Save</span><span class="sr"></span>
         </button>
         <button class="primary" id="export"><i data-i="download"></i>Export<i data-i="down"></i></button>
       </div>
     </header>
+    <section id="start" role="main" hidden aria-labelledby="startTitle"></section>
     <main>
       <aside>
         <section class="project">
@@ -55,6 +65,7 @@
         <button id="basemap"></button>
       </aside>
       <article id="mapPage">
+        <h1 class="sr">Map figure</h1>
         <div class="toolbar">
           <span id="plateLabel" hidden>Finished map image</span>
           <div class="tools">
@@ -73,12 +84,15 @@
             <button id="edit" class="outline"><i data-i="edit"></i>Edit figure</button>
           </div>
         </div>
+        <section id="mapGuide" aria-label="Next step" hidden></section>
         <div id="stage">
           <div id="paper">
             <canvas id="sheet"></canvas>
             <canvas
               id="viewport"
-              aria-label="Interactive map. Drag to pan or use the toolbar to zoom and add points."
+              tabindex="0"
+              role="application"
+              aria-label="Interactive map. Arrow keys pan, Shift and arrow keys pan slowly, plus and minus zoom, 0 fits the project. With the point or measure tool, Enter uses the center of the map."
             ></canvas>
           </div>
           <div id="hint" hidden></div>
@@ -87,7 +101,7 @@
       </article>
       <article id="workspace" hidden></article>
     </main>
-    <dialog id="modal"></dialog>
+    <dialog id="modal" aria-labelledby="modalTitle"></dialog>
     <input type="file" id="file" hidden />
     <div id="toast" role="status" hidden></div>
     <div id="print"></div>

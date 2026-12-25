@@ -30,6 +30,20 @@ export const portals = {
     'https://fws.maps.arcgis.com/apps/mapviewer/index.html?webmap=9d8de5e265ad4fe09893cf75b8dbfb77',
     'Separate proposed from final units. Check rules, effective dates, species lists and consultation needs. Verify marine species separately.',
   ],
+  wetland: [
+    'USFWS · National Wetlands Inventory',
+    'https://www.fws.gov/program/national-wetlands-inventory/wetlands-mapper',
+    'Review wetland types, imagery dates and gaps. Confirm site conditions and jurisdiction separately.',
+  ],
+};
+// Every official map to link to. The app has no flood download, so FEMA is only a link.
+export const mapSites = {
+  ...portals,
+  flood: [
+    'FEMA · Flood Map Service Center',
+    'https://msc.fema.gov/portal/home',
+    'Verify effective panels, dates, flood hazard areas and revisions against local floodplain rules.',
+  ],
 };
 export const services = {
   federal: [
@@ -105,6 +119,24 @@ export const categories = {
   river: 'River',
   other: 'Other',
 };
+
+// Suggest a category from a file name. Review prompts find layers by category,
+// and the user confirms it in Layer details.
+const hints = {
+  wetland: /wetland|\bnwi\b/,
+  flood: /flood|fema|nfhl|sfha/,
+  habitat: /habitat|\bphs\b|species/,
+  cleanup: /clean.?up|contamin|brownfield|superfund/,
+  historic: /historic|nrhp|landmark/,
+  wilderness: /wilderness/,
+  federal: /federal|\bblm\b|usfs|national.?forest/,
+  river: /river|stream|creek|\bnhd\b/,
+  land: /zoning|land.?use|parcel/,
+};
+export function guessCategory(name) {
+  const text = name.toLowerCase().replaceAll('_', ' ');
+  return Object.keys(hints).find((k) => hints[k].test(text)) || 'other';
+}
 
 // Independent, fixed geographic windows. The project, viewport and cursor
 // are deliberately not inputs to either provider selection or extent.

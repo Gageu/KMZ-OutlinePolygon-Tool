@@ -1,8 +1,8 @@
 import { parseKmlDocuments, parseKmlText } from './kmlParser.js';
-import { services } from './catalog.js';
+import { services, guessCategory } from './catalog.js';
 export { services };
 import { csvData, gpxData, shapes } from './gis.js';
-import { extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
+import { decodeXml, extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
 import { LocalProjection } from './geo.js';
 import { pointInPolygon, segmentToSegmentDistSq, pointToSegmentDistSq } from './geometry.js';
 
@@ -18,6 +18,18 @@ export const colors = {
   river: '#1475ad',
   other: '#b56b10',
 };
+
+// A layer keeps its category color unless the user picks another one.
+export const layerColor = (l) => l.color || colors[l.kind];
+// Final and proposed habitat are separate layers in one category.
+const serviceColors = { proposed: '#b5487f' };
+// Which legend symbol describes a set of features.
+export function symbolOf(features) {
+  const has = (...types) => features.some((f) => types.includes(f.type));
+  if (has('polygon', 'overlay')) return 'area';
+  if (has('line')) return has('point') ? 'route' : 'line';
+  return 'point';
+}
 
 export function point(coords, name) {
   return {
@@ -59,18 +71,35 @@ export function validateFeature(f) {
   return f;
 }
 
-export function geoFeatures(data) {
+const empty = (c) => !Array.isArray(c) || !c.length || c.every((x) => Array.isArray(x) && empty(x));
+const labels = ['name', 'title', 'label', 'site_name', 'site name', 'sitename', 'site', 'station', 'id'];
+// Records without a location cannot be mapped. The count is added to `limits`.
+export function geoFeatures(data, limits) {
   if (data?.error) throw Error(data.error.message || 'The service returned an error.');
   if (data?.exceededTransferLimit || data?.properties?.exceededTransferLimit)
     throw Error('Server result truncated. Use a smaller local export.');
   if (data?.crs && !/(?:EPSG(?::+|\/0\/)4326|CRS84)$/i.test(data.crs.properties?.name || ''))
     throw Error('Reproject this layer to WGS 84 longitude and latitude before importing.');
   const out = [];
+  let skipped = 0;
   function read(g, props = {}) {
     if (!g) throw Error('Missing GeoJSON geometry.');
     if (g.type === 'FeatureCollection') return g.features.forEach((f) => read(f));
-    if (g.type === 'Feature') return read(g.geometry, g.properties || {});
+    // GeoJSON allows features without geometry, such as attribute-only records.
+    if (g.type === 'Feature') {
+      const before = out.length;
+      if (g.geometry !== null) read(g.geometry, g.properties || {});
+      if (out.length === before) skipped++;
+      return;
+    }
     if (g.type === 'GeometryCollection') return g.geometries.forEach((c) => read(c, props));
+    if (typeof g.type !== 'string')
+      throw Error('This JSON file is not GeoJSON. Open saved projects with Open saved project.');
+    // Clipping in a GIS can leave records with empty coordinates. Treat them as no geometry.
+    if (Array.isArray(g.coordinates) && empty(g.coordinates)) return;
+    const label = labels
+      .map((k) => Object.keys(props).find((n) => n.toLowerCase() === k))
+      .find((k) => props[k]);
     const name = String(
       props.CleanupSiteName ||
         props.RESNAME ||
@@ -81,6 +110,7 @@ export function geoFeatures(data) {
         props.WETLAND_TYPE ||
         props.comname ||
         props.ATTRIBUTE ||
+        props[label] ||
         `Feature ${out.length + 1}`,
     );
     const shapes = g.type.startsWith('Multi') ? g.coordinates : [g.coordinates];
@@ -107,6 +137,10 @@ export function geoFeatures(data) {
     out.push(validateFeature(f));
   }
   read(data);
+  if (skipped)
+    limits?.push(
+      `${skipped} ${skipped === 1 ? 'record' : 'records'} without a location ${skipped === 1 ? 'was' : 'were'} skipped.`,
+    );
   return out;
 }
 
@@ -114,12 +148,26 @@ export async function readLayer(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let parsed,
     inventory = '';
+  const limits = [],
+    partLimits = {};
   if (isZipBytes(bytes) && parseZipDirectory(bytes).entries.some((e) => /\.shp$/i.test(e.fileName))) {
     const layers = await shapes(bytes, parseZipDirectory(bytes).entries);
+    // Saving a project turns dates into text, so use the same text from the start.
+    for (const { properties } of layers.flatMap((l) => l.data.features))
+      for (const [k, v] of Object.entries(properties || {}))
+        if (v instanceof Date)
+          properties[k] = isNaN(v)
+            ? ''
+            : new Date(v - v.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     parsed = {
-      features: layers.flatMap(({ folder, data }) =>
-        geoFeatures(data).map((f) => ({ ...f, folderId: folder })),
-      ),
+      features: layers.flatMap(({ folder, data }) => {
+        const own = [];
+        const features = geoFeatures(data, own).map((f) => ({ ...f, folderId: folder }));
+        limits.push(...own.map((text) => (layers.length > 1 ? `${folder}: ${text}` : text)));
+        if (own.length) partLimits[folder] = own;
+        return features;
+      }),
+      parts: layers.map((l) => l.folder),
     };
     inventory = layers.map((l) => l.folder).join(', ');
   } else if (isZipBytes(bytes)) {
@@ -127,17 +175,101 @@ export async function readLayer(file) {
     parsed = parseKmlDocuments(kmlFiles);
     inventory = `${kmlFiles.map((f) => f.name).join(', ')} · ${otherFiles.length} embedded assets ignored`;
   } else {
-    const raw = new TextDecoder().decode(bytes);
+    const raw = decodeXml(bytes);
     parsed = /\.csv$/i.test(file.name)
-      ? { features: geoFeatures(csvData(raw)) }
+      ? { features: geoFeatures(csvData(raw), limits) }
       : /\.gpx$/i.test(file.name)
-        ? { features: geoFeatures(gpxData(raw)) }
+        ? { features: geoFeatures(gpxData(raw), limits) }
         : raw.trimStart().startsWith('{')
-          ? { features: geoFeatures(JSON.parse(raw)) }
+          ? { features: geoFeatures(JSON.parse(raw), limits) }
           : parseKmlText(raw, file.name);
   }
   if (!parsed.features.length) throw Error('No usable geometries in this file.');
-  return { features: parsed.features.map(validateFeature), inventory, warnings: parsed.warnings || [] };
+  return {
+    features: parsed.features.map(validateFeature),
+    parts: parsed.parts || [],
+    partLimits,
+    inventory,
+    warnings: [...(parsed.warnings || []), ...limits],
+  };
+}
+
+// What screening cannot see in a layer's source file. Features switched off in
+// Google Earth stay with the layer, so that they can be included later.
+export function leftOut({ omitted = [], limits = [] }) {
+  const n = omitted.length;
+  return [
+    n
+      ? `${n} ${n === 1 ? 'feature' : 'features'} switched off in the source file ${n === 1 ? 'was' : 'were'} not screened.`
+      : '',
+    ...limits,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+export function includeOmitted(layer) {
+  layer.features = [...layer.features, ...layer.omitted.map((f) => ({ ...f, visible: true }))];
+  delete layer.omitted;
+}
+
+// Turn an imported file into reference layers. A ZIP with several shapefiles
+// gives one layer each, so that each has its own name, category and source.
+export function referenceLayers({ features, parts = [], partLimits = {}, warnings: limits = [] }, fileName) {
+  const vectors = features.filter((f) => f.type !== 'overlay');
+  const shown = vectors.filter((f) => f.visible);
+  const omitted = vectors.filter((f) => !f.visible);
+  if (!shown.length)
+    throw Error(
+      'No visible vector geometry found.' +
+        (omitted.length ? ' Switch the features on in Google Earth and save the file again.' : ''),
+    );
+  const warnings = [];
+  const images = features.length - vectors.length;
+  if (images)
+    limits = [...limits, `${images} image ${images === 1 ? 'overlay' : 'overlays'} cannot be screened.`];
+  const title = fileName.replace(/\.[^.]+$/, '').replaceAll('_', ' ');
+  const layer = (name, source, features) => ({
+    name,
+    features,
+    visible: true,
+    kind: guessCategory(name),
+    source,
+  });
+  if (parts.length < 2) {
+    const only = {
+      ...layer(title, fileName, shown),
+      ...(omitted.length && { omitted }),
+      ...(limits.length && { limits }),
+    };
+    if (leftOut(only)) warnings.push(`${fileName}: ${leftOut(only)}`);
+    return { layers: [only], warnings };
+  }
+  const last = (path) => path.split('/').at(-1);
+  const layers = [];
+  for (const path of parts) {
+    const own = shown.filter((f) => f.folderId === path);
+    const skipped = partLimits[path] || [];
+    if (!own.length) {
+      warnings.push([`${fileName}: ${last(path)} has no features.`, ...skipped].join(' '));
+      continue;
+    }
+    // Two folders can hold shapefiles with the same name.
+    const repeated = parts.filter((other) => last(other) === last(path)).length > 1;
+    const name = (repeated ? path.replaceAll('/', ' · ') : last(path)).replaceAll('_', ' ');
+    layers.push({
+      ...layer(name, `${path}.shp in ${fileName}`, own),
+      ...(skipped.length && { limits: skipped }),
+    });
+    if (skipped.length) warnings.push(`${fileName}: ${name}: ${skipped.join(' ')}`);
+  }
+  return { layers, warnings };
+}
+// Citations tell layers apart by name and source, so number a repeated import.
+export function numbered(layer, layers) {
+  let { name } = layer;
+  for (let n = 2; layers.some((l) => l.name === name && l.source === layer.source); n++)
+    name = `${layer.name} (${n})`;
+  return { ...layer, name };
 }
 
 // Test both directions of containment as well as edge contact. Holes exclude
@@ -215,7 +347,7 @@ export function assess(ring, layers, radius) {
   });
 }
 
-export function queryURL(id, bounds) {
+export function queryURL(id, bounds, page) {
   const [, url] = services[id];
   const params = new URLSearchParams({
     f: 'geojson',
@@ -226,21 +358,57 @@ export function queryURL(id, bounds) {
     spatialRel: 'esriSpatialRelIntersects',
     returnGeometry: true,
     outFields: '*',
+    ...page,
   });
   return url + '/query?' + params;
 }
+const truncated = (data) => !!(data?.exceededTransferLimit || data?.properties?.exceededTransferLimit);
 export async function requestLayer(id, bounds, signal) {
-  const response = await fetch(queryURL(id, bounds), {
-    signal,
-    referrerPolicy: 'no-referrer',
-    credentials: 'omit',
-  });
-  if (!response.ok) throw Error('Map service unavailable. Try a local file.');
-  return serviceLayer(id, bounds, await response.json());
+  async function get(page) {
+    let response;
+    try {
+      response = await fetch(queryURL(id, bounds, page), {
+        signal,
+        referrerPolicy: 'no-referrer',
+        credentials: 'omit',
+      });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw Error('This provider did not respond.');
+    }
+    if (!response.ok) throw Error('Map service unavailable. Try a local file.');
+    return response.json();
+  }
+  const data = await get();
+  return serviceLayer(id, bounds, truncated(data) ? await allPages(data, get) : data);
+}
+// A service sends a limited number of records at a time. Start again in record
+// order, because the first response has no fixed order to continue from.
+async function allPages(first, get) {
+  const orderByFields = Object.keys(first.features?.[0]?.properties || {}).find((k) =>
+    /^objectid(_\d+)?$/i.test(k),
+  );
+  if (!orderByFields) return first;
+  const features = [],
+    seen = new Set();
+  for (let i = 0; i < 20; i++) {
+    const data = await get({ orderByFields, resultOffset: features.length });
+    if (data?.error || !Array.isArray(data?.features)) return data;
+    for (const f of data.features) {
+      const record = f.properties?.[orderByFields];
+      if (seen.has(record)) throw Error('The records changed during the download. Try again.');
+      seen.add(record);
+    }
+    features.push(...data.features);
+    if (!truncated(data)) return { ...data, features };
+    if (!data.features.length) return first;
+  }
+  throw Error(`This cell has more than ${features.length} records. Use the provider’s GIS download.`);
 }
 export function serviceLayer(id, bounds, data, filename = '') {
   const [name, url, kind, owner] = services[id];
-  const features = geoFeatures(data);
+  const limits = [];
+  const features = geoFeatures(data, limits);
   if (data.type !== 'FeatureCollection')
     throw Error('Select the original GeoJSON feature collection from this query.');
   return {
@@ -250,6 +418,8 @@ export function serviceLayer(id, bounds, data, filename = '') {
     features,
     bounds,
     service: id,
+    ...(limits.length && { limits }),
+    ...(serviceColors[id] && { color: serviceColors[id] }),
     source: [
       owner,
       url,

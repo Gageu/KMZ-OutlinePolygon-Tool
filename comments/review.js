@@ -629,6 +629,7 @@ async function preview(s, id) {
   source.textContent = 'Opening scan…';
   $('#scanPages').textContent = '';
   s.visible = false;
+  s.failedPage = s.pendingPage = 0;
   buttons();
   try {
     const file = await resolveEntryFile(s);
@@ -655,26 +656,53 @@ async function preview(s, id) {
     }
 
     const holders = [];
-    const rendered = new Set();
+    // Rendering and recognition are independent. A successful OCR pass
+    // doesn't tell us whether the reviewer can see every original page.
+    const pageStates = Array(pdf.numPages).fill('waiting');
     let renderChain = Promise.resolve();
 
-    const drawPage = (pageNum) => {
-      if (closed || id !== view || rendered.has(pageNum)) return Promise.resolve();
-      rendered.add(pageNum);
-      renderChain = renderChain
-        .then(async () => {
-          if (closed || id !== view) return;
+    function updatePages() {
+      s.failedPage = pageStates.indexOf('failed') + 1;
+      s.pendingPage = pageStates.findIndex((state) => state !== 'ready') + 1;
+      s.visible = !s.pendingPage;
+      if (!s.visible) check.checked = false;
+      buttons();
+    }
+
+    const drawPage = (pageNum, retry = false) => {
+      const index = pageNum - 1;
+      if (pageStates[index] === 'loading') return renderChain;
+      if (closed || id !== view || pageStates[index] !== (retry ? 'failed' : 'waiting')) return;
+      const holder = holders[index];
+      pageStates[index] = 'loading';
+      if (retry) {
+        holder.textContent = 'Retrying page ' + pageNum + '…';
+        source.focus({ preventScroll: true });
+        updatePages();
+      }
+      renderChain = renderChain.then(async () => {
+        if (closed || id !== view) return;
+        try {
           const canvas = await render(pdf, pageNum);
           if (closed || id !== view) {
             canvas.width = 0;
             return;
           }
           canvas.setAttribute('aria-label', 'Scan page ' + pageNum);
-          holders[pageNum - 1].replaceChildren(canvas);
-        })
-        .catch(() => {
-          rendered.delete(pageNum);
-        });
+          holder.replaceChildren(canvas);
+          pageStates[index] = 'ready';
+          if (retry && document.activeElement === source) holder.scrollIntoView({ block: 'start' });
+        } catch {
+          if (closed || id !== view) return;
+          pageStates[index] = 'failed';
+          holder.innerHTML = `<div class="draftNotice">
+            <strong>Page ${pageNum} could not be displayed.</strong>
+            <p>Retry to check the original scan, or flag this comment for follow-up.</p>
+            <button type="button" class="outline">Retry page ${pageNum}</button></div>`;
+          holder.querySelector('button').onclick = () => drawPage(pageNum, true);
+        }
+        updatePages();
+      });
       return renderChain;
     };
     ensureScanPage = drawPage;
@@ -690,9 +718,6 @@ async function preview(s, id) {
 
     await drawPage(1);
     if (closed || id !== view) return;
-    s.visible = true;
-    buttons();
-
     if (pdf.numPages > 1) {
       if (typeof IntersectionObserver !== 'undefined') {
         observer = new IntersectionObserver(
@@ -1156,6 +1181,7 @@ $('#parts').onclick = (e) => {
   if (!part) return;
 
   if (e.target.closest('.partJump')) {
+    showOriginal();
     scrollToScanPage(scanPage, 0.05);
     return;
   }
@@ -1385,7 +1411,7 @@ function entries() {
       '" data-id="' +
       i +
       '">' +
-      '<button class="locate" title="Show scan and digital copy">' +
+      '<button class="locate" aria-pressed="' + !!isActive + '" title="Show scan and digital copy">' +
       icon('scan') +
       esc(title) +
       '</button>' +
@@ -1655,16 +1681,17 @@ function buttons() {
   const problem = issue(s);
   $('#status').textContent = states[s.status];
   $('#status').dataset.status = s.status;
-  $('#warning').textContent =
-    s.error ||
-    (s.layout
-      ? problem ||
-        (!s.visible
-          ? 'Opening scan preview…'
-          : !countAllMarks(s)
-            ? 'No marks. Verify the scan before approving an unmarked copy.'
-            : '')
-      : '');
+  const jumpToPage = $('#showScanPage');
+  const page = s.failedPage || s.pendingPage;
+  jumpToPage.hidden = !page || (!s.failedPage && (!s.layout || s.provisional));
+  jumpToPage.textContent = page ? 'Show scan page ' + page : '';
+  let warning = s.error || (s.layout && problem) || '';
+  if (s.failedPage) warning = `Page ${s.failedPage} did not load. Retry to check the original.`;
+  else if (!warning && s.layout && !s.visible)
+    warning = s.pendingPage ? 'Load all scan pages before verifying.' : 'Opening scan preview…';
+  else if (!warning && s.layout && !countAllMarks(s))
+    warning = 'No marks. Verify the scan before approving an unmarked copy.';
+  if ($('#warning').textContent !== warning) $('#warning').textContent = warning;
   const canEdit = !!s.layout && !s.provisional && !s.loading && !s.error;
   $('#add').disabled =
     !canEdit ||
@@ -1706,7 +1733,7 @@ $('#marks').oninput = (e) => {
   const idx = +entryEl.dataset.id;
   const target = getMarkList(current, partKey);
   if (!target?.marks[idx]) return;
-  active = { partKey, index: idx };
+  selectMark(partKey, idx);
   target.marks[idx][field] = ['first', 'last', 'startPct', 'endPct'].includes(field)
     ? Number(e.target.value)
     : e.target.value;
@@ -1714,39 +1741,102 @@ $('#marks').oninput = (e) => {
   edit();
 };
 
+// A narrow window fits two readable pages vertically. Let reviewers give
+// either document the whole space without losing their place in the queue.
+const paneView = $('#paneView');
+const narrow = matchMedia('(max-width: 1200px)');
+const mobile = matchMedia('(max-width: 780px)');
+function setView(mode) {
+  paneView.value = mode;
+  $('#compare').dataset.view = mode;
+  $('#source').parentElement.hidden = mode === 'copy';
+  $('#draft').parentElement.hidden = mode === 'scan';
+  revealAssignment();
+}
+function fitPanes() {
+  paneView.options[0].disabled = mobile.matches;
+  if (!['scan', 'copy'].includes(paneView.value)) setView(narrow.matches ? 'stack' : 'side');
+}
+function showOriginal() {
+  if (paneView.value === 'copy') setView('scan');
+}
+paneView.onchange = () => setView(paneView.value);
+narrow.onchange = mobile.onchange = fitPanes;
+window.addEventListener('resize', revealAssignment);
+fitPanes();
+
 function scrollToScanPage(pageNum, center = 0.2) {
-  const page = $('#source').children[pageNum - 1];
-  if (!page) return;
-  ensureScanPage?.(pageNum);
   const area = $('#source');
-  area.scrollTop +=
-    page.getBoundingClientRect().top -
-    area.getBoundingClientRect().top +
-    page.clientHeight * center -
-    area.clientHeight / 2;
-  area.scrollLeft = area.scrollWidth;
+  const page = area.children[pageNum - 1];
+  if (!page) return;
+  const selected = active;
+  function position() {
+    if (!page.isConnected || selected !== active) return;
+    area.scrollTop +=
+      page.getBoundingClientRect().top -
+      area.getBoundingClientRect().top +
+      page.clientHeight * center -
+      area.clientHeight / 2;
+    area.scrollLeft = area.scrollWidth;
+  }
+  position();
+  // Lazy pages grow from a placeholder to their actual scanned dimensions.
+  ensureScanPage?.(pageNum)?.then(position);
+}
+
+$('#showScanPage').onclick = () => {
+  showOriginal();
+  const pageNum = current.failedPage || current.pendingPage;
+  const holder = $('#source').children[pageNum - 1];
+  if (!holder) return;
+  scrollToScanPage(pageNum);
+  const target = holder.querySelector('button') || $('#source');
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+};
+
+function revealAssignment() {
+  if (!active) return;
+  const { partKey, index } = active;
+  const target = getMarkList(current, partKey);
+  const mark = target?.marks[index];
+  if (!mark) return;
+  const scanPage = mark.page || target.part?.scanPage;
+  const middle = target.kind === 'pdf' ? (mark.startPct + mark.endPct) / 200 : 0.35;
+  if (scanPage && $('#source').clientWidth) scrollToScanPage(scanPage, mark.center ?? middle);
+
+  // Center the printed label, including on PDF attachments. A line can be
+  // wider than the pane when zoomed, so preserve the right margin first.
+  const area = $('#draft');
+  if (!area.clientWidth) return;
+  const part = '[data-part="' + partKey + '"]';
+  const label = area.querySelector(part + '[data-index="' + index + '"] text');
+  const anchor = label || area.querySelector(part + '[data-row="' + mark.first + '"]');
+  if (anchor) {
+    const rect = anchor.getBoundingClientRect();
+    const box = area.getBoundingClientRect();
+    area.scrollTop += rect.top + rect.height / 2 - box.top - area.clientHeight / 2;
+    area.scrollLeft += rect.right + 24 - box.left - area.clientWidth;
+  }
+}
+
+function selectMark(partKey, i) {
+  active = { partKey, index: i };
+  for (const entry of document.querySelectorAll('#marks .entry')) {
+    const selected = entry.dataset.part === partKey && +entry.dataset.id === i;
+    entry.classList.toggle('active', selected);
+    entry.querySelector('.locate').setAttribute('aria-pressed', String(selected));
+  }
 }
 
 function locate(partKey, i) {
-  const target = getMarkList(current, partKey);
-  const m = target?.marks[i];
-  if (!m) return;
-  active = { partKey, index: i };
-  entries();
+  if (!getMarkList(current, partKey)?.marks[i]) return;
+  selectMark(partKey, i);
+  $('#marks .entry.active')?.scrollIntoView({ block: 'nearest' });
   digital();
-  const entryEl = $('#marks .entry[data-part="' + partKey + '"][data-id="' + i + '"]');
-  entryEl?.scrollIntoView({ block: 'nearest' });
-  if (target.kind === 'pdf') {
-    $('#draft [data-sheet-part="' + partKey + '"]')?.scrollIntoView({ block: 'center' });
-    const scanPage = m.page || target.part?.scanPage;
-    if (scanPage) scrollToScanPage(scanPage, m.center ?? (m.startPct + m.endPct) / 200);
-  } else {
-    $('#draft [data-part="' + partKey + '"][data-row="' + m.first + '"]')?.scrollIntoView({
-      block: 'center',
-    });
-    const scanPage = m.page || target.part?.scanPage;
-    if (scanPage) scrollToScanPage(scanPage, m.center ?? 0.35);
-  }
+  revealAssignment();
+  if (mobile.matches && !document.activeElement.matches(':focus-visible'))
+    $('#compare').scrollIntoView({ block: 'start' });
 }
 
 $('#marks').onclick = (e) => {
@@ -1877,10 +1967,11 @@ for (const [id, delta] of [
     zoom = delta ? Math.min(250, Math.max(75, zoom + delta)) : 100;
     document.body.style.setProperty('--zoom', zoom + '%');
     $('#fit').textContent = zoom + '%';
+    revealAssignment();
   };
 
 $('#approve').onclick = () => {
-  if (!current.visible || current.provisional || current.loading) return;
+  if (!current.visible || current.provisional || current.loading || check.disabled || !check.checked) return;
   Object.assign(current, approval(current, check.checked));
   save(current);
   queueUpdate(current);

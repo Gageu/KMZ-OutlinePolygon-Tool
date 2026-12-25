@@ -8,7 +8,7 @@ import { covers } from './catalog.js';
  * and bundled sample tiles or a local basemap image.
  */
 
-import { colors } from './layers.js';
+import { layerColor } from './layers.js';
 import { METERS_PER_FOOT } from './geo.js';
 
 const MAX_MERC_LAT = 85.05112878;
@@ -85,6 +85,8 @@ export class MapCanvas {
     // Only the bundled sample is tiled.
     this.tileCache = new Map();
     this._mercCache = new WeakMap();
+    this._boundsCache = new WeakMap();
+    this._hatches = new Map();
     this._rafScheduled = false;
 
     this._bindEvents();
@@ -101,7 +103,7 @@ export class MapCanvas {
   }
 
   setOptions(opts) {
-    if ('saved' in opts && opts.saved !== this.prevSet) {
+    if ('saved' in opts && opts.saved?.tiles !== this.prevSet?.tiles) {
       this.prevSet = null;
       this.savedImages?.clear();
     }
@@ -258,10 +260,11 @@ export class MapCanvas {
     } else this._drawTiles(ctx, w, h);
     for (const layer of this.layers || []) {
       if (!layer.visible) continue;
-      const color = colors[layer.kind];
+      const color = layerColor(layer);
+      if (!this._hatches.has(color)) this._hatches.set(color, hatch(ctx, color));
       this._drawFeatures(ctx, layer.features, {
         stroke: color,
-        fill: hatch(ctx, color),
+        fill: this._hatches.get(color),
         pointFill: color,
         lineWidth: 1.7,
       });
@@ -293,6 +296,7 @@ export class MapCanvas {
         lineWidth: 3,
         site: true,
       });
+    if (this.sites && this.showNames) this._drawNames(ctx, this.includedFeatures);
     this._drawHud(ctx, w, h);
     if (this.measure?.length && !this.exporting)
       this._drawFeatures(ctx, [{ type: 'line', polylines: [this.measure], points: this.measure }], {
@@ -301,8 +305,32 @@ export class MapCanvas {
         dash: [7, 4],
         pointFill: '#1b2527',
       });
+    if (this.tool && this.tool !== 'pan' && !this.exporting && this.canvas.matches(':focus-visible'))
+      this._drawCrosshair(ctx, w / 2, h / 2);
     ctx.restore();
     this.callbacks.onRender?.(this);
+  }
+
+  // Marks where Enter places a point when the map is used from the keyboard.
+  _drawCrosshair(ctx, x, y) {
+    ctx.beginPath();
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      ctx.moveTo(x + dx * 5, y + dy * 5);
+      ctx.lineTo(x + dx * 19, y + dy * 19);
+    }
+    for (const [color, width] of [
+      ['#fff', 6],
+      ['#1b2527', 2.5],
+    ]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.stroke();
+    }
   }
 
   _drawBlueprintGrid(ctx, w, h) {
@@ -356,7 +384,7 @@ export class MapCanvas {
   }
 
   _drawSaved(ctx, w, h) {
-    if (this.prevSet !== this.saved) {
+    if (this.prevSet?.tiles !== this.saved.tiles) {
       this.prevSet = this.saved;
       this.savedImages = new Map();
       this.tileBoxes = Object.keys(this.saved.tiles).map((id) => [id, tileBox(id)]);
@@ -482,21 +510,29 @@ export class MapCanvas {
     return buf;
   }
 
-  _drawPolygonOutline(ctx, ringWgs84, style) {
-    const merc = this._getMercCoords(ringWgs84);
+  // Add a path in screen space, skipping vertices too close to tell apart.
+  _trace(ctx, coords, close = false) {
+    const merc = this._getMercCoords(coords);
     const wp = this.worldPx;
     const ox = this.cssWidth / 2 - this.centerX * wp;
     const oy = this.cssHeight / 2 - this.centerY * wp;
-
-    ctx.save();
-    ctx.beginPath();
+    let px, py;
     for (let i = 0; i < merc.length; i += 2) {
       const sx = merc[i] * wp + ox;
       const sy = merc[i + 1] * wp + oy;
       if (i === 0) ctx.moveTo(sx, sy);
+      else if (i < merc.length - 2 && Math.abs(sx - px) + Math.abs(sy - py) < 0.35) continue;
       else ctx.lineTo(sx, sy);
+      px = sx;
+      py = sy;
     }
-    ctx.closePath();
+    if (close) ctx.closePath();
+  }
+
+  _drawPolygonOutline(ctx, ringWgs84, style) {
+    ctx.save();
+    ctx.beginPath();
+    this._trace(ctx, ringWgs84, true);
     if (style.fill) {
       ctx.fillStyle = style.fill;
       ctx.fill();
@@ -509,11 +545,37 @@ export class MapCanvas {
     ctx.restore();
   }
 
-  _drawFeatures(ctx, features, style) {
-    const wp = this.worldPx;
-    const ox = this.cssWidth / 2 - this.centerX * wp;
-    const oy = this.cssHeight / 2 - this.centerY * wp;
+  _featureBounds(f) {
+    let box = this._boundsCache.get(f);
+    if (box) return box;
+    box = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const coords of [f.points, ...f.polylines]) {
+      const merc = this._getMercCoords(coords);
+      for (let i = 0; i < merc.length; i += 2) {
+        box[0] = Math.min(box[0], merc[i]);
+        box[1] = Math.min(box[1], merc[i + 1]);
+        box[2] = Math.max(box[2], merc[i]);
+        box[3] = Math.max(box[3], merc[i + 1]);
+      }
+    }
+    this._boundsCache.set(f, box);
+    return box;
+  }
+  // Large reference layers often extend well past the sheet. Leave a margin
+  // for symbols and line widths that reach in from outside.
+  _inView(f) {
+    const [west, north, east, south] = this._featureBounds(f);
+    const dx = (this.cssWidth / 2 + 14) / this.worldPx;
+    const dy = (this.cssHeight / 2 + 14) / this.worldPx;
+    return (
+      east >= this.centerX - dx &&
+      west <= this.centerX + dx &&
+      south >= this.centerY - dy &&
+      north <= this.centerY + dy
+    );
+  }
 
+  _drawFeatures(ctx, features, style) {
     ctx.save();
     if (style.dash) ctx.setLineDash(style.dash);
     ctx.strokeStyle = style.stroke;
@@ -522,19 +584,12 @@ export class MapCanvas {
     ctx.lineJoin = 'round';
 
     for (const f of features) {
+      if (!this._inView(f)) continue;
       if (f.type === 'polygon' || f.type === 'overlay') {
         for (const [idx, outer] of f.polylines.entries()) {
           ctx.beginPath();
           for (const ring of [outer, ...(f.holes?.[idx] || [])]) {
-            if (ring.length < 2) continue;
-            const merc = this._getMercCoords(ring);
-            for (let i = 0; i < merc.length; i += 2) {
-              const sx = merc[i] * wp + ox;
-              const sy = merc[i + 1] * wp + oy;
-              if (i === 0) ctx.moveTo(sx, sy);
-              else ctx.lineTo(sx, sy);
-            }
-            ctx.closePath();
+            if (ring.length > 1) this._trace(ctx, ring, true);
           }
           if (style.fill) {
             ctx.fillStyle = style.fill;
@@ -545,26 +600,18 @@ export class MapCanvas {
       } else if (f.type === 'line') {
         for (const line of f.polylines) {
           if (line.length < 2) continue;
-          const merc = this._getMercCoords(line);
           ctx.beginPath();
-          for (let i = 0; i < merc.length; i += 2) {
-            const sx = merc[i] * wp + ox;
-            const sy = merc[i + 1] * wp + oy;
-            if (i === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
-          }
+          this._trace(ctx, line);
           ctx.stroke();
         }
       }
 
       if (f.points.length > 0) {
-        const mercPts = this._getMercCoords(f.points);
         ctx.fillStyle = style.pointFill;
-        for (let i = 0; i < mercPts.length; i += 2) {
-          const sx = mercPts[i] * wp + ox;
-          const sy = mercPts[i + 1] * wp + oy;
+        for (const [lon, lat] of f.points) {
+          const { x, y } = this.toScreen(lon, lat);
           ctx.beginPath();
-          ctx.arc(sx, sy, style.site ? 8.5 : 5, 0, Math.PI * 2);
+          ctx.arc(x, y, style.site ? 8.5 : 5, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = '#ffffff';
           ctx.lineWidth = style.site ? 3 : 1.4;
@@ -575,6 +622,79 @@ export class MapCanvas {
       }
     }
     ctx.restore();
+  }
+
+  // Name the site features. A label moves around its feature to avoid others,
+  // and is left off when no position is free.
+  _drawNames(ctx, features) {
+    const visible = features.filter((f) => f.name && this._inView(f)).slice(0, 300);
+    const taken = [];
+    for (const f of visible)
+      for (const c of f.points) {
+        const { x, y } = this.toScreen(...c);
+        taken.push([x - 9, y - 9, x + 9, y + 9]);
+      }
+    ctx.save();
+    ctx.font = '600 14px Arial';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const f of visible) {
+      const label = f.name.length > 42 ? f.name.slice(0, 41) + '…' : f.name;
+      const width = ctx.measureText(label).width;
+      const { x, y } = this._labelAnchor(f);
+      const spots =
+        f.type === 'point'
+          ? [
+              [x + 14, y],
+              [x - 14 - width, y],
+              [x - width / 2, y - 20],
+              [x - width / 2, y + 20],
+            ]
+          : [
+              [x - width / 2, y],
+              [x - width / 2, y - 18],
+              [x - width / 2, y + 18],
+            ];
+      for (const [left, middle] of spots) {
+        const box = [left - 2, middle - 9, left + width + 2, middle + 9];
+        if (box[0] < 4 || box[1] < 4 || box[2] > this.cssWidth - 4 || box[3] > this.cssHeight - 4) continue;
+        if (taken.some((t) => t[0] < box[2] && t[2] > box[0] && t[1] < box[3] && t[3] > box[1])) continue;
+        taken.push(box);
+        ctx.strokeStyle = '#ffffffe8';
+        ctx.lineWidth = 4;
+        ctx.strokeText(label, left, middle);
+        ctx.fillStyle = '#17262b';
+        ctx.fillText(label, left, middle);
+        break;
+      }
+    }
+    ctx.restore();
+  }
+  _labelAnchor(f) {
+    if (f.type === 'point') return this.toScreen(...f.points[0]);
+    if (f.type !== 'line') {
+      const [west, north, east, south] = this._featureBounds(f);
+      return this.toScreen(mercXToLon((west + east) / 2), mercYToLat((north + south) / 2));
+    }
+    // Halfway along the longest part of a line.
+    let path = [],
+      total = -1;
+    for (const line of f.polylines) {
+      const points = line.map((c) => this.toScreen(...c));
+      const length = points.reduce(
+        (n, b, i) => n + (i ? Math.hypot(b.x - points[i - 1].x, b.y - points[i - 1].y) : 0),
+        0,
+      );
+      if (length > total) [path, total] = [points, length];
+    }
+    let left = total / 2;
+    for (let i = 1; i < path.length; i++) {
+      const [a, b] = [path[i - 1], path[i]];
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      if (d >= left && d) return { x: a.x + ((b.x - a.x) * left) / d, y: a.y + ((b.y - a.y) * left) / d };
+      left -= d;
+    }
+    return path[0];
   }
 
   _drawVertices(ctx, ringWgs84) {
@@ -705,7 +825,9 @@ export class MapCanvas {
       this.canvas.setPointerCapture(e.pointerId);
       const pos = getPos(e);
       if (this.tool !== 'pan' && this.tool) {
-        this.callbacks.onPlace?.(this.toWgs84(pos.x, pos.y));
+        // Only a primary click or tap places a point. A right click or a
+        // second finger must not add site geometry.
+        if (e.isPrimary && e.button === 0) this.callbacks.onPlace?.(this.toWgs84(pos.x, pos.y));
         return;
       }
       this.pointers.set(e.pointerId, pos);
@@ -780,6 +902,11 @@ export class MapCanvas {
     const endPointer = (e) => {
       this.pointers.delete(e.pointerId);
       if (this.pointers.size < 2) this.lastPinchDist = null;
+      if (this.pointers.size === 1) {
+        // Continue panning with the finger that stays down after a pinch.
+        this.isDragging = true;
+        this.lastPan = [...this.pointers.values()][0];
+      }
       if (this.pointers.size === 0) {
         this.isDragging = false;
         this.lastPan = null;
@@ -794,12 +921,36 @@ export class MapCanvas {
       'wheel',
       (e) => {
         e.preventDefault();
-        const pos = getPos(e);
-        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-        this.zoomBy(factor, pos);
+        // One mouse notch is about 100 px. Trackpads send many small steps, and
+        // a trackpad pinch arrives as smaller steps with the Ctrl flag.
+        const pixels = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+        const step = Math.max(-300, Math.min(300, pixels));
+        this.zoomBy(Math.exp(-step * (e.ctrlKey ? 0.008 : 0.00166)), getPos(e));
       },
       { passive: false },
     );
+
+    this.canvas.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      const placing = this.tool && this.tool !== 'pan';
+      if (arrows[e.key]) {
+        // Shift takes small steps so a point can be placed precisely.
+        const px = e.shiftKey ? 4 : 80;
+        this.centerX += (arrows[e.key][0] * px) / this.worldPx;
+        this.centerY += (arrows[e.key][1] * px) / this.worldPx;
+      } else if (e.key === '+' || e.key === '=') this.zoomBy(1.4);
+      else if (e.key === '-') this.zoomBy(1 / 1.4);
+      else if (e.key === '0') this.fitToBounds();
+      else if (e.key === 'Enter' && placing) {
+        if (!e.repeat) this.callbacks.onPlace?.(this.toWgs84(this.cssWidth / 2, this.cssHeight / 2));
+      } else if (e.key === 'Backspace' && this.tool === 'measure') this.measure = this.measure.slice(0, -1);
+      else return;
+      e.preventDefault();
+      this.scheduleRender();
+    });
+    this.canvas.addEventListener('focus', () => this.scheduleRender());
+    this.canvas.addEventListener('blur', () => this.scheduleRender());
 
     this.canvas.addEventListener('dblclick', (e) => {
       const pos = getPos(e);

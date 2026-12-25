@@ -1,6 +1,8 @@
 import { fixedCell, products, validateOffline } from './cells.js';
 import { draft, validateTemplate } from './documents.js';
 import { colors, validateFeature } from './layers.js';
+
+const texts = (list) => Array.isArray(list) && list.every((v) => typeof v === 'string');
 import { newReview, validateReview } from './workflows.js';
 
 export function createProject(data = {}) {
@@ -26,6 +28,9 @@ export function createProject(data = {}) {
     sites: true,
     outline: true,
     labels: false,
+    names: false,
+    // Status, assignee and target dates in Word drafts and printed documents.
+    tracking: true,
     ghost: false,
     excluded: false,
     figure: {
@@ -39,6 +44,10 @@ export function createProject(data = {}) {
     ...data,
   };
 }
+// A map dragged past the edge of the world would open blank, and one fitted to
+// a tiny image can pass the closest zoom.
+const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
+export const onWorld = ([x, y, size]) => [clamp(x, 0, 1), clamp(y, 0, 1), clamp(size, 256, 256 * 2 ** 23)];
 export function readProject(data) {
   validateTemplate(data);
   validateOffline(data);
@@ -71,6 +80,7 @@ export function readProject(data) {
     !Array.isArray(data.layers) ||
     !Array.isArray(data.foldersOff) ||
     !Array.isArray(data.types) ||
+    ![undefined, true, false].includes(data.tracking) ||
     !['imperial', 'metric'].includes(data.units) ||
     !['convex', 'concave'].includes(data.mode) ||
     !Number.isFinite(data.buffer) ||
@@ -84,9 +94,7 @@ export function readProject(data) {
       (!Array.isArray(data.view) ||
         data.view.length !== 3 ||
         !data.view.every(Number.isFinite) ||
-        data.view[2] < 256 ||
-        data.view[2] > 256 * 2 ** 23 ||
-        data.view.slice(0, 2).some((v) => Math.abs(v) > 2)))
+        data.view[2] < 256))
   )
     throw Error('Invalid project file.');
   data.features.forEach(validateFeature);
@@ -97,10 +105,17 @@ export function readProject(data) {
       throw Error('Invalid layer extent.');
     if (typeof l.name !== 'string' || typeof l.source !== 'string' || !Object.hasOwn(colors, l.kind))
       throw Error('Invalid reference layer.');
+    if (l.color !== undefined && !/^#[0-9a-f]{6}$/i.test(l.color)) throw Error('Invalid layer color.');
     l.features.forEach(validateFeature);
+    if (l.limits !== undefined && !texts(l.limits)) throw Error('Invalid layer import notes.');
+    if (l.omitted !== undefined) {
+      if (!Array.isArray(l.omitted) || !l.omitted.length) throw Error('Invalid switched-off features.');
+      l.omitted.forEach(validateFeature);
+    }
   }
   return createProject({
     ...data,
+    ...(data.view && { view: onWorld(data.view) }),
     base:
       ['overview', 'sample'].includes(data.base) ||
       (data.base === 'raster' && data.raster) ||

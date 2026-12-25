@@ -11,17 +11,17 @@ const scope = [
   [
     'decision',
     'Federal action and lead agency',
-    'Identify the federal permit, funding or decision, responsible official, cooperating agencies and current procedures. Explain why NEPA applies.',
+    'Identify the federal permit, funding or decision, responsible official and cooperating agencies. Ask the lead agency whether this is a major Federal action or is excluded, for example because federal funding or control is minimal. Ask whether a state or Tribal review, such as SEPA, already serves the same purpose. Record the answers and which version of the agency’s procedures applies.',
   ],
   [
     'action',
     'Proposed action',
-    'Describe construction, operation, timing, disturbance, connected activities and the complete action. Separate the actual footprint from the search polygon.',
+    'Describe construction, operation, timing, disturbance, connected activities and the complete action. Separate the actual footprint from the review area on the map.',
   ],
   [
     'need',
     'Purpose and need',
-    'What problem must the agency address? Record objectives and constraints without prescribing the outcome.',
+    'What problem must the agency address? Include the project sponsor’s goals where they apply. Record objectives and constraints without prescribing the outcome.',
   ],
   [
     'area',
@@ -80,7 +80,7 @@ const consult = [
   [
     'engage',
     'Public involvement',
-    'Identify notices, outreach, access to materials, comments, responses and changes. Cite the comment record.',
+    'Identify notices, outreach, access to materials, comments, responses and changes. Cite the comment record. A sponsor applying for a federal approval that needs an EA or EIS also submits a list of known permits and approvals, a brief purpose and need with the location and known alternatives where practicable, and a record of early engagement. That record is limited to 20 pages, including citations and appendices.',
   ],
   [
     'measures',
@@ -92,7 +92,7 @@ const alternatives = [
   [
     'choices',
     'Alternatives considered',
-    'Explain the range, feasibility, screening criteria and reasons for dropping options. Describe the no-action baseline.',
+    'Explain the range, feasibility, screening criteria and reasons for dropping options. Ask the lead agency to confirm that each option except no action meets the purpose and need and the goals of any non-Federal sponsor. Describe the no-action baseline.',
   ],
   [
     'matrix',
@@ -117,7 +117,7 @@ const track = {
         [
           'eaRecord',
           'Decision record',
-          'Record the agency’s actual finding of no significant impact or direction to prepare an EIS, date, conditions and document reference. Leave open until confirmed.',
+          'Record the agency’s actual finding of no significant impact or direction to prepare an EIS, date, conditions and document reference. Leave open until confirmed. An assessment is limited to 75 pages, not counting citations and appendices, and is normally due within one year. Confirm the start date with the agency.',
         ],
       ],
     ],
@@ -130,7 +130,7 @@ const track = {
         [
           'notice',
           'Notice and scoping',
-          'Record notice of intent, significant issues, scope changes, cooperating roles, schedule and public record.',
+          'Record the notice of intent, its comment period, significant issues, scope changes, cooperating roles, schedule and public record. The notice asks for comments on alternatives, impacts and relevant information, and describes the general location with a summary of any map data. An EIS is limited to 150 pages, or 300 if extraordinarily complex, not counting citations and appendices, and is normally due within two years. Confirm the start date with the agency.',
         ],
       ],
     ],
@@ -168,7 +168,7 @@ const track = {
         [
           'deis',
           'Draft EIS and comments',
-          'Record filing, circulation, comment periods, substantive comments and response locations. Use Comments to organize correspondence.',
+          'Ask whether the agency will issue a draft EIS for comment. If so, record filing, circulation, comment periods, substantive comments and response locations. Use Comments to organize correspondence.',
         ],
         [
           'feis',
@@ -192,7 +192,7 @@ const track = {
         [
           'authority',
           'Candidate exclusion',
-          'Cite the current agency procedure, CE identifier, effective date and exact scope. Identify any authority for using another agency’s exclusion.',
+          'Cite the current agency procedure or statute, CE identifier, effective date and exact scope. Identify any authority for using another agency’s exclusion. If exclusions are combined, cite each one and ask the agency to confirm the combination. The same or similar exclusions with size, acreage or dollar limits cannot be used repeatedly for one action.',
         ],
         [
           'criteria',
@@ -241,7 +241,7 @@ const track = {
         [
           'lead',
           'Applicability and lead agency',
-          'Define the entire proposal, agency decisions, exemptions considered and local thresholds. Confirm lead agency and current SEPA procedures.',
+          'Define the entire proposal and agency decisions. Check exemptions in the SEPA rules, the statute and local code, including local thresholds, and record the citation relied on. Confirm lead agency and current SEPA procedures.',
         ],
         [
           'prior',
@@ -357,7 +357,7 @@ const track = {
       ]),
     ],
     [
-      'C · Certification',
+      'C · Signature',
       [
         [
           'signature',
@@ -447,18 +447,43 @@ export function reviewStatus(review, path = review.path) {
   const outstanding = items.filter(([key]) => !checked(record(review, key, path)));
   return { total: items.length, done: items.length - outstanding.length, outstanding };
 }
+// The outstanding items for one assignee, or for everyone, by target date with
+// undated items last. The @ keeps names apart from the other group keys.
+export function openItems(review, owner, today) {
+  const people = new Map();
+  const all = reviewStatus(review).outstanding.map(([key, label]) => {
+    const item = record(review, key);
+    const name = item.owner.trim();
+    const group = name ? '@' + name.toLowerCase() : 'none';
+    if (!people.has(group)) people.set(group, { key: group, label: name || 'Unassigned', count: 0 });
+    people.get(group).count++;
+    return { key, label, item, name, group, overdue: !!item.due && item.due < today };
+  });
+  const sorted = [...people.values()].sort(
+    (a, b) => (a.key === 'none') - (b.key === 'none') || a.label.localeCompare(b.label),
+  );
+  const choices = sorted.length > 1 ? [{ key: '', label: 'Everyone', count: all.length }, ...sorted] : [];
+  const chosen = choices.some(({ key }) => key === owner) ? owner : '';
+  const date = ({ item }) => item.due || '~';
+  const items = all
+    .filter(({ group }) => !chosen || group === chosen)
+    .sort((a, b) => (date(a) < date(b) ? -1 : +(date(a) > date(b))));
+  return { items, choices, owner: chosen };
+}
 // Limit each printed table to three alternatives so that long descriptions
 // remain readable on letter paper. Repeat the topic column in each table.
 function comparisonTables({ names, rows }) {
   const tables = [];
   for (let i = 0; i < names.length; i += 3) {
-    tables.push([
-      ['Topic', ...names.slice(i, i + 3).map((v) => v.trim() || 'Alternative')],
-      ...rows.map(([topic, ...cells]) => [
-        topic.trim() || 'Unnamed topic',
-        ...cells.slice(i, i + 3).map((v) => v.trim() || '[Open]'),
-      ]),
-    ]);
+    tables.push({
+      rows: [
+        ['Topic', ...names.slice(i, i + 3).map((v) => v.trim() || 'Alternative')],
+        ...rows.map(([topic, ...cells]) => [
+          topic.trim() || 'Unnamed topic',
+          ...cells.slice(i, i + 3).map((v) => v.trim() || '[Open]'),
+        ]),
+      ],
+    });
   }
   return tables;
 }
@@ -485,28 +510,36 @@ export function validateReview(r) {
         !v ||
         typeof v.status !== 'string' ||
         !Object.hasOwn(stages, v.status) ||
-        !['text', 'source', 'owner', 'due'].every((k) => typeof v[k] === 'string'),
+        !['text', 'source', 'owner', 'due'].every((k) => typeof v[k] === 'string') ||
+        (v.cited !== undefined && (!Array.isArray(v.cited) || !v.cited.every((t) => typeof t === 'string'))),
     )
   )
     throw Error('Invalid review data.');
 }
-export function reviewSections(review, path = review.path) {
+// Without tracking, a copy leaves out who is assigned, when and the status. A
+// prompt with no response is still marked, so that gaps stay visible.
+export function reviewSections(review, path = review.path, tracking = true) {
   const parts = groups(review, path).map(([heading, tasks]) => ({
     heading,
     tables: tasks.some(([key]) => key === 'matrix') ? comparisonTables(review.matrix) : [],
-    text: tasks
-      .map(([key, label]) => {
-        const r = record(review, key, path);
-        return [
-          label + ' · ' + (checked(r) ? stages[r.status] : r.status === 'pending' ? 'Follow-up' : 'Open'),
-          r.text || '[Response pending]',
-          r.source ? 'Evidence — ' + r.source : '',
-          [r.owner, r.due].filter(Boolean).join(' · '),
-        ]
-          .filter(Boolean)
-          .join('\n');
-      })
-      .join('\n\n'),
+    text: '',
+    items: tasks.map(([key, label]) => {
+      const r = record(review, key, path);
+      return {
+        title: label,
+        status: !tracking
+          ? ''
+          : [
+              checked(r) ? stages[r.status] : r.status === 'pending' ? 'Follow-up' : 'Open',
+              r.owner && 'Assigned to ' + r.owner,
+              r.due && 'Target ' + r.due,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+        text: r.text || '[Response pending]',
+        source: r.source ? 'Evidence: ' + r.source : '',
+      };
+    }),
   }));
   return parts;
 }

@@ -1,5 +1,6 @@
 import { coverageWarning } from './catalog.js';
 import { formatDistance } from './geo.js';
+import { leftOut } from './layers.js';
 export function summary(p, i, result, hits, near) {
   const layer = p.layers[i];
   if (!result) return 'Screening unavailable until a boundary is verified.';
@@ -7,18 +8,119 @@ export function summary(p, i, result, hits, near) {
     around = near?.[i] || [];
   return [
     layer.features.length
-      ? `${inside.length} of ${layer.features.length} features touch or overlap the query area.`
+      ? `${inside.length} of ${layer.features.length} features touch or overlap the review area.`
       : 'No features returned. Check source coverage.',
     p.searchMeters ? `${around.length} additional within ${formatDistance(p.searchMeters, p.units)}.` : '',
+    leftOut(layer),
     coverageWarning(layer, result.ringWgs84, p.searchMeters),
   ]
     .filter(Boolean)
     .join(' ');
 }
 
+// One row per reference layer, for the results section of a document.
+export function screeningTable(p, result, hits, near) {
+  if (!result || !p.layers.length) return [];
+  const shown = 6;
+  const rows = p.layers.map((l, i) => {
+    const inside = hits[i] || [],
+      around = near?.[i] || [];
+    const matches = [
+      ...inside.map((f) => `${f.name} (overlap)`),
+      ...around.map(({ feature, meters }) => `${feature.name} (${formatDistance(meters, p.units)})`),
+    ];
+    return [
+      l.name,
+      `${inside.length} of ${l.features.length}`,
+      ...(p.searchMeters ? [String(around.length)] : []),
+      [...matches.slice(0, shown), matches.length > shown ? `and ${matches.length - shown} more` : '']
+        .filter(Boolean)
+        .join('\n') ||
+        (l.features.length ? 'No mapped match' : 'No features returned. Check source coverage.'),
+      [leftOut(l), coverageWarning(l, result.ringWgs84, p.searchMeters), l.notes].filter(Boolean).join('\n'),
+    ];
+  });
+  // Keep the number and its unit on one line in a narrow column.
+  const distance = formatDistance(p.searchMeters, p.units).replace(' ', '\u00a0');
+  const nearby = p.searchMeters ? ['Additional within ' + distance] : [];
+  return [
+    {
+      rows: [['Reference layer', 'Overlapping', ...nearby, 'Matches', 'Notes and limits'], ...rows],
+      widths: p.searchMeters ? [20, 13, 13, 27, 27] : [22, 14, 32, 32],
+    },
+  ];
+}
+
+const title = (layer) => layer.name + ' · ' + layer.source;
 export function citeLayer(p, i, result, hits, near) {
   const l = p.layers[i];
-  return [l.name + ' · ' + l.source, summary(p, i, result, hits, near), l.notes].filter(Boolean).join('\n');
+  return [title(l), summary(p, i, result, hits, near), l.notes].filter(Boolean).join('\n');
+}
+
+// Citations are snapshots. An item keeps a copy of each one it was given, so a
+// changed result can be found, and replaced without touching anyone's own words.
+const heading = (text) => text.split('\n')[0];
+// Where a citation starts in the evidence text, or -1. One layer's name can end
+// another's, so skip lines that hold the citation with the longer name.
+function place(item, text, source = item.source) {
+  const name = heading(text);
+  const longer = (item.cited || []).map(heading).filter((other) => other !== name && other.includes(name));
+  for (let at = source.indexOf(text); at >= 0; at = source.indexOf(text, at + 1)) {
+    const line = source.slice(source.lastIndexOf('\n', at) + 1).split('\n')[0];
+    if (!longer.some((other) => line.includes(other))) return at;
+  }
+  return -1;
+}
+// Layers with the same name and source cannot be told apart in a citation.
+const sharing = (layers, name) => layers.filter((l) => heading(title(l)) === name).length > 1;
+
+export function staleCitations(item, p, result, hits, near) {
+  if (!result || !item.cited?.length) return [];
+  const current = p.layers.map((_, i) => citeLayer(p, i, result, hits, near));
+  const has = (text) => place(item, text) >= 0;
+  return item.cited.flatMap((text) => {
+    const name = heading(text);
+    if (current.includes(text) || !has(name)) return [];
+    const i = current.findIndex((c) => heading(c) === name);
+    if (i < 0) return [{ state: 'gone', name, text }];
+    // Someone may have typed the same note that was added to the layer later.
+    if (current[i].startsWith(text) && has(current[i])) return [];
+    const exact = has(text);
+    // Someone edited the text. Leave it alone once the new result is there too.
+    if (!exact && current.some((c) => heading(c) === name && has(c))) return [];
+    if (sharing(p.layers, name)) return [{ state: 'shared', name, text }];
+    const shown = [summary(p, i, result, hits, near), p.layers[i].notes].filter(Boolean).join(' ');
+    return [{ state: exact ? 'old' : 'edited', name, text, now: current[i], shown }];
+  });
+}
+// Replace an exact earlier snapshot of the same layer, or add a new line.
+export function cite(item, citation, layers = []) {
+  const name = heading(citation);
+  const shared = sharing(layers, name);
+  const has = (text) => place(item, text) >= 0;
+  const old = (item.cited || []).find(
+    (t) =>
+      !shared &&
+      t !== citation &&
+      heading(t) === name &&
+      has(t) &&
+      !(citation.startsWith(t) && has(citation)),
+  );
+  if (old) {
+    const at = place(item, old);
+    const before = item.source.slice(0, at),
+      after = item.source.slice(at + old.length);
+    // The new citation can already be there from an earlier update.
+    item.source =
+      place(item, citation, before + after) >= 0
+        ? (before + after).replace(/^\n+|\n+$/g, '')
+        : before + citation + after;
+  } else if (!has(citation)) item.source = [item.source, citation].filter(Boolean).join('\n');
+  item.cited = [
+    ...(item.cited || []).filter((t) => t !== citation && (shared || heading(t) !== name) && has(heading(t))),
+    citation,
+  ];
+  return !!old;
 }
 
 export function csvCell(v) {
@@ -37,7 +139,7 @@ export function screeningLog(p, result, hits, near) {
       'Search summary',
       'Feature',
       'Relationship',
-      'Distance from query area (m)',
+      'Distance from review area (m)',
       'Notes',
       'Attributes (JSON)',
     ],

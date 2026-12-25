@@ -1,37 +1,78 @@
-import { paths, stages, groups, record, reviewStatus, checked } from './workflows.js';
-import { citeLayer, summary, csv } from './evidence.js';
+import { paths, stages, groups, record, reviewStatus, checked, openItems } from './workflows.js';
+import { citeLayer, cite, staleCitations, summary, csv } from './evidence.js';
 import { icon } from './icons.js';
-import { portals } from './catalog.js';
+import { mapSites } from './catalog.js';
+import { trackingControl } from './draftChecks.js';
 
 const guidance = {
-  ea: ['NEPA review levels', 'https://uscode.house.gov/us/usc/t42/s4336/'],
+  ea: ['NEPA as amended · section 106, level of review', 'https://nepa.gov/law-and-guidance/law'],
   ce: [
     'CEQ exclusion inventory',
     'https://nepa.gov/agency-nepa-implementation/agency-categorical-exclusions',
   ],
-  eis: ['NEPA statement contents', 'https://uscode.house.gov/us/usc/t42/s4332/'],
+  eis: ['NEPA as amended · section 102, statement contents', 'https://nepa.gov/law-and-guidance/law'],
   sepa: ['Official checklist · WAC 197-11-960', 'https://app.leg.wa.gov/wac/default.aspx?cite=197-11-960'],
 };
 
-export function reviewUI({ esc, options, notify, download, refresh, work, side, getData, changed }) {
-  let group = 0;
+export function reviewUI({ esc, options, notify, download, refresh, work, side, getData, changed, intro }) {
+  let group = 0,
+    path,
+    owner = '';
+  // The view and its CSV share this list. The filter is never part of the project.
+  function openList(r) {
+    const list = openItems(r, owner, new Date().toLocaleDateString('sv-SE'));
+    owner = list.owner;
+    return list;
+  }
+  const stale = (item) => {
+    const { p, hits, near, result } = getData();
+    return staleCitations(item, p, result, hits, near);
+  };
+  // Prompts whose citations no longer match the screening.
+  const outdated = (r, path = r.path) =>
+    groups(r, path).flatMap(([, prompts], group) =>
+      prompts
+        .map(([key, label]) => ({ group, key, label, count: stale(record(r, key, path)).length }))
+        .filter(({ count }) => count),
+    );
+  // These need a person to decide, so they have no update button.
+  const byHand = {
+    gone: 'This layer was renamed, removed or given another source after you cited it.',
+    shared:
+      'Another layer has the same name and source. Give each its own name in Layer details, then correct this citation by hand.',
+  };
+  const staleHtml = (item) =>
+    stale(item)
+      .map(
+        ({ state, name, shown }, i) =>
+          `<div class="stale"><p><b>${byHand[state] ? 'Check this citation' : 'Citation out of date'}</b> · ${esc(name)}<br>${
+            byHand[state] ||
+            `${state === 'edited' ? 'The cited text was edited, so check it by hand. ' : ''}Now: ${esc(shown)}`
+          }</p>${byHand[state] ? '' : `<button type="button" class="outline" data-update="${i}">${state === 'old' ? 'Update citation' : 'Add current result'}</button>`}</div>`,
+      )
+      .join('');
   function outline() {
     const { p } = getData(),
       r = p.review;
+    // Undo can change the process too, so check on every redraw.
+    if (path !== r.path) owner = '';
+    path = r.path;
     const list = groups(r);
     if (group >= list.length) group = 0;
     const progress = reviewStatus(r);
+    const checks = outdated(r).reduce((n, { count }) => n + count, 0);
     side.innerHTML = `<div class="outlineNav">
       <label>Review process<select data-process>${options(paths, r.path)}</select></label>
       ${r.path === 'sepa' ? `<label class="check"><input type="checkbox" data-nonproject ${r.nonproject ? 'checked' : ''}>Nonproject proposal · Part D</label>` : ''}
       <div class="line"><h3>Worksheet</h3><span>${progress.done} / ${progress.total} reviewed</span></div>
-      <progress max="${progress.total}" value="${progress.done}"></progress>
+      <progress aria-label="Worksheet items reviewed" max="${progress.total}" value="${progress.done}"></progress>
       ${list.map(([title, tasks], i) => `<button data-group="${i}" aria-pressed="${group === i}">${title}<small>${tasks.filter(([k]) => checked(record(r, k))).length}/${tasks.length}</small></button>`).join('')}
       <button data-group="-1" aria-pressed="${group === -1}">Open items<small>${progress.outstanding.length}</small></button>
+      ${checks ? `<button class="warning" data-group="-1">Citations to check<small>${checks}</small></button>` : ''}
       <hr><button class="outline wide" data-act="attachReview">${icon('plus')}Add to document</button></div>`;
   }
   function matrix(m) {
-    return `<div class="matrix"><table><thead><tr><th>Comparison</th>${m.names.map((v, i) => `<th><input aria-label="Alternative ${i + 1}" data-col="${i}" value="${esc(v)}"></th>`).join('')}<th></th></tr></thead><tbody>
+    return `<div class="matrix"><table><thead><tr><th>Comparison</th>${m.names.map((v, i) => `<th><input aria-label="Alternative ${i + 1}" data-col="${i}" value="${esc(v)}"></th>`).join('')}<th><span class="sr">Row actions</span></th></tr></thead><tbody>
     ${m.rows.map((row, j) => `<tr>${row.map((v, i) => `<td><textarea rows="3" aria-label="${esc(i ? m.names[i - 1] : 'Topic')} · row ${j + 1}" data-row="${j}" data-col="${i}">${esc(v)}</textarea></td>`).join('')}<td><button data-matrix="${j}" aria-label="Delete comparison row ${j + 1}">${icon('x')}</button></td></tr>`).join('')}
     </tbody></table></div>
     <div class="actions"><button data-matrix="row">+ Topic</button><button data-matrix="column">+ Alternative</button>${m.names.length > 2 ? '<button data-matrix="pop">Remove last alternative</button>' : ''}</div>
@@ -44,42 +85,58 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     const progress = reviewStatus(r);
     const [link, url] = guidance[r.path];
     const open = group === -1;
-    const [title, tasks] = open ? ['Open items', progress.outstanding] : list[group];
-    const today = new Date().toLocaleDateString('sv-SE');
+    const [title, tasks] = open ? ['Open items'] : list[group];
     const mobile = Object.fromEntries(list.map(([t], i) => [i, t]));
     const head = `<div class="mobileOutline"><select aria-label="Review process" data-process>${options(paths, r.path)}</select>
       <select aria-label="Worksheet section" data-go>${options({ ...mobile, '-1': `Open items (${progress.outstanding.length})` }, String(group))}</select>
       ${r.path === 'sepa' ? `<label class="check"><input type="checkbox" data-nonproject ${r.nonproject ? 'checked' : ''}>Nonproject proposal · Part D</label>` : ''}</div>
       <div class="line"><div><h3>${paths[r.path]}</h3><h1>${title}</h1></div>
       <button class="primary" data-act="reviewWord">${icon('download')}Word draft</button></div>
+      ${trackingControl(p)}
       <div class="guide">${r.path === 'sepa' ? 'Working notes for the agency form. Confirm local procedures.' : 'Use the responsible agency’s current procedures.'} <a href="${url}" target="_blank" rel="noreferrer">${link} ↗</a></div>`;
-    if (open)
+    if (open) {
+      const { items, choices } = openList(r);
+      const checks = outdated(r);
+      const names = Object.fromEntries(choices.map(({ key, label, count }) => [key, `${label} (${count})`]));
       return (
         head +
+        (checks.length
+          ? `<p class="warning">Screening changed after these prompts cited it. Open each one to update its citation.</p>${checks
+              .map(
+                ({ group, key, label, count }) =>
+                  `<button class="issue" data-group="${group}" data-jump="${key}"><span>${label}<small>${count} ${count === 1 ? 'citation' : 'citations'} to check</small></span>${icon('right')}</button>`,
+              )
+              .join('')}<hr>`
+          : '') +
         `<p>Items stay open until you record a response or rationale and mark them reviewed or not applicable. This tracks your work only.</p>
-      <button class="outline" data-matrix="log">${icon('download')}Open items CSV</button>
+      <div class="line openFilter">${choices.length ? `<label>Assigned to<select data-owner>${options(names, owner)}</select></label>` : ''}
+      <button class="outline" data-matrix="log">${icon('download')}Open items CSV</button></div>
       ${
-        tasks
-          .map(([key, label]) => {
-            const rec = record(r, key);
-            return `<button class="issue" data-group="${list.findIndex(([, items]) => items.some(([k]) => k === key))}" data-jump="${key}"><span>${label}<small>${esc(rec.owner || 'Unassigned')} · ${rec.status === 'pending' ? 'Follow-up' : 'Open'}</small></span><span class="${rec.due && rec.due < today ? 'flag' : ''}">${esc(rec.due)}</span>${icon('right')}</button>`;
-          })
-          .join('') ||
-        '<p>All prompts have a recorded disposition. Confirm agency requirements separately.</p>'
-      }`
+        items.length
+          ? `<p class="fine">${items.length} ${items.length === 1 ? 'item' : 'items'} shown · ${items.filter((i) => i.overdue).length} overdue</p>`
+          : '<p>All prompts have a recorded disposition. Confirm agency requirements separately.</p>'
+      }
+      ${items
+        .map(
+          ({ key, label, item, name, overdue }) =>
+            `<button class="issue" data-group="${list.findIndex(([, prompts]) => prompts.some(([k]) => k === key))}" data-jump="${key}"><span>${label}<small>${esc(name || 'Unassigned')} · ${item.status === 'pending' ? 'Follow-up' : 'Open'}</small></span><span class="${overdue ? 'flag' : ''}">${overdue ? 'Overdue · ' : ''}${esc(item.due)}</span>${icon('right')}</button>`,
+        )
+        .join('')}`
       );
+    }
     return (
       head +
+      (intro?.() || '') +
       tasks
         .map(([key, label, question, kinds]) => {
           const item = record(r, key);
           const related = kinds?.split(' ') || [];
           const matches = p.layers.map((l, i) => (related.includes(l.kind) ? i : -1)).filter((i) => i !== -1);
           const links = related
-            .filter((k) => portals[k])
+            .filter((k) => mapSites[k])
             .map(
               (k) =>
-                `<a href="${portals[k][1]}" target="_blank" rel="noreferrer">${esc(portals[k][0])} ↗</a>`,
+                `<a href="${mapSites[k][1]}" target="_blank" rel="noreferrer">${esc(mapSites[k][0])} ↗</a>`,
             );
           return `<section class="block prompt" id="task-${key}" data-key="${key}">
         <div class="line"><h2>${label}</h2><select data-entry="status" aria-label="Status for ${label}">${options(stages, item.status)}</select></div>
@@ -94,6 +151,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
         }
         <label>Response or rationale<textarea data-entry="text" rows="4" placeholder="Record findings, assumptions and unresolved questions…">${esc(item.text)}</textarea></label>
         <label>Evidence and references<textarea data-entry="source" rows="2" placeholder="Source, date, page or record ID…">${esc(item.source)}</textarea></label>
+        <div class="staleList">${staleHtml(item)}</div>
         <div class="pair"><label>Assigned to<input data-entry="owner" value="${esc(item.owner)}"></label><label>Target date<input type="date" data-entry="due" value="${esc(item.due)}"></label></div>
       </section>`;
         })
@@ -103,46 +161,67 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     <button class="outline wide mobileAttach" data-act="attachReview">Add to document</button>`
     );
   }
-  function go(i, jump) {
+  function go(i, jump, checkCitation = false) {
     group = i;
     refresh();
     work.scrollTop = 0;
-    if (jump) document.getElementById('task-' + jump)?.scrollIntoView({ block: 'start' });
-    else if (matchMedia('(max-width:780px)').matches) work.scrollIntoView({ block: 'start' });
+    if (jump) {
+      const prompt = document.getElementById('task-' + jump);
+      const citation = checkCitation && prompt?.querySelector('.stale');
+      if (citation) {
+        citation.tabIndex = -1;
+        citation.scrollIntoView({ block: 'center' });
+        citation.focus({ preventScroll: true });
+      } else {
+        prompt?.scrollIntoView({ block: 'start' });
+        prompt?.querySelector('[data-entry=status]')?.focus({ preventScroll: true });
+      }
+    } else if (matchMedia('(max-width:780px)').matches) work.scrollIntoView({ block: 'start' });
   }
   function click(b) {
-    const { group: g, jump, cite, matrix: op } = b.dataset;
+    const { group: g, jump, cite: layer, update, matrix: op } = b.dataset;
     if (g !== undefined) {
       go(+g, jump);
       return;
     }
-    if (cite === undefined && op === undefined) return;
+    if (layer === undefined && update === undefined && op === undefined) return;
     const { p, hits, near, result } = getData(),
       r = p.review,
       m = r.matrix;
-    if (cite !== undefined) {
-      const item = record(r, b.closest('[data-key]').dataset.key);
-      const citation = citeLayer(p, +cite, result, hits, near);
-      if (!item.source.includes(citation)) item.source = [item.source, citation].filter(Boolean).join('\n');
-      b.closest('section').querySelector('[data-entry=source]').value = item.source;
-      changed();
-      notify('Added a snapshot of the layer citation.');
+    if (layer !== undefined || update !== undefined) {
+      if (!result)
+        return notify('Citing a layer needs a verified boundary. Check the Boundary tab on the Map page.');
+      const section = b.closest('section');
+      const item = record(r, section.dataset.key);
+      const citation =
+        update === undefined ? citeLayer(p, +layer, result, hits, near) : stale(item)[+update].now;
+      const replaced = cite(item, citation, p.layers);
+      const source = section.querySelector('[data-entry=source]');
+      source.value = item.source;
+      section.querySelector('.staleList').innerHTML = staleHtml(item);
+      // Focus a button, because Ctrl+Z in the text field would not undo this.
+      if (update !== undefined)
+        (
+          section.querySelector('[data-update]') ||
+          section.querySelector('details[open] [data-cite]') ||
+          section.querySelector('[data-entry=status]')
+        ).focus();
+      changed(replaced ? 'update citation' : 'cite layer');
+      outline();
+      notify(replaced ? 'Updated the citation.' : 'Added a snapshot of the layer citation.');
       return;
     }
     if (op === 'log') {
-      const rows = reviewStatus(r).outstanding.map(([key, label]) => {
-        const rec = record(r, key);
-        return [
-          p.name,
-          paths[r.path],
-          label,
-          rec.status === 'pending' ? 'Follow-up' : 'Open',
-          rec.owner,
-          rec.due,
-          rec.text,
-          rec.source,
-        ];
-      });
+      const rows = openList(r).items.map(({ label, item }) => [
+        p.name,
+        paths[r.path],
+        label,
+        item.status === 'pending' ? 'Follow-up' : 'Open',
+        item.owner,
+        item.due,
+        item.text,
+        item.source,
+      ]);
       return download(
         csv([
           ['Project', 'Process', 'Item', 'Status', 'Assigned to', 'Target', 'Response', 'Evidence'],
@@ -152,16 +231,16 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
         'text/csv',
       );
     }
+    changed('edit alternatives table');
     if (op === 'row') m.rows.push(Array(m.names.length + 1).fill(''));
     else if (op === 'column') {
       m.names.push('Alternative ' + m.names.length);
       m.rows.forEach((row) => row.push(''));
     } else if (op === 'pop' && m.names.length > 2) {
-      if (!confirm('Remove the last alternative and its comparisons?')) return;
-      m.names.pop();
+      notify('Removed ' + (m.names.pop() || 'alternative'), true);
       m.rows.forEach((row) => row.pop());
-    } else if (Number.isInteger(+op) && confirm('Remove this comparison row?')) m.rows.splice(+op, 1);
-    changed();
+    } else if (Number.isInteger(+op))
+      notify('Removed ' + (m.rows.splice(+op, 1)[0][0] || 'comparison row'), true);
     refresh();
   }
   function input(t) {
@@ -169,7 +248,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     const r = getData().p.review;
     if (d.process !== undefined) {
       r.path = t.value;
-      changed();
+      changed('change review process');
       go(0);
       return;
     }
@@ -177,9 +256,14 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       go(+t.value);
       return;
     }
+    if (d.owner !== undefined) {
+      owner = t.value;
+      refresh();
+      return;
+    }
     if (d.nonproject !== undefined) {
       r.nonproject = t.checked;
-      changed();
+      changed('change proposal type');
       go(0);
       return;
     }
@@ -195,22 +279,26 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
         item.status = 'open';
         t.closest('section').querySelector('select').value = 'open';
       }
-      changed();
+      if (d.entry === 'source') t.closest('section').querySelector('.staleList').innerHTML = staleHtml(item);
+      changed('edit worksheet', `review:${r.path}:${t.closest('[data-key]').dataset.key}:${d.entry}`);
       outline();
     }
     if (d.col !== undefined) {
       const m = r.matrix;
       (d.row === undefined ? m.names : m.rows[+d.row])[+d.col] = t.value;
-      changed();
+      changed('edit alternatives table', `matrix:${d.row}:${d.col}`);
     }
   }
   return {
+    outdated,
+    go,
     render,
     outline,
     input,
     click,
     reset() {
       group = 0;
+      owner = '';
     },
   };
 }

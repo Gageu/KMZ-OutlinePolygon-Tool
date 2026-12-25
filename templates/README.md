@@ -13,7 +13,7 @@ Give this file and a sample JSON file to a colleague or to an approved internal 
 1. Open a project first. Choose **Import data → Load template**. Choose **Figure only** to keep existing document sections. **Replace figure and document** replaces those sections.
 2. Under **Edit figure**, set the title, number, date and credit. The sample retains an illustrative-data label. Edit project name and location from the project menu.
 3. Open **Sheet format and templates → Frame, logo and legend**. Choose a PNG or JPEG logo. The vicinity example also offers an inset. Add artwork on the work machine. The logo appears at the start of the document and in the figure’s logo slot.
-4. Pan and zoom inside the frame. To show original site parcels without the enclosing PHS polygon, hide **Project boundary** and leave **Project features** visible. Toggle reference layers to update the legend.
+4. Pan and zoom inside the frame. To show original site parcels without the enclosing PHS polygon, hide **Review area** and leave **Project features** visible. Toggle reference layers to update the legend.
 5. For an existing agency product or engineering plan, export the relevant map panel locally to PNG or JPEG, retaining required attribution. Choose **Place finished map image**. The image fits in the map slot and retains its own north arrow, scale and legend. The tool suppresses the live map and generated legend. Enter the source and click **Apply**. This image has no spatial meaning to the screening engine. Use **Return to interactive map** to resume mapping.
 6. Under **Documents**, freeze each completed map section before composing the next figure. A frozen section retains the pixels, including embedded credits. Its heading and notes remain editable. Automatic results and source sections follow the current project, so add figure-specific evidence to the frozen figure’s notes.
 7. **Save template** writes reusable metadata, frame artwork, section text and layout. Frozen maps, finished map images, basemaps and project geometry stay in the saved project. The template can still include confidential prose, credits, logos, backdrops and locator images. Review before sharing. **Save** in the header downloads the entire project.
@@ -50,7 +50,7 @@ Frame text supports `{{project}}`, `{{location}}`, `{{title}}`, `{{date}}`, `{{f
 
 For example, add `{"heading":"Environmental assessment","kind":"ea","text":"{{project}} · {{date}}"}` to `doc.sections` and place map and source sections next to it.
 
-Document headings, title and prose support `{{project}}`, `{{location}}`, `{{date}}`, `{{figure}}`, `{{area}}` and `{{perimeter}}`. Measurements refer to the verified query polygon. Use ordinary text and JSON newline escapes. Unknown tokens remain literal.
+Document headings, title and prose support `{{project}}`, `{{location}}`, `{{date}}`, `{{figure}}`, `{{area}}` and `{{perimeter}}`. Measurements refer to the verified review area. Use ordinary text and JSON newline escapes. Unknown tokens remain literal.
 
 ## Prompt for an approved internal assistant
 
