@@ -22,7 +22,7 @@ export function searchControls(project) {
   return `<div class="line searchDistance">
     <label>Nearby search (${unit})<input id="searchDistance" type="number" min="0" step="any" required
       data-unit="${unit}" aria-describedby="searchHelp searchStatus" value="${applied}"></label>
-    <button data-act="distance" class="outline">Update</button>
+    <button data-act="distance" class="outline" disabled>Apply</button>
     <span id="searchHelp">Use 0 for overlaps only. This is a search aid, not a regulatory buffer.</span>
   </div>
   <div class="searchFeedback"><span role="status" id="searchStatus"></span>
@@ -36,8 +36,8 @@ export function updateSearch(root, project) {
   const { pending, error, scope, unit, applied } = state;
   input.setAttribute('aria-invalid', String(!!error));
   const apply = root.querySelector('[data-act=distance]');
-  apply.textContent = pending ? 'Apply' : 'Update';
-  apply.className = pending ? 'primary' : 'outline';
+  apply.disabled = !pending || !!error;
+  apply.className = apply.disabled ? 'outline' : 'primary';
   const reset = root.querySelector('[data-act=resetDistance]');
   reset.hidden = !pending;
   reset.textContent = `Reset to ${number(applied)} ${unit}`;

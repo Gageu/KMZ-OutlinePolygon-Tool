@@ -90,12 +90,17 @@ test('CSV uses the applied distance and rejected boundary edits stay visible', a
   await distance.fill('5000');
   assert.match(await page.innerText('#searchStatus'), /overlaps only/);
   assert.ok(await csv.isDisabled());
+  await page.click('#export');
+  assert.match(await page.innerText('#modal .warning'), /overlaps only/);
+  await page.keyboard.press('Escape');
   await distance.press('Enter');
+  assert.ok(await page.isDisabled('[data-act=distance]'));
   const first = await exportCSV();
   assert.equal(first.match(/"Nearby"/g)?.length, 4);
   await page.click('#undo');
   await distance.fill('5000');
   await page.click('[data-act=distance]');
+  assert.ok(await page.isVisible('#searchDistance:focus'));
   assert.equal(await exportCSV(), first);
   await page.click('nav [data-page=map]');
   await page.click('[data-tab=boundary]');

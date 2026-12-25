@@ -35,7 +35,7 @@ import { resources, followup, lawChecked } from './resources.js';
 import { compile, draft, wordFile, kinds, validateTemplate } from './documents.js';
 import { History, sameBoundary } from './history.js';
 import { keepFocus, remember } from './focus.js';
-import { searchControls, updateSearch, validateBoundary } from './numberFields.js';
+import { searchControls, searchState, updateSearch, validateBoundary } from './numberFields.js';
 import { citationLinks, draftChecks, trackingControl } from './draftChecks.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -1027,12 +1027,17 @@ async function save(copy = false) {
   return true;
 }
 function exportMenu() {
+  const search = page === 'screen' && p.doc.sections.some((s) => s.kind === 'results')
+    ? searchState(p, $('#searchDistance').valueAsNumber)
+    : null;
   dialog(
     'Export',
     `${p.sample ? '<p>This example contains illustrative data.</p>' : ''}
 <h3>Figure</h3>${action('png', 'Download map image (.png)', 'map')}${action('print', 'Print figure or save as PDF', 'layout')}
     <hr><h3>Review area</h3>${result ? `${action('shape', 'PHS shapefile (.zip)', 'polygon')}${action('kml', 'Google Earth (.kml)', 'globe')}${action('geo', 'GeoJSON (.geojson)', 'download')}${action('preview', 'Preview or copy KML', 'doc')}` : `<p>${esc(state)}</p>`}
-    <hr><h3>Document</h3>${trackingControl(p)}
+    <hr><h3>Document</h3>
+    ${search?.pending ? `<p class="warning">This document uses ${search.scope}. Close Export to apply the new search distance.</p>` : ''}
+    ${trackingControl(p)}
     <p class="fine">Applies to Word drafts and printed documents. Turn this off for copies that leave your team. Unanswered prompts stay marked, and layer notes are always included.</p>
     ${action('word', 'Editable Word draft (.docx)', 'doc')}${action('document', 'Print document or save as PDF', 'layout')}${action('saveTemplate', 'Reusable template (.json)', 'save')}`,
   );
@@ -1517,7 +1522,9 @@ async function act(id) {
       if (!pending) return;
       p.searchMeters = meters;
       changed('change nearby search');
+      // Keep focus on the field when the Apply button becomes disabled.
       $('#searchDistance').value = $('#searchDistance').defaultValue;
+      $('#searchDistance').focus({ preventScroll: true });
       refresh();
       break;
     }
@@ -1892,7 +1899,6 @@ document.addEventListener('keydown', (e) => {
   const open = document.querySelector('dialog[open]');
   if (e.key === 'Escape' && !open) setTool('pan');
   if (e.key === 'Enter' && e.target.id === 'searchDistance') {
-    // Without this, the same press would also close an error message.
     e.preventDefault();
     if (!e.repeat) $('[data-act=distance]').click();
   }
