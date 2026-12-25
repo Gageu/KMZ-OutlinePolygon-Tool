@@ -29,7 +29,7 @@ export function draft(type = 'memo') {
   const intro = block(
     'Project overview',
     'text',
-    '{{project}} · {{location}}\nReview boundary: {{area}} · {{perimeter}} perimeter',
+    '{{project}} · {{location}}\nReview area: {{area}} · {{perimeter}} perimeter',
   );
   const sections = {
     memo: [intro, ...figures(), block('Next steps')],
@@ -146,7 +146,10 @@ export function compile(p, result, hits, near = []) {
       'Working draft for review. Confirm requirements with the lead agency.',
     sections: p.doc.sections.flatMap((s) =>
       Object.hasOwn(paths, s.kind)
-        ? [{ heading: expand(s.heading), text: expand(s.text) }, ...reviewSections(p.review, s.kind)]
+        ? [
+            { heading: expand(s.heading), text: expand(s.text) },
+            ...reviewSections(p.review, s.kind, p.tracking !== false),
+          ]
         : [
             {
               heading: expand(s.heading),
@@ -259,7 +262,7 @@ export function wordFile(doc, png, ratio, logo) {
   }
   const item = ({ title, status, text, source }) =>
     paragraph(title, 'Heading2') +
-    paragraph(status, 'Details') +
+    (status ? paragraph(status, 'Details') : '') +
     paragraph(text) +
     (source ? paragraph(source, 'Notice') : '');
   const body =

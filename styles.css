@@ -444,6 +444,25 @@ footer span + span {
   gap: 6px;
   flex-wrap: wrap;
 }
+#loading {
+  animation: appear 0s 3s forwards;
+  background: #fff5d9;
+  color: #835512;
+  border-radius: 5px;
+  inset: 84px 16px auto;
+  margin: 0 auto;
+  max-width: 640px;
+  padding: 14px 20px;
+  position: fixed;
+  visibility: hidden;
+  white-space: normal;
+  z-index: 10;
+}
+@keyframes appear {
+  to {
+    visibility: visible;
+  }
+}
 @media (max-width: 1060px) {
   #mapGuide {
     position: relative;

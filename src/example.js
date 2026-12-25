@@ -90,7 +90,7 @@ const doc = () => ({
     {
       heading: 'Project overview',
       kind: 'text',
-      text: '{{project}} · {{location}}\nReview boundary: {{area}} · {{perimeter}} perimeter\n\nThis fictional example shows how a review comes together. The proposal would reconnect a former side channel and replant the floodplain. All findings, roles and dates are illustrative.',
+      text: '{{project}} · {{location}}\nReview area: {{area}} · {{perimeter}} perimeter\n\nThis fictional example shows how a review comes together. The proposal would reconnect a former side channel and replant the floodplain. All findings, roles and dates are illustrative.',
     },
     { heading: 'Project map', kind: 'map', text: '' },
     {

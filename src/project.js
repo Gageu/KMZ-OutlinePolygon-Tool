@@ -29,6 +29,8 @@ export function createProject(data = {}) {
     outline: true,
     labels: false,
     names: false,
+    // Status, assignee and target dates in Word drafts and printed documents.
+    tracking: true,
     ghost: false,
     excluded: false,
     figure: {
@@ -78,6 +80,7 @@ export function readProject(data) {
     !Array.isArray(data.layers) ||
     !Array.isArray(data.foldersOff) ||
     !Array.isArray(data.types) ||
+    ![undefined, true, false].includes(data.tracking) ||
     !['imperial', 'metric'].includes(data.units) ||
     !['convex', 'concave'].includes(data.mode) ||
     !Number.isFinite(data.buffer) ||

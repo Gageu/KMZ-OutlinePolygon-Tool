@@ -12,7 +12,7 @@ const margin = 22;
 export function renderSheet(page, map, p, images = {}) {
   const [, w, h] = formats[p.figure.format];
   const entries = [];
-  if (p.outline && map.polygonWgs84) entries.push(['Project boundary', 'outline']);
+  if (p.outline && map.polygonWgs84) entries.push(['Review area', 'outline']);
   if (p.sites && map.includedFeatures.length)
     entries.push([
       map.includedFeatures.every((f) => f.type === 'point') ? 'Points of interest' : 'Project features',

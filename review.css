@@ -338,3 +338,28 @@
     min-width: 580px;
   }
 }
+.stale {
+  align-items: center;
+  background: #fff5d9;
+  border-radius: 5px;
+  color: #835512;
+  display: flex;
+  font-size: 13px;
+  gap: 12px;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding: 10px 12px;
+}
+.prompt .stale p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.stale button {
+  flex: none;
+}
+@media (max-width: 780px) {
+  .stale {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

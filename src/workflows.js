@@ -510,12 +510,15 @@ export function validateReview(r) {
         !v ||
         typeof v.status !== 'string' ||
         !Object.hasOwn(stages, v.status) ||
-        !['text', 'source', 'owner', 'due'].every((k) => typeof v[k] === 'string'),
+        !['text', 'source', 'owner', 'due'].every((k) => typeof v[k] === 'string') ||
+        (v.cited !== undefined && (!Array.isArray(v.cited) || !v.cited.every((t) => typeof t === 'string'))),
     )
   )
     throw Error('Invalid review data.');
 }
-export function reviewSections(review, path = review.path) {
+// Without tracking, a copy leaves out who is assigned, when and the status. A
+// prompt with no response is still marked, so that gaps stay visible.
+export function reviewSections(review, path = review.path, tracking = true) {
   const parts = groups(review, path).map(([heading, tasks]) => ({
     heading,
     tables: tasks.some(([key]) => key === 'matrix') ? comparisonTables(review.matrix) : [],
@@ -524,13 +527,15 @@ export function reviewSections(review, path = review.path) {
       const r = record(review, key, path);
       return {
         title: label,
-        status: [
-          checked(r) ? stages[r.status] : r.status === 'pending' ? 'Follow-up' : 'Open',
-          r.owner && 'Assigned to ' + r.owner,
-          r.due && 'Target ' + r.due,
-        ]
-          .filter(Boolean)
-          .join(' · '),
+        status: !tracking
+          ? ''
+          : [
+              checked(r) ? stages[r.status] : r.status === 'pending' ? 'Follow-up' : 'Open',
+              r.owner && 'Assigned to ' + r.owner,
+              r.due && 'Target ' + r.due,
+            ]
+              .filter(Boolean)
+              .join(' · '),
         text: r.text || '[Response pending]',
         source: r.source ? 'Evidence: ' + r.source : '',
       };

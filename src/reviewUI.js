@@ -1,5 +1,5 @@
 import { paths, stages, groups, record, reviewStatus, checked, openItems } from './workflows.js';
-import { citeLayer, summary, csv } from './evidence.js';
+import { citeLayer, cite, staleCitations, summary, csv } from './evidence.js';
 import { icon } from './icons.js';
 import { mapSites } from './catalog.js';
 
@@ -23,6 +23,30 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     owner = list.owner;
     return list;
   }
+  const stale = (item) => {
+    const { p, hits, near, result } = getData();
+    return staleCitations(item, p, result, hits, near);
+  };
+  // Prompts whose citations no longer match the screening.
+  const outdated = (r, path = r.path) =>
+    groups(r, path).flatMap(([, prompts], group) =>
+      prompts
+        .map(([key, label]) => ({ group, key, label, count: stale(record(r, key, path)).length }))
+        .filter(({ count }) => count),
+    );
+  const staleHtml = (item) =>
+    stale(item)
+      .map(
+        ({ state, name, now }, i) =>
+          `<div class="stale"><p><b>${
+            state === 'gone' ? 'Check this citation' : 'Citation out of date'
+          }</b> · ${esc(name)}<br>${
+            state === 'gone'
+              ? 'This layer was renamed, removed or given another source after you cited it.'
+              : `${state === 'edited' ? 'The cited text was edited, so check it by hand. ' : ''}Now: ${esc(now.split('\n').slice(1).join(' '))}`
+          }</p>${state === 'gone' ? '' : `<button type="button" class="outline" data-update="${i}">${state === 'old' ? 'Update citation' : 'Add current result'}</button>`}</div>`,
+      )
+      .join('');
   function outline() {
     const { p } = getData(),
       r = p.review;
@@ -32,6 +56,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     const list = groups(r);
     if (group >= list.length) group = 0;
     const progress = reviewStatus(r);
+    const checks = outdated(r).reduce((n, { count }) => n + count, 0);
     side.innerHTML = `<div class="outlineNav">
       <label>Review process<select data-process>${options(paths, r.path)}</select></label>
       ${r.path === 'sepa' ? `<label class="check"><input type="checkbox" data-nonproject ${r.nonproject ? 'checked' : ''}>Nonproject proposal · Part D</label>` : ''}
@@ -39,6 +64,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       <progress max="${progress.total}" value="${progress.done}"></progress>
       ${list.map(([title, tasks], i) => `<button data-group="${i}" aria-pressed="${group === i}">${title}<small>${tasks.filter(([k]) => checked(record(r, k))).length}/${tasks.length}</small></button>`).join('')}
       <button data-group="-1" aria-pressed="${group === -1}">Open items<small>${progress.outstanding.length}</small></button>
+      ${checks ? `<button class="warning" data-group="-1">Citations to check<small>${checks}</small></button>` : ''}
       <hr><button class="outline wide" data-act="attachReview">${icon('plus')}Add to document</button></div>`;
   }
   function matrix(m) {
@@ -65,9 +91,18 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       <div class="guide">${r.path === 'sepa' ? 'Working notes for the agency form. Confirm local procedures.' : 'Use the responsible agency’s current procedures.'} <a href="${url}" target="_blank" rel="noreferrer">${link} ↗</a></div>`;
     if (open) {
       const { items, choices } = openList(r);
+      const checks = outdated(r);
       const names = Object.fromEntries(choices.map(({ key, label, count }) => [key, `${label} (${count})`]));
       return (
         head +
+        (checks.length
+          ? `<p class="warning">Screening changed after these prompts cited it. Open each one to update its citation.</p>${checks
+              .map(
+                ({ group, key, label, count }) =>
+                  `<button class="issue" data-group="${group}" data-jump="${key}"><span>${label}<small>${count} ${count === 1 ? 'citation' : 'citations'} to check</small></span>${icon('right')}</button>`,
+              )
+              .join('')}<hr>`
+          : '') +
         `<p>Items stay open until you record a response or rationale and mark them reviewed or not applicable. This tracks your work only.</p>
       <div class="line openFilter">${choices.length ? `<label>Assigned to<select data-owner>${options(names, owner)}</select></label>` : ''}
       <button class="outline" data-matrix="log">${icon('download')}Open items CSV</button></div>
@@ -111,6 +146,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
         }
         <label>Response or rationale<textarea data-entry="text" rows="4" placeholder="Record findings, assumptions and unresolved questions…">${esc(item.text)}</textarea></label>
         <label>Evidence and references<textarea data-entry="source" rows="2" placeholder="Source, date, page or record ID…">${esc(item.source)}</textarea></label>
+        <div class="staleList">${staleHtml(item)}</div>
         <div class="pair"><label>Assigned to<input data-entry="owner" value="${esc(item.owner)}"></label><label>Target date<input type="date" data-entry="due" value="${esc(item.due)}"></label></div>
       </section>`;
         })
@@ -128,22 +164,28 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     else if (matchMedia('(max-width:780px)').matches) work.scrollIntoView({ block: 'start' });
   }
   function click(b) {
-    const { group: g, jump, cite, matrix: op } = b.dataset;
+    const { group: g, jump, cite: layer, update, matrix: op } = b.dataset;
     if (g !== undefined) {
       go(+g, jump);
       return;
     }
-    if (cite === undefined && op === undefined) return;
+    if (layer === undefined && update === undefined && op === undefined) return;
     const { p, hits, near, result } = getData(),
       r = p.review,
       m = r.matrix;
-    if (cite !== undefined) {
-      const item = record(r, b.closest('[data-key]').dataset.key);
-      const citation = citeLayer(p, +cite, result, hits, near);
-      if (!item.source.includes(citation)) item.source = [item.source, citation].filter(Boolean).join('\n');
-      b.closest('section').querySelector('[data-entry=source]').value = item.source;
-      changed('cite layer');
-      notify('Added a snapshot of the layer citation.');
+    if (layer !== undefined || update !== undefined) {
+      const section = b.closest('section');
+      const item = record(r, section.dataset.key);
+      const citation =
+        update === undefined ? citeLayer(p, +layer, result, hits, near) : stale(item)[+update].now;
+      const replaced = cite(item, citation);
+      const source = section.querySelector('[data-entry=source]');
+      source.value = item.source;
+      section.querySelector('.staleList').innerHTML = staleHtml(item);
+      if (update !== undefined) source.focus();
+      changed(replaced ? 'update citation' : 'cite layer');
+      outline();
+      notify(replaced ? 'Updated the citation.' : 'Added a snapshot of the layer citation.');
       return;
     }
     if (op === 'log') {
@@ -214,6 +256,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
         item.status = 'open';
         t.closest('section').querySelector('select').value = 'open';
       }
+      if (d.entry === 'source') t.closest('section').querySelector('.staleList').innerHTML = staleHtml(item);
       changed('edit worksheet', `review:${r.path}:${t.closest('[data-key]').dataset.key}:${d.entry}`);
       outline();
     }
@@ -224,6 +267,7 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
     }
   }
   return {
+    outdated,
     render,
     outline,
     input,

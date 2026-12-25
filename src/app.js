@@ -423,7 +423,7 @@ function drawInspector() {
   const site = map.includedFeatures;
   if (tab === 'layers') {
     panel.innerHTML = `<h3>Project layers</h3>
-      ${row(swatch('outline'), 'Project boundary', p.outline, 'boundary', 'outline')}
+      ${row(swatch('outline'), 'Review area', p.outline, 'boundary', 'outline')}
       ${row(
         swatch(symbolOf(site), 'var(--site)', 'site'),
         site.every((f) => f.type === 'point') ? 'Points of interest' : 'Project features',
@@ -438,7 +438,7 @@ function drawInspector() {
       <button class="outline wide areasLink" data-act="areas">${icon('download')}Download map areas</button>`;
     return;
   }
-  panel.innerHTML = `<h3>Query polygon</h3>
+  panel.innerHTML = `<h3>Review area</h3><p>The shape around your site features, with the buffer below. It is not a property or project limit.</p>
     <label>Method<select data-setting="mode">${options({ concave: 'Tight fit (concave)', convex: 'Convex hull' }, p.mode)}</select></label>
     <div class="pair">${field('vertices', 'Max vertices', p.vertices, 'type="number" min="3" max="1000" data-setting="vertices"')}
     ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" data-setting="buffer"`)}</div>
@@ -1016,8 +1016,10 @@ function exportMenu() {
     'Export',
     `${p.sample ? '<p>This example contains illustrative data.</p>' : ''}
 <h3>Figure</h3>${action('png', 'Download map image (.png)', 'map')}${action('print', 'Print figure or save as PDF', 'layout')}
-    <hr><h3>Query boundary</h3>${result ? `${action('shape', 'PHS shapefile (.zip)', 'polygon')}${action('kml', 'Google Earth (.kml)', 'globe')}${action('geo', 'GeoJSON (.geojson)', 'download')}${action('preview', 'Preview or copy KML', 'doc')}` : `<p>${esc(state)}</p>`}
-    <hr><h3>Document</h3>${action('word', 'Editable Word draft (.docx)', 'doc')}${action('document', 'Print document or save as PDF', 'layout')}${action('saveTemplate', 'Reusable template (.json)', 'save')}`,
+    <hr><h3>Review area</h3>${result ? `${action('shape', 'PHS shapefile (.zip)', 'polygon')}${action('kml', 'Google Earth (.kml)', 'globe')}${action('geo', 'GeoJSON (.geojson)', 'download')}${action('preview', 'Preview or copy KML', 'doc')}` : `<p>${esc(state)}</p>`}
+    <hr><h3>Document</h3><label class="check"><input type="checkbox" data-tracking ${p.tracking ? 'checked' : ''}>Include status, assignee and target dates</label>
+    <p class="fine">Applies to Word drafts and printed documents. Turn this off for copies that leave your team. Unanswered prompts stay marked, and layer notes are always included.</p>
+    ${action('word', 'Editable Word draft (.docx)', 'doc')}${action('document', 'Print document or save as PDF', 'layout')}${action('saveTemplate', 'Reusable template (.json)', 'save')}`,
   );
 }
 async function output(key) {
@@ -1037,7 +1039,7 @@ async function output(key) {
   if (stale) figure();
   if (['kml', 'shape', 'geo', 'preview'].includes(key)) {
     if (!result) throw Error(state);
-    const name = (p.sample ? 'Sample - ' : '') + p.name + ' Boundary';
+    const name = (p.sample ? 'Sample - ' : '') + p.name + ' Review area';
     const args = {
       name,
       ringWgs84: result.ringWgs84,
@@ -1049,7 +1051,7 @@ async function output(key) {
     if (key === 'kml') download(generateKml(args), 'kml', 'application/vnd.google-earth.kml+xml');
     if (key === 'preview')
       dialog(
-        'Boundary KML',
+        'Review area KML',
         `<textarea readonly rows="14">${esc(generateKml(args))}</textarea>${action('copy', 'Copy KML', 'doc')}`,
       );
     return;
@@ -1088,11 +1090,22 @@ async function output(key) {
         bytes: Uint8Array.from(atob(c.toDataURL().split(',')[1]), (b) => b.charCodeAt(0)),
       };
     }
-    return download(
+    download(
       wordFile(doc, bytes, sheet.width / sheet.height, logo),
       direct ? path + '.docx' : 'docx',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     );
+    const checks = [...new Set(draftProject.doc.sections.map((s) => s.kind))]
+      .filter((kind) => Object.hasOwn(paths, kind))
+      .flatMap((kind) => reviews.outdated(p.review, kind)).length;
+    const notes = [
+      p.tracking ? '' : 'Left out status, assignee and target dates. Change this under Export.',
+      checks
+        ? `${checks} ${checks === 1 ? 'prompt has' : 'prompts have'} citations to check. See Open items in Review.`
+        : '',
+    ].filter(Boolean);
+    if (notes.length) notify(notes.join(' '));
+    return;
   }
   const print = $('#print');
   print.innerHTML = key === 'print' ? '<div data-map></div>' : docHtml(doc);
@@ -1136,7 +1149,7 @@ function comparisonHtml(tables = []) {
     .join('');
 }
 const itemHtml = ({ title, status, text, source }) =>
-  `<h3>${esc(title)}</h3><p class="fine">${esc(status)}</p><p>${esc(text)}</p>${source ? `<p class="fine">${esc(source)}</p>` : ''}`;
+  `<h3>${esc(title)}</h3>${status ? `<p class="fine">${esc(status)}</p>` : ''}<p>${esc(text)}</p>${source ? `<p class="fine">${esc(source)}</p>` : ''}`;
 const sectionHtml = (s) =>
   `<h2>${esc(s.heading)}</h2>${s.map ? illustrationHtml(s) : ''}${s.text ? `<p>${esc(s.text)}</p>` : ''}${(s.items || []).map(itemHtml).join('')}${comparisonHtml(s.tables)}`;
 function resultsHtml(section) {
@@ -1212,7 +1225,7 @@ function screeningGuide() {
       site,
       {
         done: !!result,
-        title: 'Check the query boundary',
+        title: 'Check the review area',
         text:
           !site.done || !state
             ? 'Screening measures from the verified polygon around the site. Confirm it covers what you expect.'
@@ -1288,7 +1301,7 @@ function screening() {
     factor = ft ? METERS_PER_FOOT : 1;
   return `<div class="line"><h1>Screening</h1><div class="actions"><button class="outline" data-act="screenCSV" ${p.layers.length ? '' : 'disabled'}>${icon('download')}CSV</button>
     <button class="primary" data-act="add">${icon('plus')}Add layer</button></div></div>
-    <p>${p.sample ? 'Sample project with illustrative layers. ' : ''}Checks include hidden reference layers. Distances start at the verified query polygon. An overlap calls for review. No match cannot establish absence.</p>
+    <p>${p.sample ? 'Sample project with illustrative layers. ' : ''}Checks include hidden reference layers. Distances start at the edge of the review area. An overlap calls for review. No match cannot establish absence.</p>
     <div class="line searchDistance"><label>Nearby search (${ft ? 'ft' : 'm'})<input id="searchDistance" type="number" min="0" step="any" value="${+(p.searchMeters / factor).toFixed(2)}"></label><button data-act="distance" class="outline">Update</button>
     <span>Use 0 for overlap only. This is a search aid, not a regulatory buffer.</span></div>
     ${screeningGuide()}
@@ -1765,6 +1778,11 @@ document.addEventListener('input', ({ target: t }) => {
     changed(doc === 'kind' ? 'change section type' : 'edit document', `doc:${doc}:${index}`);
     if (doc === 'kind') workspace();
   }
+  if (t.dataset.tracking !== undefined) {
+    p.tracking = t.checked;
+    changed('change document details');
+    if (page === 'docs') workspace();
+  }
   if (note !== undefined) {
     p.layers[note].notes = t.value;
     changed('edit review notes', 'note:' + note);
@@ -1875,3 +1893,4 @@ window.addEventListener('beforeunload', (e) => {
 });
 loadProject(createProject());
 if (!start.skip) start.show();
+$('#loading').remove();

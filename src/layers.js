@@ -181,7 +181,9 @@ export async function readLayer(file) {
 export function leftOut({ omitted = [], limits = [] }) {
   const n = omitted.length;
   return [
-    n ? `${n} ${n === 1 ? 'feature' : 'features'} switched off in the source file not screened.` : '',
+    n
+      ? `${n} ${n === 1 ? 'feature' : 'features'} switched off in the source file ${n === 1 ? 'was' : 'were'} not screened.`
+      : '',
     ...limits,
   ]
     .filter(Boolean)
