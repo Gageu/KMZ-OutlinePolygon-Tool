@@ -78,7 +78,7 @@ function decodeXmlEntities(str) {
 /**
  * Lightweight pure-JS XML tree node used in Node.js and as a resilient browser fallback.
  */
-function parseXmlFallback(xml) {
+function parseXmlFallback(xml, warnings) {
   const root = { localName: '#root', children: [], text: '' };
   const stack = [root];
 
@@ -124,6 +124,8 @@ function parseXmlFallback(xml) {
     }
   }
 
+  if (stack.length > 1)
+    warnings.push('This file ends early or is damaged. Some features may be missing or wrong.');
   return root;
 }
 
@@ -149,7 +151,7 @@ function wrapDomNode(domNode) {
 /**
  * Parse XML string into unified light node tree.
  */
-function parseXmlTree(xmlText) {
+function parseXmlTree(xmlText, warnings) {
   const clean = sanitizeKmlXml(xmlText);
   if (typeof DOMParser !== 'undefined') {
     try {
@@ -166,7 +168,7 @@ function parseXmlTree(xmlText) {
       // Fall through to pure-JS fallback
     }
   }
-  return parseXmlFallback(clean);
+  return parseXmlFallback(clean, warnings);
 }
 
 function getDirectChild(node, nameLower) {
@@ -201,7 +203,11 @@ function getChildText(node, nameLower) {
 export function parseCoordinatesText(coordStr, warnings) {
   const coords = [];
   if (!coordStr) return coords;
-  const tokens = coordStr.trim().split(/\s+/);
+  let text = coordStr.trim();
+  // Repair "lon, lat" with a stray space, which would otherwise read as two places.
+  if (/^[-+.\deE]+\s*,/.test(text))
+    text = text.replace(/(^|\s)([-+.\deE]+)\s*,\s+(?=[-+.\d])/g, '$1$2,');
+  const tokens = text.split(/\s+/);
   let skipped = 0;
 
   for (const token of tokens) {
@@ -394,13 +400,15 @@ function parseGroundOverlay(node, warnings) {
   if (Number.isFinite(rotDeg) && Math.abs(rotDeg) > 1e-6) {
     const cx = (w + e) / 2;
     const cy = (s + n) / 2;
-    const rad = (-rotDeg * Math.PI) / 180;
+    // KML rotation is counterclockwise. Turn in units of equal length both ways.
+    const rad = (rotDeg * Math.PI) / 180;
+    const k = Math.cos((cy * Math.PI) / 180);
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
     corners = corners.map(([x, y]) => {
-      const dx = x - cx;
+      const dx = (x - cx) * k;
       const dy = y - cy;
-      return [cx + dx * cos - dy * sin, cy + dx * sin + dy * cos];
+      return [cx + (dx * cos - dy * sin) / k, cy + dx * sin + dy * cos];
     });
   }
 
@@ -411,6 +419,8 @@ function parseGroundOverlay(node, warnings) {
  * Resolve visibility of a KML element given parent visibility.
  */
 function resolveVisibility(node, parentVisible) {
+  // Everything inside a hidden folder is hidden.
+  if (!parentVisible) return false;
   const visStr = getChildText(node, 'visibility');
   if (visStr === '0' || visStr.toLowerCase() === 'false') return false;
   if (visStr === '1' || visStr.toLowerCase() === 'true') return true;
@@ -423,10 +433,10 @@ function resolveVisibility(node, parentVisible) {
  * @param {string} [sourceName='doc.kml']
  */
 export function parseKmlText(xmlText, sourceName = 'doc.kml') {
-  const tree = parseXmlTree(xmlText);
   const features = [];
   const folderMap = new Map();
   const warnings = [];
+  const tree = parseXmlTree(xmlText, warnings);
   let featureSeq = 0;
   let networkLinkCount = 0;
 

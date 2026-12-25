@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCoordinates, csvData } from '../src/gis.js';
-import { geoFeatures } from '../src/layers.js';
+import { parseCoordinates, csvData, gpxData, shapes } from '../src/gis.js';
+import { geoFeatures, readLayer } from '../src/layers.js';
+import { parseKmlText } from '../src/kmlParser.js';
+import { buildStoredZip } from '../src/shapefileWriter.js';
+import { parseZipDirectory } from '../src/zip.js';
 import { guessCategory, categories } from '../src/catalog.js';
 
 const near = ([lon, lat], x, y) =>
@@ -37,6 +40,99 @@ test('typed coordinates accept common notations with optional names', () => {
   );
   places.forEach((p) => near(p.coords, -121.81, 47.53));
   assert.deepEqual(parseCoordinates(' \n'), []);
+});
+
+test('names keep their numbers and compass letters', () => {
+  for (const [line, name] of [
+    ['12, 47.53, -121.81', '12'],
+    ['12 47.53 -121.81', '12'],
+    ['Site 5 47.53 -121.81', 'Site 5'],
+    ['MP 12.5, 47.53, -121.81', 'MP 12.5'],
+    ['MP 12.5\t47.53\t-121.81', 'MP 12.5'],
+    ['MW -1, 47.53, -121.81', 'MW -1'],
+    ['SW-1, 47.53, -121.81', 'SW-1'],
+    ['S1 47.53, -121.81', 'S1'],
+    ['2026-05-01, 47.53, -121.81', '2026-05-01'],
+    ['Well 3, -121.81, 47.53', 'Well 3'],
+    ['Outfall N\t47.53\t-121.81', 'Outfall N'],
+    ['Outfall S\t47.53\t-121.81', 'Outfall S'],
+    ['Outfall S, 47.53, -121.81', 'Outfall S'],
+    ['Outfall E 47.53, -121.81', 'Outfall E'],
+    ['Outfall W 47.53 -121.81', 'Outfall W'],
+    ['Outfall S 47.53 N 121.81 W', 'Outfall S'],
+    ['S\t47.53\t-121.81', 'S'],
+    ['Gate N 47.53 W 121.81', 'Gate'],
+    ['Gate\tN\t47.53\tW\t121.81', 'Gate'],
+    ['Gate\t47.53\tN\t121.81\tW', 'Gate'],
+    ['Gate, N 47.53, -121.81', 'Gate'],
+    ['W 1, 47.53, -121.81', 'W 1'],
+    ['Parcel 102408 9012, 47.53, -121.81', 'Parcel 102408 9012'],
+    ['1.1, 47.53 N, 121.81 W', '1.1'],
+    ['MP 12.5, 121.81 W, 47.53 N', 'MP 12.5'],
+    ['W 47.53N 121.81W', 'W'],
+    ['E 47.53 N, 121.81 W', 'E'],
+  ]) {
+    const [place] = parseCoordinates(line);
+    assert.equal(place.name, name, line);
+    near(place.coords, -121.81, 47.53);
+  }
+  near(parseCoordinates('Overlook S33.86, 151.2')[0].coords, 151.2, -33.86);
+  near(parseCoordinates('Pago Pago, S 14.2756, -170.702')[0].coords, -170.702, -14.2756);
+  // A letter alone before the number could be either, so ask.
+  assert.throws(() => parseCoordinates('Station S 47.53, -121.81'), /comma after the name “Station S”/);
+});
+
+test('numbers left over from a pair are refused instead of moving the site', () => {
+  for (const line of [
+    'N 47° 31.800 W 121° 48.600',
+    'N 47 31.800, W 121 48.600',
+    'Well 3 47 31.8, -121 48.6',
+    '47 31.8, -121 48.6',
+    '47 31 48 N 121 48 36 W',
+    'Well 3, 47.5320, -121.8121, 45',
+    'Well 3 47.5320, -121.8121, 45',
+    'Well 3 47.5320 -121.8121 45',
+    'Well 3, 47°31′48″N, 121°48′36″W, 45',
+    'Site, 47, -121, 45',
+    '-121.81,47.53,0',
+    '-121.81,47.53,0 -121.80,47.54,0',
+    '47,53, -121,81',
+    '47.53,-121.81 47.54,-121.80',
+  ])
+    assert.throws(() => parseCoordinates(line), /Line 1: (put one|enter|give|use)/, line);
+  // These have one clear cause, so the message must name it.
+  for (const line of [
+    'Miami 25 46.5 N, 80 11.6 W',
+    '35 35.7N 82 33.1W',
+    'Outfall 121 48.612 W, 47 31.806 N',
+    '47 31.806 N, 121 48.612 W',
+    '47.5301N 121.8102W 45',
+    'Well 3: 47.5320N, 121.8121W, 45',
+    'Well N25.77, W80.19, 45',
+    'Site 35.59, -82.55, 65',
+    'Well 3, 47.5320, -121.8121, 450',
+    '47.53N 121.81W 47.54N 121.80W',
+    '47.53, -121.81 to 47.54, -121.80',
+  ])
+    assert.throws(() => parseCoordinates(line), /Line 1: put one latitude and longitude/, line);
+});
+
+test('rows padded with spaces are read quickly', () => {
+  const gap = ' '.repeat(200);
+  const start = performance.now();
+  assert.throws(() => parseCoordinates(['MW-1', '47.5301', '-121.8102', '12.5 ft'].join(gap)), /Line 1/);
+  near(parseCoordinates(['MW-1', '47.53', '-121.81'].join(gap))[0].coords, -121.81, 47.53);
+  assert.ok(performance.now() - start < 1000);
+});
+
+test('inch marks in CSV text do not merge rows', () => {
+  const { features } = csvData(
+    'Site,Lat,Long,Notes\nA,47,-122,12" culvert\nB,47.1,-122.1,18" culvert\nC,47.2,-122.2,"24"" pipe, new"',
+  );
+  assert.deepEqual(
+    features.map((f) => f.properties.notes),
+    ['12" culvert', '18" culvert', '24" pipe, new'],
+  );
 });
 
 test('unclear or projected coordinates are refused with the line number', () => {
@@ -87,4 +183,113 @@ test('file names suggest a layer category', () => {
     assert.equal(guessCategory(file), kind, file);
     assert.ok(Object.hasOwn(categories, kind));
   }
+});
+
+const file = (name, data) => new File([data], name);
+const placemark = (body, name = 'A') => `<Placemark><name>${name}</name>${body}</Placemark>`;
+const spot = (text) => `<Point><coordinates>${text}</coordinates></Point>`;
+
+test('one empty record does not stop a GeoJSON import', async () => {
+  const good = {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'Point', coordinates: [-121.81, 47.53] },
+  };
+  for (const [type, coordinates] of [
+    ['Point', []],
+    ['LineString', []],
+    ['Polygon', []],
+    ['Polygon', [[]]],
+    ['MultiPolygon', [[[]]]],
+  ])
+    assert.equal(
+      geoFeatures({
+        type: 'FeatureCollection',
+        features: [{ type: 'Feature', properties: {}, geometry: { type, coordinates } }, good],
+      }).length,
+      1,
+    );
+  await assert.rejects(readLayer(file('Site.json', '{"version":1,"features":[{"id":1}]}')), /not GeoJSON/);
+});
+
+test('a CSV with a PK column is not taken for a ZIP file', async () => {
+  const { features } = await readLayer(file('sites.csv', 'PK,latitude,longitude\n1,47.53,-121.81\n'));
+  near(features[0].points[0], -121.81, 47.53);
+});
+
+test('XML files are read in the encoding they declare', async () => {
+  const kml = `<?xml version="1.0" encoding="ISO-8859-1"?><kml><Document>${placemark(spot('-121.81,47.53'), 'Cañon')}</Document></kml>`;
+  const { features } = await readLayer(file('a.kml', Buffer.from(kml, 'latin1')));
+  assert.equal(features[0].name, 'Cañon');
+  const utf8 = await readLayer(file('b.kml', kml.replace('ISO-8859-1', 'UTF-8')));
+  assert.equal(utf8.features[0].name, 'Cañon');
+});
+
+test('damaged KML is reported and hidden folders hide their contents', () => {
+  const kml = `<kml><Document>${placemark(spot('-121.81,47.53,0'))}${placemark(spot('-121.8,47.5'))}`;
+  assert.match(parseKmlText(kml).warnings.join(), /damaged/);
+  assert.deepEqual(parseKmlText(kml + '</Document></kml>').warnings, []);
+  const hidden = parseKmlText(
+    `<kml><Folder><name>F</name><visibility>0</visibility>${placemark('<visibility>1</visibility>' + spot('-121.81,47.53'))}</Folder></kml>`,
+  );
+  assert.equal(hidden.features[0].visible, false);
+});
+
+test('a stray space in KML coordinates does not move the place', () => {
+  const read = (text) => parseKmlText(`<kml>${placemark(spot(text))}</kml>`).features[0]?.points;
+  for (const text of ['-121.81, 47.53,0', '-121.81, 47.53', '-121.81 , 47.53,0', '-121.81,47.53,0'])
+    near(read(text)[0], -121.81, 47.53);
+  assert.equal(read('-121.81,47.53,0 -121.8,47.5,0').length, 2);
+  assert.equal(read('-82.55 35.59, -82.54 35.60'), undefined);
+});
+
+test('rotated KML overlays turn counterclockwise and keep their shape', () => {
+  const k = Math.cos((47.5 * Math.PI) / 180);
+  const [half, w] = [0.01, 0.01 / k];
+  const overlay = `<GroundOverlay><LatLonBox><north>${47.5 + half}</north><south>${47.5 - half}</south><east>${-121.8 + w}</east><west>${-121.8 - w}</west><rotation>45</rotation></LatLonBox></GroundOverlay>`;
+  const ring = parseKmlText(`<kml>${overlay}</kml>`).features[0].polylines[0];
+  // A square on the ground turned by 45 degrees points its corners along the axes.
+  near(ring[0], -121.8, 47.5 - half * Math.SQRT2);
+  near(ring[1], -121.8 + (half * Math.SQRT2) / k, 47.5);
+});
+
+test('shapefiles on the NAD27 datum are refused', async () => {
+  const text = (s) => new TextEncoder().encode(s);
+  for (const prj of ['GEOGCS["GCS_North_American_1927",DATUM["D_North_American_1927"]]', 'GEOGCS["NAD27"]']) {
+    const zip = buildStoredZip([
+      { name: 'old.shp', data: text('x') },
+      { name: 'old.prj', data: text(prj) },
+    ]);
+    await assert.rejects(shapes(zip, parseZipDirectory(zip).entries), /NAD27/);
+  }
+});
+
+test('empty GPX segments are skipped and damaged files are refused', () => {
+  // Node has no DOMParser, so describe just the elements that gpxData reads.
+  const el = (localName, attributes = {}, children = []) => {
+    const node = { localName, children, textContent: '', getAttribute: (k) => attributes[k] ?? null };
+    children.forEach((c) => (c.parentElement = node));
+    node.getElementsByTagNameNS = (_, name) =>
+      children.flatMap((c) => [...(c.localName === name ? [c] : []), ...c.getElementsByTagNameNS('*', name)]);
+    node.getElementsByTagName = (name) => node.getElementsByTagNameNS('*', name);
+    return node;
+  };
+  const at = (lat, lon) => el('trkpt', { lat, lon });
+  const parse = (...children) => {
+    const doc = el('#document', {}, [el('gpx', {}, children)]);
+    doc.documentElement = doc.children[0];
+    globalThis.DOMParser = class {
+      parseFromString = () => doc;
+    };
+    try {
+      return gpxData('<gpx/>').features;
+    } finally {
+      delete globalThis.DOMParser;
+    }
+  };
+  const track = el('trk', {}, [el('trkseg'), el('trkseg', {}, [at('47.5', '-121.8'), at('47.6', '-121.8')])]);
+  const features = parse(track, el('rte'));
+  assert.equal(features.length, 1);
+  assert.equal(features[0].geometry.coordinates.length, 2);
+  assert.throws(() => parse(el('parsererror')), /damaged/);
 });

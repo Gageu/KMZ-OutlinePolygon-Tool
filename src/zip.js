@@ -18,7 +18,10 @@ export function isZipBytes(uint8Array) {
     uint8Array instanceof Uint8Array &&
     uint8Array.length >= 4 &&
     uint8Array[0] === 0x50 &&
-    uint8Array[1] === 0x4b
+    uint8Array[1] === 0x4b &&
+    // A CSV can start with a "PK" column. ZIP signatures continue with low bytes.
+    uint8Array[2] < 0x09 &&
+    uint8Array[3] < 0x09
   );
 }
 
@@ -94,6 +97,25 @@ async function inflateRaw(compressedBytes) {
 
   const [, result] = await Promise.all([writeAll, readAll]);
   return result;
+}
+
+/**
+ * Decode text using a UTF-16 byte order mark or the encoding an XML file declares.
+ * @param {Uint8Array} bytes
+ * @returns {string}
+ */
+export function decodeXml(bytes) {
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 200));
+  let label = /^<\?xml[^>]*\bencoding\s*=\s*["']([\w.:-]+)/i.exec(head)?.[1] || 'utf-8';
+  // A UTF-16 declaration that could be read above is wrong.
+  if (/^utf-?16/i.test(label)) label = 'utf-8';
+  if (head.startsWith('\xff\xfe')) label = 'utf-16le';
+  if (head.startsWith('\xfe\xff')) label = 'utf-16be';
+  try {
+    return new TextDecoder(label).decode(bytes);
+  } catch {
+    return new TextDecoder().decode(bytes);
+  }
 }
 
 /**
@@ -273,7 +295,7 @@ export async function extractKmz(inputBuffer) {
 
     kmlFiles.push({
       name: fileName,
-      text: decodeUtf8(rawBytes),
+      text: decodeXml(rawBytes),
     });
   }
 

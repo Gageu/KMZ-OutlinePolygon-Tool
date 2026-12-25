@@ -2,7 +2,7 @@ import { parseKmlDocuments, parseKmlText } from './kmlParser.js';
 import { services } from './catalog.js';
 export { services };
 import { csvData, gpxData, shapes } from './gis.js';
-import { extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
+import { decodeXml, extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
 import { LocalProjection } from './geo.js';
 import { pointInPolygon, segmentToSegmentDistSq, pointToSegmentDistSq } from './geometry.js';
 
@@ -71,6 +71,7 @@ export function validateFeature(f) {
   return f;
 }
 
+const empty = (c) => !Array.isArray(c) || !c.length || c.every((x) => Array.isArray(x) && empty(x));
 const labels = ['name', 'title', 'label', 'site_name', 'site name', 'sitename', 'site', 'station', 'id'];
 export function geoFeatures(data) {
   if (data?.error) throw Error(data.error.message || 'The service returned an error.');
@@ -85,6 +86,10 @@ export function geoFeatures(data) {
     // GeoJSON allows features without geometry, such as attribute-only records.
     if (g.type === 'Feature') return g.geometry === null ? undefined : read(g.geometry, g.properties || {});
     if (g.type === 'GeometryCollection') return g.geometries.forEach((c) => read(c, props));
+    if (typeof g.type !== 'string')
+      throw Error('This JSON file is not GeoJSON. Open saved projects with Open saved project.');
+    // Clipping in a GIS can leave records with empty coordinates. Treat them as no geometry.
+    if (Array.isArray(g.coordinates) && empty(g.coordinates)) return;
     const label = labels
       .map((k) => Object.keys(props).find((n) => n.toLowerCase() === k))
       .find((k) => props[k]);
@@ -134,6 +139,13 @@ export async function readLayer(file) {
     inventory = '';
   if (isZipBytes(bytes) && parseZipDirectory(bytes).entries.some((e) => /\.shp$/i.test(e.fileName))) {
     const layers = await shapes(bytes, parseZipDirectory(bytes).entries);
+    // Saving a project turns dates into text, so use the same text from the start.
+    for (const { properties } of layers.flatMap((l) => l.data.features))
+      for (const [k, v] of Object.entries(properties || {}))
+        if (v instanceof Date)
+          properties[k] = isNaN(v)
+            ? ''
+            : new Date(v - v.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     parsed = {
       features: layers.flatMap(({ folder, data }) =>
         geoFeatures(data).map((f) => ({ ...f, folderId: folder })),
@@ -145,7 +157,7 @@ export async function readLayer(file) {
     parsed = parseKmlDocuments(kmlFiles);
     inventory = `${kmlFiles.map((f) => f.name).join(', ')} · ${otherFiles.length} embedded assets ignored`;
   } else {
-    const raw = new TextDecoder().decode(bytes);
+    const raw = decodeXml(bytes);
     parsed = /\.csv$/i.test(file.name)
       ? { features: geoFeatures(csvData(raw)) }
       : /\.gpx$/i.test(file.name)
