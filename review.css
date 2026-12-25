@@ -322,3 +322,11 @@
 .comparison th {
   background: #edf3f1;
 }
+@media screen and (max-width: 700px) {
+  .tableScroll {
+    overflow-x: auto;
+  }
+  .tableScroll .comparison {
+    min-width: 580px;
+  }
+}

@@ -1018,8 +1018,8 @@ function illustrationHtml(s) {
 function comparisonHtml(tables = []) {
   return tables
     .map(
-      (rows) =>
-        '<table class="comparison">' +
+      ({ rows }) =>
+        '<div class="tableScroll"><table class="comparison">' +
         rows
           .map(
             (row, i) =>
@@ -1033,12 +1033,25 @@ function comparisonHtml(tables = []) {
               '</tr>',
           )
           .join('') +
-        '</table>',
+        '</table></div>',
     )
     .join('');
 }
+const itemHtml = ({ title, status, text, source }) =>
+  `<h3>${esc(title)}</h3><p class="fine">${esc(status)}</p><p>${esc(text)}</p>${source ? `<p class="fine">${esc(source)}</p>` : ''}`;
+const sectionHtml = (s) =>
+  `<h2>${esc(s.heading)}</h2>${s.map ? illustrationHtml(s) : ''}${s.text ? `<p>${esc(s.text)}</p>` : ''}${(s.items || []).map(itemHtml).join('')}${comparisonHtml(s.tables)}`;
+function resultsHtml(section) {
+  const [{ text, tables }] = compile(
+    { ...p, doc: { ...p.doc, sections: [{ ...section, text: '' }] } },
+    result,
+    hits,
+    near,
+  ).sections;
+  return `<p>${esc(text)}</p>${comparisonHtml(tables)}`;
+}
 function docHtml(doc) {
-  return `${images.logo ? '<img class="docLogo" alt="Logo" src="' + esc(p.figure.logo) + '">' : ''}<h1>${esc(doc.title)}</h1><p>${esc(doc.notice)}</p>${doc.sections.map((s) => `<h2>${esc(s.heading)}</h2>${s.map ? illustrationHtml(s) : ''}<p>${esc(s.text)}</p>${comparisonHtml(s.tables)}`).join('')}`;
+  return `${images.logo ? '<img class="docLogo" alt="Logo" src="' + esc(p.figure.logo) + '">' : ''}<h1>${esc(doc.title)}</h1><p>${esc(doc.notice)}</p>${doc.sections.map(sectionHtml).join('')}`;
 }
 let preview = false;
 function docs() {
@@ -1058,7 +1071,7 @@ function docs() {
     <button data-act="up:${i}" aria-label="Move section up" ${i ? '' : 'disabled'}>↑</button>
     <button data-act="down:${i}" aria-label="Move section down" ${i === p.doc.sections.length - 1 ? 'disabled' : ''}>↓</button>
     <button data-act="delete:${i}" aria-label="Remove section">${icon('x')}</button></div>
-    ${s.kind === 'map' ? illustrationHtml(s) + action('freeze:' + i, s.frozen ? 'Frozen figure · Reconnect to live map' : 'Live map · Freeze this figure', 'map') : Object.hasOwn(paths, s.kind) ? `<p>Live worksheet · ${esc(paths[s.kind])}. Changes in Review appear in Preview and Word.</p>` : s.kind !== 'text' ? `<p>${esc(compile({ ...p, doc: { ...p.doc, sections: [{ ...s, text: '' }] } }, result, hits, near).sections[0].text)}</p>` : ''}
+    ${s.kind === 'map' ? illustrationHtml(s) + action('freeze:' + i, s.frozen ? 'Frozen figure · Reconnect to live map' : 'Live map · Freeze this figure', 'map') : Object.hasOwn(paths, s.kind) ? `<p>Live worksheet · ${esc(paths[s.kind])}. Changes in Review appear in Preview and Word.</p>` : s.kind !== 'text' ? resultsHtml(s) : ''}
     <textarea data-doc="text" data-index="${i}" aria-label="Section notes" placeholder="Add notes…" rows="${s.kind === 'text' ? 4 : 2}">${esc(s.text)}</textarea>
   </section>`,
     )

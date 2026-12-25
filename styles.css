@@ -743,6 +743,16 @@ a {
 .draft h2 {
   margin: 25px 0 8px;
 }
+:is(.draft, #print) h3 {
+  margin: 16px 0 0;
+  color: inherit;
+  font-size: 1.05em;
+  letter-spacing: 0;
+  text-transform: none;
+}
+:is(.draft, #print) .fine {
+  margin: 2px 0 6px;
+}
 @media (max-width: 1330px) {
   :root {
     --side: 270px;

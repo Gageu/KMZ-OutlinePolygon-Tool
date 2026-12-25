@@ -452,13 +452,15 @@ export function reviewStatus(review, path = review.path) {
 function comparisonTables({ names, rows }) {
   const tables = [];
   for (let i = 0; i < names.length; i += 3) {
-    tables.push([
-      ['Topic', ...names.slice(i, i + 3).map((v) => v.trim() || 'Alternative')],
-      ...rows.map(([topic, ...cells]) => [
-        topic.trim() || 'Unnamed topic',
-        ...cells.slice(i, i + 3).map((v) => v.trim() || '[Open]'),
-      ]),
-    ]);
+    tables.push({
+      rows: [
+        ['Topic', ...names.slice(i, i + 3).map((v) => v.trim() || 'Alternative')],
+        ...rows.map(([topic, ...cells]) => [
+          topic.trim() || 'Unnamed topic',
+          ...cells.slice(i, i + 3).map((v) => v.trim() || '[Open]'),
+        ]),
+      ],
+    });
   }
   return tables;
 }
@@ -494,19 +496,22 @@ export function reviewSections(review, path = review.path) {
   const parts = groups(review, path).map(([heading, tasks]) => ({
     heading,
     tables: tasks.some(([key]) => key === 'matrix') ? comparisonTables(review.matrix) : [],
-    text: tasks
-      .map(([key, label]) => {
-        const r = record(review, key, path);
-        return [
-          label + ' · ' + (checked(r) ? stages[r.status] : r.status === 'pending' ? 'Follow-up' : 'Open'),
-          r.text || '[Response pending]',
-          r.source ? 'Evidence — ' + r.source : '',
-          [r.owner, r.due].filter(Boolean).join(' · '),
+    text: '',
+    items: tasks.map(([key, label]) => {
+      const r = record(review, key, path);
+      return {
+        title: label,
+        status: [
+          checked(r) ? stages[r.status] : r.status === 'pending' ? 'Follow-up' : 'Open',
+          r.owner && 'Assigned to ' + r.owner,
+          r.due && 'Target ' + r.due,
         ]
           .filter(Boolean)
-          .join('\n');
-      })
-      .join('\n\n'),
+          .join(' · '),
+        text: r.text || '[Response pending]',
+        source: r.source ? 'Evidence: ' + r.source : '',
+      };
+    }),
   }));
   return parts;
 }

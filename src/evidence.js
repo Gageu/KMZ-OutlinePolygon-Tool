@@ -16,6 +16,37 @@ export function summary(p, i, result, hits, near) {
     .join(' ');
 }
 
+// One row per reference layer, for the results section of a document.
+export function screeningTable(p, result, hits, near) {
+  if (!result || !p.layers.length) return [];
+  const shown = 6;
+  const rows = p.layers.map((l, i) => {
+    const inside = hits[i] || [],
+      around = near?.[i] || [];
+    const matches = [
+      ...inside.map((f) => `${f.name} (overlap)`),
+      ...around.map(({ feature, meters }) => `${feature.name} (${formatDistance(meters, p.units)})`),
+    ];
+    return [
+      l.name,
+      `${inside.length} of ${l.features.length}`,
+      ...(p.searchMeters ? [String(around.length)] : []),
+      [...matches.slice(0, shown), matches.length > shown ? `and ${matches.length - shown} more` : '']
+        .filter(Boolean)
+        .join('\n') ||
+        (l.features.length ? 'No mapped match' : 'No features returned. Check source coverage.'),
+      [coverageWarning(l, result.ringWgs84, p.searchMeters), l.notes].filter(Boolean).join('\n'),
+    ];
+  });
+  const nearby = p.searchMeters ? ['Within ' + formatDistance(p.searchMeters, p.units)] : [];
+  return [
+    {
+      rows: [['Reference layer', 'Overlapping', ...nearby, 'Matches', 'Notes and limits'], ...rows],
+      widths: p.searchMeters ? [20, 13, 13, 27, 27] : [22, 14, 32, 32],
+    },
+  ];
+}
+
 export function citeLayer(p, i, result, hits, near) {
   const l = p.layers[i];
   return [l.name + ' · ' + l.source, summary(p, i, result, hits, near), l.notes].filter(Boolean).join('\n');
