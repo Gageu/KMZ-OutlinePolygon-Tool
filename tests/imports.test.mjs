@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCoordinates, csvData, gpxData, shapes } from '../src/gis.js';
-import { geoFeatures, readLayer } from '../src/layers.js';
+import { geoFeatures, readLayer, referenceLayers } from '../src/layers.js';
 import { parseKmlText } from '../src/kmlParser.js';
-import { buildStoredZip } from '../src/shapefileWriter.js';
-import { parseZipDirectory } from '../src/zip.js';
+import { buildStoredZip, generateShapefileZip } from '../src/shapefileWriter.js';
+import { parseZipDirectory, readZipEntry } from '../src/zip.js';
 import { guessCategory, categories } from '../src/catalog.js';
 
 const near = ([lon, lat], x, y) =>
@@ -292,4 +292,62 @@ test('empty GPX segments are skipped and damaged files are refused', () => {
   assert.equal(features.length, 1);
   assert.equal(features[0].geometry.coordinates.length, 2);
   assert.throws(() => parse(el('parsererror')), /damaged/);
+});
+
+// One ZIP with a small shapefile at each path. An empty one has only a header.
+async function shapefileZip(paths) {
+  const entries = [];
+  for (const [i, path] of paths.entries()) {
+    const x = -121.8 + i / 100;
+    const { bytes } = generateShapefileZip({
+      name: 'part',
+      ringWgs84: [
+        [x, 47.5],
+        [x + 0.001, 47.5],
+        [x + 0.001, 47.501],
+      ],
+    });
+    for (const { fileName } of parseZipDirectory(bytes).entries) {
+      const { bytes: data } = await readZipEntry(bytes, fileName);
+      entries.push({ name: path + fileName.slice(fileName.lastIndexOf('.')), data });
+    }
+  }
+  return new File([buildStoredZip(entries)], 'county_data.zip');
+}
+
+test('each shapefile in a ZIP becomes its own reference layer', async () => {
+  const zip = await shapefileZip(['gis/nwi_wetlands', 'gis/cleanup_sites', 'gis/lots']);
+  const parsed = await readLayer(zip);
+  const { layers, warnings } = referenceLayers(parsed, zip.name);
+  assert.deepEqual(
+    layers.map((l) => [l.name, l.kind, l.features.length, l.source]),
+    [
+      ['nwi wetlands', 'wetland', 1, 'gis/nwi_wetlands.shp in county_data.zip'],
+      ['cleanup sites', 'cleanup', 1, 'gis/cleanup_sites.shp in county_data.zip'],
+      ['lots', 'other', 1, 'gis/lots.shp in county_data.zip'],
+    ],
+  );
+  assert.deepEqual(warnings, []);
+  assert.notDeepEqual(layers[0].features[0].polylines, layers[1].features[0].polylines);
+
+  // One shapefile keeps the name of its ZIP, which people choose themselves.
+  const one = await shapefileZip(['export']);
+  assert.deepEqual(
+    referenceLayers(await readLayer(one), one.name).layers.map((l) => [l.name, l.source]),
+    [['county data', 'county_data.zip']],
+  );
+});
+
+test('shapefiles that share a name or have no features are told apart', async () => {
+  const zip = await shapefileZip(['north/parcels', 'south/parcels', 'roads']);
+  const parsed = await readLayer(zip);
+  parsed.features = parsed.features.filter((f) => f.folderId !== 'roads');
+  const { layers, warnings } = referenceLayers(parsed, zip.name);
+  assert.deepEqual(
+    layers.map((l) => l.name),
+    ['north · parcels', 'south · parcels'],
+  );
+  assert.deepEqual(warnings, ['county_data.zip: roads has no features.']);
+  parsed.features = parsed.features.map((f) => ({ ...f, visible: false }));
+  assert.throws(() => referenceLayers(parsed, zip.name), /No visible/);
 });

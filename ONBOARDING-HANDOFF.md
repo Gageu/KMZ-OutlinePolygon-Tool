@@ -27,12 +27,12 @@ The intended flow is start or open a project, choose a task, then learn in conte
 
 5. Done after the first pass, in small commits on this branch:
    - Undo and redo (`src/history.js`, memory only), saving to the same file, an unsaved-changes marker, and keyboard focus that survives panel redraws and dialogs (`src/focus.js`).
-   - Typed coordinates, several files per import, CSV delimiters and keyboard control of the map.
+   - Typed coordinates, several files per import, one reference layer per shapefile in a ZIP, CSV delimiters and keyboard control of the map.
    - Legend symbols that match geometry, layer colors and order, and feature labels.
    - Word drafts with heading styles, page numbers, figure descriptions and a screening results table.
    - Open items sorted by target date, filtered by assignee, with overdue items marked.
    - Fixes from two review rounds. Saving: edits, copies and project switches during a slow write, and a message when a file cannot be written. Imports: ambiguous pasted coordinates, inch marks and `PK` columns in CSV files, NAD27 shapefiles, damaged or non-UTF-8 KML and GPX, rotated overlays, and folders that were switched off. Exports and frozen figures always wait for the boundary.
-6. Still open: test Save and Open with the real Chrome or Edge file windows, which were only checked with stand-ins, and try the map with a screen reader. The scale bar can cover feature labels beside it. A ZIP with several shapefiles becomes one reference layer, so its parts share a category.
+6. Still open: test Save and Open with the real Chrome or Edge file windows, which were only checked with stand-ins, and try the map with a screen reader. The scale bar can cover feature labels beside it.
 
 There is no autosave on purpose, because project files are sensitive and nothing about them is stored in the browser.
 

@@ -1,5 +1,5 @@
 import { parseKmlDocuments, parseKmlText } from './kmlParser.js';
-import { services } from './catalog.js';
+import { services, guessCategory } from './catalog.js';
 export { services };
 import { csvData, gpxData, shapes } from './gis.js';
 import { decodeXml, extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
@@ -150,6 +150,7 @@ export async function readLayer(file) {
       features: layers.flatMap(({ folder, data }) =>
         geoFeatures(data).map((f) => ({ ...f, folderId: folder })),
       ),
+      parts: layers.map((l) => l.folder),
     };
     inventory = layers.map((l) => l.folder).join(', ');
   } else if (isZipBytes(bytes)) {
@@ -167,7 +168,48 @@ export async function readLayer(file) {
           : parseKmlText(raw, file.name);
   }
   if (!parsed.features.length) throw Error('No usable geometries in this file.');
-  return { features: parsed.features.map(validateFeature), inventory, warnings: parsed.warnings || [] };
+  return {
+    features: parsed.features.map(validateFeature),
+    parts: parsed.parts || [],
+    inventory,
+    warnings: parsed.warnings || [],
+  };
+}
+
+// Turn an imported file into reference layers. A ZIP with several shapefiles
+// gives one layer each, so that each has its own name, category and source.
+export function referenceLayers({ features, parts }, fileName) {
+  const shown = features.filter((f) => f.visible && f.type !== 'overlay');
+  if (!shown.length) throw Error('No visible vector geometry found.');
+  const warnings = [];
+  const left = features.length - shown.length;
+  if (left)
+    warnings.push(
+      `${fileName}: left out ${left} hidden or image overlay ${left === 1 ? 'feature' : 'features'}.`,
+    );
+  const title = fileName.replace(/\.[^.]+$/, '').replaceAll('_', ' ');
+  const layer = (name, source, features) => ({
+    name,
+    features,
+    visible: true,
+    kind: guessCategory(name),
+    source,
+  });
+  if (parts.length < 2) return { layers: [layer(title, fileName, shown)], warnings };
+  const last = (path) => path.split('/').at(-1);
+  const layers = [];
+  for (const path of parts) {
+    const own = shown.filter((f) => f.folderId === path);
+    if (!own.length) {
+      warnings.push(`${fileName}: ${last(path)} has no features.`);
+      continue;
+    }
+    // Two folders can hold shapefiles with the same name.
+    const repeated = parts.filter((other) => last(other) === last(path)).length > 1;
+    const name = (repeated ? path.replaceAll('/', ' · ') : last(path)).replaceAll('_', ' ');
+    layers.push(layer(name, `${path}.shp in ${fileName}`, own));
+  }
+  return { layers, warnings };
 }
 
 // Test both directions of containment as well as edge contact. Holes exclude

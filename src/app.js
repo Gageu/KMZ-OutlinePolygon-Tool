@@ -9,8 +9,17 @@ import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { SAMPLES } from './samples.js';
 import { icon } from './icons.js';
 import { example, trailExample } from './example.js';
-import { readLayer, services, colors, point, assess, layerColor, symbolOf } from './layers.js';
-import { categories, portals, coverageWarning, covers, guessCategory } from './catalog.js';
+import {
+  readLayer,
+  referenceLayers,
+  services,
+  colors,
+  point,
+  assess,
+  layerColor,
+  symbolOf,
+} from './layers.js';
+import { categories, portals, coverageWarning, covers } from './catalog.js';
 import { products, legacy } from './cells.js';
 import { areaPicker } from './areaPicker.js';
 import { envelope, usa } from './overview.js';
@@ -687,7 +696,8 @@ function selectFile(role) {
 const additive = ['append', 'reference'];
 async function addFiles(files, role) {
   const failed = [],
-    warnings = [];
+    warnings = [],
+    before = p.layers.length;
   let added = 0;
   for (const file of files)
     try {
@@ -704,24 +714,24 @@ async function addFiles(files, role) {
           warnings.push(`Folder turned back on: ${off.join(', ')}.`);
         }
       } else {
-        if (p.layers.length >= 12) throw Error('A sheet holds 12 reference layers. Remove one first.');
-        const features = parsed.features.filter((f) => f.visible && f.type !== 'overlay');
-        if (!features.length) throw Error('No visible vector geometry found.');
-        const left = parsed.features.length - features.length;
-        if (left)
-          warnings.push(
-            `${file.name}: left out ${left} hidden or image overlay ${left === 1 ? 'feature' : 'features'}.`,
+        const room = 12 - p.layers.length;
+        if (room < 1) throw Error('A sheet holds 12 reference layers. Remove one first.');
+        const found = referenceLayers(parsed, file.name);
+        if (found.layers.length > room)
+          throw Error(
+            `This ZIP has ${found.layers.length} shapefiles, but a sheet holds 12 reference layers and has room for ${room} more. Remove some layers or split the ZIP.`,
           );
-        const name = file.name.replace(/\.[^.]+$/, '').replaceAll('_', ' ');
-        p.layers.push({ name, features, visible: true, kind: guessCategory(name), source: file.name });
+        p.layers.push(...found.layers);
+        warnings.push(...found.warnings);
       }
       added++;
       warnings.push(...parsed.warnings);
     } catch (e) {
       failed.push([file.name, e.message]);
     }
+  const layers = p.layers.length - before;
   if (added) {
-    changed(role === 'append' ? 'add project features' : added > 1 ? `add ${added} layers` : 'add layer');
+    changed(role === 'append' ? 'add project features' : layers > 1 ? `add ${layers} layers` : 'add layer');
     modal.close();
     if (role === 'append') {
       navigate('map');
@@ -736,10 +746,10 @@ async function addFiles(files, role) {
       added ? 'Some files were not imported' : 'Import failed',
       failed.map(([name, why]) => `<p><b>${esc(name)}</b><br>${esc(why)}</p>`).join(''),
     );
-  else if (role === 'reference' && added === 1) editLayer(p.layers.length - 1);
+  else if (layers === 1) editLayer(p.layers.length - 1);
+  if (layers > 1)
+    warnings.unshift(`Added ${layers} layers. Check each category and source in the layer options.`);
   if (warnings.length) notify(warnings.join(' '));
-  else if (role === 'reference' && added > 1)
-    notify(`Added ${added} layers. Check each category and source in the layer options.`);
 }
 let dropped = [];
 function dropFiles(files) {
