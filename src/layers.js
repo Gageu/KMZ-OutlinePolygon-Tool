@@ -4,6 +4,7 @@ export { services };
 import { csvData, gpxData, shapes } from './gis.js';
 import { decodeXml, extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
 import { LocalProjection, ringList } from './geo.js';
+import { lookOf } from './symbols.js';
 import { SpatialIndex, buildPolyYSlabIndex, pointInPolyFast, pointInPolygon } from './geometry.js';
 
 export const colors = {
@@ -19,10 +20,12 @@ export const colors = {
   other: '#b56b10',
 };
 
-// A layer keeps its category color unless the user picks another one.
-export const layerColor = (l) => l.color || colors[l.kind];
 // Final and proposed habitat are separate layers in one category.
 const serviceColors = { proposed: '#b5487f' };
+// A layer keeps its original color unless the user picks another one.
+export const originalColor = (l) => serviceColors[l.service] || colors[l.kind];
+export const layerColor = (l) => l.color || originalColor(l);
+export const layerLook = (l) => lookOf('layer', { color: layerColor(l) }, l.style);
 // Which legend symbol describes a set of features.
 export function symbolOf(features) {
   const has = (...types) => features.some((f) => types.includes(f.type));

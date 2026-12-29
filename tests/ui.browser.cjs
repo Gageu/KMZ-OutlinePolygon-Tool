@@ -144,6 +144,47 @@ test('the sidebar splits a site, edits one group in place and leaves features ou
   assert.match(await page.innerText('.groupFacts'), new RegExp(`^${total} of ${total}`));
 });
 
+test('a click on a group opens it, a drag only moves the map, and styles reach the legend', async (t) => {
+  const page = await newPage(t);
+  await page.goto(base);
+  await page.click('#start [data-act=sample]');
+  await page.click('#project');
+  await page.click('#modal [data-act="example:2"]');
+  await page.click('[data-tab=boundary]');
+  await page.click('[data-act=splitHere]');
+  await page.waitForFunction(() => /2 outlines/.test(document.querySelector('.total')?.textContent));
+  // Open a group from the list to learn where its outline is on the page.
+  await page.locator('.groups button').first().click();
+  const name = await page.innerText('.panelTitle');
+  const spot = await page.evaluate(() => {
+    const path = document.querySelector('#groupMark path');
+    const { x, y } = path.getPointAtLength(0).matrixTransform(path.getScreenCTM());
+    return [x, y];
+  });
+  await page.click('[data-act=back]');
+  const coords = () => page.innerText('#coords');
+  await page.mouse.move(...spot);
+  await page.mouse.down();
+  await page.mouse.move(spot[0] + 60, spot[1] + 40, { steps: 5 });
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  assert.equal(await page.locator('.panelTitle').count(), 0);
+  const moved = await coords();
+  await page.click('#fit');
+  await page.waitForFunction((was) => document.querySelector('#coords').innerText !== was, moved);
+  await page.mouse.click(...spot);
+  assert.equal(await page.innerText('.panelTitle'), name);
+  await page.click('.panelActions [data-act^="style:group:"]');
+  await page.check('[data-look=color][value="#8158b4"]', { force: true });
+  await page.check('[data-look=fill][value=dots]', { force: true });
+  await page.click('[data-act=back]');
+  assert.equal(await page.innerText('.panelTitle'), name);
+  assert.match(await page.locator('.panelActions .swatch').innerHTML(), /#8158b4/);
+  await page.click('#undo');
+  await page.click('#undo');
+  assert.doesNotMatch(await page.locator('.panelActions .swatch').innerHTML(), /#8158b4/);
+});
+
 test('row menus work from the keyboard and return focus', async (t) => {
   const page = await newPage(t);
   await page.goto(base);

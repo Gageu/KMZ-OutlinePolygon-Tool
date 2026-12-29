@@ -152,7 +152,7 @@ aside {
   min-height: 34px;
   color: #566469;
 }
-.layer button:first-child {
+.layer .rowName {
   flex: 1;
   min-width: 0;
   justify-content: flex-start;
@@ -161,20 +161,20 @@ aside {
   color: #253237;
   font-weight: 450;
 }
-.layer button:first-child > span:nth-child(2) {
+.layer .rowName > span {
   white-space: normal;
   overflow-wrap: anywhere;
   text-align: left;
   line-height: 1.35;
 }
-.layer.two button:first-child {
+.layer.two :is(.rowName, .mark) {
   align-items: flex-start;
   min-height: 48px;
 }
 .layer.two .swatch {
   margin-top: 3px;
 }
-.layer svg {
+.layer svg:not(.swatch) {
   width: 17px;
 }
 .layer.muted button {
@@ -194,7 +194,7 @@ aside {
   color: var(--green);
   font-weight: 600;
 }
-.layer button:first-child:hover .go {
+.layer .rowName:hover .go {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -322,7 +322,7 @@ aside {
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
-.groups svg {
+.groups svg:not(.swatch) {
   width: 15px;
   color: var(--muted);
 }
@@ -636,7 +636,7 @@ aside {
   #basemap {
     padding-inline: 14px;
   }
-  .layer button:first-child {
+  .layer .rowName {
     font-size: 13px;
     gap: 7px;
   }
@@ -709,4 +709,111 @@ aside {
   #basemap {
     order: 5;
   }
+}
+
+/* Color and style */
+.layer .mark {
+  flex: none;
+  padding: 5px 4px;
+}
+.layer .rowName {
+  padding-left: 5px;
+}
+.groups .swatch {
+  margin-right: 9px;
+}
+.custom + .fine {
+  margin: -4px 0 14px;
+}
+.panelActions .swatch {
+  width: 18px;
+}
+.choices {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+}
+.choices legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.choices > div {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+.choices.words > div {
+  grid-template-columns: repeat(3, 1fr);
+}
+.choices.colors {
+  margin: 14px 0 8px;
+}
+.choices.colors > div {
+  grid-template-columns: repeat(6, 1fr);
+}
+#inspector .choices label {
+  position: relative;
+  margin: 0;
+}
+#inspector .choices input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.pick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  border: 1px solid #c3cccd;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 13px;
+  font-weight: 450;
+}
+.pick i {
+  width: 100%;
+  height: 100%;
+  border: 3px solid #fff;
+  border-radius: 6px;
+}
+.choices label:hover .pick {
+  border-color: #7d8b8f;
+}
+.choices :checked + .pick {
+  border-color: var(--green);
+  box-shadow: 0 0 0 1px var(--green);
+}
+.choices.words :checked + .pick {
+  color: var(--green);
+  font-weight: 600;
+}
+.choices :focus-visible + .pick {
+  outline: 2px solid var(--green);
+  outline-offset: 3px;
+}
+#inspector .custom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  font-weight: 450;
+}
+#inspector .custom input {
+  width: 56px;
+  height: 30px;
+  margin: 0;
+  padding: 3px;
+}
+#inspector .custom.on input {
+  border-color: var(--green);
+  box-shadow: 0 0 0 1px var(--green);
 }

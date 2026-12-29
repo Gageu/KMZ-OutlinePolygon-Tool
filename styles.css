@@ -221,19 +221,7 @@ h3 {
   margin: 10px 0;
 }
 .swatch {
-  display: inline-block;
-  width: 18px;
-  height: 15px;
-  border-radius: 3px;
-  border: 1.5px solid var(--ink);
-  background:
-    repeating-linear-gradient(-45deg, transparent 0 3px, var(--ink) 3px 4px),
-    color-mix(in srgb, var(--ink) 20%, white);
   flex-shrink: 0;
-}
-.swatch.outline {
-  border: 2px solid #e35822;
-  background: #fff0e7;
 }
 hr {
   border: 0;
@@ -400,9 +388,6 @@ footer span + span {
 #viewport {
   cursor: grab;
   touch-action: none;
-}
-body:has([data-tool]:not([data-tool='pan'])[aria-pressed='true']) #viewport {
-  cursor: crosshair !important;
 }
 footer {
   font-size: 12px;
@@ -847,31 +832,6 @@ a {
   #paper {
     width: min(calc(100vw - 32px), calc(var(--ratio) * (83vw - 20px))) !important;
   }
-}
-.swatch.line,
-.swatch.route {
-  height: 3px;
-  border: 0;
-  border-radius: 2px;
-  background: var(--ink);
-}
-.swatch.route {
-  height: 11px;
-  background:
-    radial-gradient(circle, var(--ink) 0 4.5px, transparent 5px),
-    linear-gradient(var(--ink), var(--ink)) center/100% 3px no-repeat;
-}
-.swatch.point {
-  width: 13px;
-  height: 13px;
-  margin-inline: 2.5px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--ink);
-}
-.swatch.site.area {
-  border-width: 2.5px;
-  background: color-mix(in srgb, var(--ink) 10%, white);
 }
 input[type='color'] {
   height: 40px;

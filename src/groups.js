@@ -5,6 +5,7 @@ import { LocalProjection, METERS_PER_FOOT } from './geo.js';
 import { SpatialIndex, pointInPolygon, pointToSegmentDistSq, segmentToSegmentDistSq } from './geometry.js';
 import { MAX_VERTICES, OptimizerSession } from './polygonOptimizer.js';
 import { limits } from './thin.js';
+import { checkStyle } from './symbols.js';
 
 export const maxGroups = 20;
 // Settle for coarse outlines after this many milliseconds on a slow computer.
@@ -279,7 +280,7 @@ function newGroup(groups) {
   return { id: 'g' + n, name: 'Group ' + n };
 }
 // Move picked pieces to a group, or to a new one when no id is given.
-export function moveToGroup({ features, groups }, picked, id) {
+export function moveToGroup({ features, groups, areaStyle }, picked, id) {
   if (!picked.size) throw Error('Select features on the map first.');
   let list = groups;
   let all = features;
@@ -295,8 +296,10 @@ export function moveToGroup({ features, groups }, picked, id) {
     features: regroup(all, (at, i, f) => (picked.has(keyOf(at, i)) ? added.id : f.group)),
   });
   // The last group becomes the whole site, so its settings become the project's.
-  if (!next.groups.length)
+  if (!next.groups.length) {
     for (const key of ['vertices', 'buffer', 'hollows']) if (added[key] !== undefined) next[key] = added[key];
+    if (added.style) next.areaStyle = { ...areaStyle, ...added.style };
+  }
   return { ...next, group: added };
 }
 // Leave picked pieces out of the review area. A feature is split only when some
@@ -358,6 +361,7 @@ export function validateGroups(groups) {
     new Set(groups.map((g) => g.id)).size < groups.length
   )
     throw Error('Invalid site groups.');
+  for (const g of groups) checkStyle(g.style);
 }
 
 const box = (ring) => {
@@ -452,6 +456,26 @@ export function pickAt(features, included, project, at) {
     }
   });
   return best?.key;
+}
+// The outlines at a spot, smallest first, so one inside another can be reached.
+// With `edge`, only the line itself counts.
+export function ringsAt(rings, holes, project, at, edge = false) {
+  const found = [];
+  rings.forEach((ring, i) => {
+    const paths = [ring, ...(holes[i] || [])].map((path) => path.map((c) => project(...c)));
+    const near = paths.some((path) => path.some((a, j) => pointToSegmentDistSq(at, a, path[(j + 1) % path.length]) <= 36));
+    const inside =
+      !edge &&
+      pointInPolygon(at, paths[0]) !== 'outside' &&
+      !paths.slice(1).some((hole) => pointInPolygon(at, hole) === 'inside');
+    if (!near && !inside) return;
+    const twice = paths[0].reduce((n, a, j, path) => {
+      const b = path[(j + 1) % path.length];
+      return n + a.x * b.y - b.x * a.y;
+    }, 0);
+    found.push([i, Math.abs(twice)]);
+  });
+  return found.sort((a, b) => a[1] - b[1]).map(([i]) => i);
 }
 export function pickInside(features, included, project, loop) {
   const area = box(loop);

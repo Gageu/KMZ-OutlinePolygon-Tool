@@ -9,6 +9,7 @@ import {
   GroupedSession,
   moveToGroup,
   pickInside,
+  ringsAt,
   siteGaps,
   splitAtGaps,
 } from '../src/groups.js';
@@ -161,4 +162,38 @@ test('leaving out one picked piece keeps the rest of its feature', () => {
   assert.equal(next[2], other);
   // Every piece picked leaves the feature whole.
   assert.deepEqual(leavePicked([parcels], new Set(['0:0', '0:1', '0:2'])), [{ ...parcels, off: true }]);
+});
+
+test('a spot on the map finds the smallest outline there, its line, or nothing', () => {
+  const box = (x, y, d) => [[x, y], [x + d, y], [x + d, y + d], [x, y + d]];
+  const flat = (x, y) => ({ x, y });
+  const rings = [box(0, 0, 100), box(20, 20, 30), box(200, 0, 100)];
+  const holes = [[box(60, 60, 30)], [], undefined];
+  const at = (x, y, edge) => ringsAt(rings, holes, flat, { x, y }, edge);
+  assert.deepEqual(at(35, 35), [1, 0]);
+  assert.deepEqual(at(10, 80), [0]);
+  assert.deepEqual(at(150, 50), []);
+  // Inside a hollow area is outside the group, but its line is not.
+  assert.deepEqual(at(75, 75), []);
+  assert.deepEqual(at(62, 75), [0]);
+  // A few pixels off the line still counts, and with edge nothing else does.
+  assert.deepEqual(at(305, 50), [2]);
+  assert.deepEqual(at(305, 50, true), [2]);
+  assert.deepEqual(at(250, 50, true), []);
+});
+
+test('the last group hands its style to the single outline', () => {
+  const a = point([-121.9, 47.5], 'A'),
+    b = point([-121.8, 47.5], 'B');
+  const project = {
+    features: [{ ...a, group: 'g1' }, { ...b, group: 'g2' }],
+    groups: [
+      { id: 'g1', name: 'North', style: { color: '#347ccb' } },
+      { id: 'g2', name: 'South' },
+    ],
+    areaStyle: { line: 'dashed', color: '#111111' },
+  };
+  const next = moveToGroup(project, new Set(['1:0']), 'g1');
+  assert.deepEqual(next.groups, []);
+  assert.deepEqual(next.areaStyle, { line: 'dashed', color: '#347ccb' });
 });

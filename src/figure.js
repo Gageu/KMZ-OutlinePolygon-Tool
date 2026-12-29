@@ -1,7 +1,8 @@
 import { credit as offlineCredit } from './cells.js';
 import { rectangle, drawFrame } from './frames.js';
-import { layerColor, services, symbolOf } from './layers.js';
-import { hatch, steady } from './mapCanvas.js';
+import { layerLook, services, symbolOf } from './layers.js';
+import { steady } from './mapCanvas.js';
+import { areaFill, areaLook, dashes, drawMarker, siteLook, strokeWidth } from './symbols.js';
 
 export const formats = {
   letter: ['Letter landscape', 1100, 850],
@@ -9,22 +10,32 @@ export const formats = {
   portrait: ['Letter portrait', 850, 1100],
 };
 const margin = 22;
+// One line for the review area, and one for each group with a style of its own.
+// More than a dozen would crowd out the map, so the rest share a gray one.
+export function outlineEntries(p, ids) {
+  const own = ids.map((id) => p.groups.find((g) => g.id === id && g.style)).filter(Boolean);
+  return [
+    ...(own.length < ids.length ? [['Review area', 'area', areaLook(p)]] : []),
+    ...own.slice(0, 12).map((g) => [g.name, 'area', areaLook(p, g.id)]),
+    ...(own.length > 12 ? [['Other groups', 'area', { ...areaLook(p), color: '#748087' }]] : []),
+  ];
+}
 export function renderSheet(page, map, p, images = {}) {
   const [, w, h] = formats[p.figure.format];
   const entries = [];
-  if (p.outline && map.rings.length) entries.push(['Review area', 'outline']);
+  if (p.outline && map.rings.length) entries.push(...outlineEntries(p, map.ringIds));
   if (p.sites && map.includedFeatures.length)
     entries.push([
       map.includedFeatures.every((f) => f.type === 'point') ? 'Points of interest' : 'Project features',
       symbolOf(map.includedFeatures),
-      { color: map.siteColor, fill: map.siteColor + '18', width: 3 },
+      siteLook(p),
     ]);
   for (const l of p.layers)
     if (l.visible)
       entries.push([
         l.name,
         l.features.length ? symbolOf(l.features) : 'area',
-        { color: layerColor(l), width: 1.7 },
+        layerLook(l),
       ]);
   if (map.showExcluded && map.excludedFeatures.length) entries.push(['Excluded features', 'excluded']);
   if (map.showConvexGhost && map.ghosts.length) entries.push(['Convex outline', 'ghost']);
@@ -61,10 +72,10 @@ export function renderSheet(page, map, p, images = {}) {
     c.font = `${weight} ${size}px "${frame?.font || 'Arial'}", sans-serif`;
     c.fillText(label, x, y, max);
   };
-  function legend(left, top, width, height, cols, size) {
+  function legend(left, top, width, height, cols, fontSize) {
     const colW = width / cols;
     const rows = Math.ceil(entries.length / cols);
-    entries.forEach(([name, kind, style], i) => {
+    entries.forEach(([name, kind, look], i) => {
       const x = left + colW * Math.floor(i / rows);
       const gap = Math.min(31, height / rows);
       const y = top + height / 2 + ((i % rows) - (rows - 1) / 2) * gap;
@@ -72,32 +83,32 @@ export function renderSheet(page, map, p, images = {}) {
       c.translate(x, y);
       const scale = Math.min(1, gap / 23, colW / 85);
       c.scale(scale, scale);
-      c.strokeStyle = style?.color || (kind === 'outline' ? '#df4e13' : '#748087');
+      c.strokeStyle = look?.color || '#748087';
+      const size = { small: 0.75, medium: 1, large: 1.2 }[look?.size];
+      const stroke = (width) => {
+        c.lineWidth = width;
+        c.lineCap = 'round';
+        c.setLineDash(dashes(look, width * 0.8));
+      };
       if (kind === 'line' || kind === 'route') {
-        c.lineWidth = Math.max(2.4, style.width);
+        stroke(Math.min(5, Math.max(2.4, strokeWidth(look))));
         c.beginPath();
         c.moveTo(0, 0);
         c.lineTo(24, 0);
         c.stroke();
       }
-      if (kind === 'point' || kind === 'route') {
-        c.fillStyle = style.color;
-        c.beginPath();
-        c.arc(12, 0, kind === 'point' ? 7 : 5.5, 0, 2 * Math.PI);
-        c.fill();
-      } else if (kind !== 'line') {
-        c.fillStyle = style
-          ? style.fill || hatch(c, style.color)
-          : kind === 'outline'
-            ? '#ff742329'
-            : '#ffffff';
-        c.lineWidth = kind === 'outline' ? 3 : style?.width || 1.4;
+      if (kind === 'point' || kind === 'route')
+        drawMarker(c, look.marker, 12, 0, (kind === 'point' ? 7 : 5.5) * size, look.color);
+      else if (kind !== 'line') {
+        c.fillStyle = look ? areaFill(c, look) || 'transparent' : '#ffffff';
         c.fillRect(0, -8, 24, 16);
+        if (look) stroke(Math.min(4.5, strokeWidth(look) * (look.kind === 'area' ? 0.77 : 1)));
+        else c.lineWidth = 1.4;
         if (kind === 'ghost') c.setLineDash([4, 3]);
         c.strokeRect(0, -8, 24, 16);
-        c.setLineDash([]);
       }
-      text(name, 35, 5, size, colW / scale - 45);
+      c.setLineDash([]);
+      text(name, 35, 5, fontSize, colW / scale - 45);
       c.restore();
     });
   }

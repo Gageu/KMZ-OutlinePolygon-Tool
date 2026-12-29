@@ -3,6 +3,7 @@ import { draft, validateTemplate } from './documents.js';
 import { colors, validateFeature } from './layers.js';
 import { validateGroups } from './groups.js';
 import { SQ_METERS_PER_ACRE } from './geo.js';
+import { checkStyle } from './symbols.js';
 import { MAX_VERTICES } from './polygonOptimizer.js';
 
 const texts = (list) => Array.isArray(list) && list.every((v) => typeof v === 'string');
@@ -114,6 +115,8 @@ export function readProject(data) {
   data.features.forEach(validateFeature);
   if (data.features.some((f) => ![undefined, true, false].includes(f.off))) throw Error('Invalid project features.');
   if (data.groups !== undefined) validateGroups(data.groups);
+  checkStyle(data.siteStyle);
+  checkStyle(data.areaStyle);
   for (const l of data.layers) {
     if (l.cells !== undefined && (!Array.isArray(l.cells) || !l.cells.length || !l.cells.every(fixedCell)))
       throw Error('Invalid layer cells.');
@@ -123,6 +126,7 @@ export function readProject(data) {
       throw Error('Invalid reference layer.');
     if (![undefined, true, false].includes(l.clear)) throw Error('Invalid layer settings.');
     if (l.color !== undefined && !/^#[0-9a-f]{6}$/i.test(l.color)) throw Error('Invalid layer color.');
+    checkStyle(l.style, false);
     l.features.forEach(validateFeature);
     if (l.limits !== undefined && !texts(l.limits)) throw Error('Invalid layer import notes.');
     if (l.omitted !== undefined) {
