@@ -158,3 +158,7 @@ export function formatDistance(meters, unitSystem = 'imperial') {
   if (feet >= 10) return `${feet.toFixed(1)} ft`;
   return `${feet.toFixed(2)} ft`;
 }
+
+// Accept one ring or a list of rings. A site with groups has one ring for each.
+export const ringList = (rings) =>
+  !rings?.length ? [] : Array.isArray(rings[0][0]) ? rings : [rings];

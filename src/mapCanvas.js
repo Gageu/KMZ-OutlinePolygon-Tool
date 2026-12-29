@@ -9,7 +9,7 @@ import { covers } from './catalog.js';
  */
 
 import { layerColor } from './layers.js';
-import { METERS_PER_FOOT } from './geo.js';
+import { METERS_PER_FOOT, ringList } from './geo.js';
 
 const MAX_MERC_LAT = 85.05112878;
 
@@ -64,8 +64,12 @@ export class MapCanvas {
     // Data layers
     this.includedFeatures = [];
     this.excludedFeatures = [];
-    this.polygonWgs84 = null;
-    this.convexGhostWgs84 = null;
+    // One outline for each site group, and the convex shapes to compare.
+    this.rings = [];
+    this.ghosts = [];
+    this.ringNames = [];
+    this.picked = [];
+    this.loop = null;
 
     // Display options
     this.showVertexNumbers = false;
@@ -93,11 +97,11 @@ export class MapCanvas {
     this.resize(1056, 680);
   }
 
-  setData({ includedFeatures = [], excludedFeatures = [], polygonWgs84 = null, convexGhostWgs84 = null }) {
+  setData({ includedFeatures = [], excludedFeatures = [], rings = [], ghosts = [] }) {
     this.includedFeatures = includedFeatures;
     this.excludedFeatures = excludedFeatures;
-    this.polygonWgs84 = polygonWgs84;
-    this.convexGhostWgs84 = convexGhostWgs84;
+    this.rings = ringList(rings);
+    this.ghosts = ringList(ghosts);
     this.hoveredVertexIdx = -1;
     this.scheduleRender();
   }
@@ -138,9 +142,7 @@ export class MapCanvas {
       }
       for (const c of f.points) coords.push(c);
     }
-    if (this.polygonWgs84) {
-      for (const c of this.polygonWgs84) coords.push(c);
-    }
+    for (const ring of this.rings) coords.push(...ring);
     if (coords.length === 0) {
       for (const f of this.excludedFeatures) {
         for (const pl of f.polylines) {
@@ -269,16 +271,18 @@ export class MapCanvas {
         lineWidth: 1.7,
       });
     }
-    if (this.showConvexGhost && this.convexGhostWgs84)
-      this._drawPolygonOutline(ctx, this.convexGhostWgs84, {
-        stroke: '#465361',
-        lineWidth: 2,
-        dash: [7, 5],
-      });
-    if (this.polygonWgs84 && this.outline) {
-      this._drawPolygonOutline(ctx, this.polygonWgs84, { stroke: '#fff', lineWidth: 6, fill: '#ff742329' });
-      this._drawPolygonOutline(ctx, this.polygonWgs84, { stroke: '#df4e13', lineWidth: 3.9 });
-      if (this.showVertexNumbers) this._drawVertices(ctx, this.polygonWgs84);
+    if (this.showConvexGhost)
+      for (const ring of this.ghosts)
+        this._drawPolygonOutline(ctx, ring, { stroke: '#465361', lineWidth: 2, dash: [7, 5] });
+    if (this.outline) {
+      for (const ring of this.rings)
+        this._drawPolygonOutline(ctx, ring, { stroke: '#fff', lineWidth: 6, fill: '#ff742329' });
+      let first = 0;
+      for (const ring of this.rings) {
+        this._drawPolygonOutline(ctx, ring, { stroke: '#df4e13', lineWidth: 3.9 });
+        if (this.showVertexNumbers) this._drawVertices(ctx, ring, first);
+        first += ring.length;
+      }
     }
     if (this.showExcluded)
       this._drawFeatures(ctx, this.excludedFeatures, {
@@ -296,7 +300,9 @@ export class MapCanvas {
         lineWidth: 3,
         site: true,
       });
-    if (this.sites && this.showNames) this._drawNames(ctx, this.includedFeatures);
+    const taken = this.outline ? this._drawRingNames(ctx) : [];
+    if (this.sites && this.showNames) this._drawNames(ctx, this.includedFeatures, taken);
+    if (!this.exporting) this._drawPicked(ctx);
     this._drawHud(ctx, w, h);
     if (this.measure?.length && !this.exporting)
       this._drawFeatures(ctx, [{ type: 'line', polylines: [this.measure], points: this.measure }], {
@@ -309,6 +315,73 @@ export class MapCanvas {
       this._drawCrosshair(ctx, w / 2, h / 2);
     ctx.restore();
     this.callbacks.onRender?.(this);
+  }
+
+  // Name each site group above its outline.
+  _drawRingNames(ctx) {
+    const taken = [];
+    ctx.save();
+    ctx.font = '700 15px Arial';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    this.ringNames.forEach((name, i) => {
+      const spots = (this.rings[i] || []).map((c) => this.toScreen(...c));
+      if (!spots.length) return;
+      const [left, right] = [Math.min(...spots.map((s) => s.x)), Math.max(...spots.map((s) => s.x))];
+      const [top, bottom] = [Math.min(...spots.map((s) => s.y)), Math.max(...spots.map((s) => s.y))];
+      if (right < 0 || left > this.cssWidth || bottom < 0 || top > this.cssHeight) return;
+      const label = name.length > 42 ? name.slice(0, 41) + '…' : name;
+      const width = ctx.measureText(label).width;
+      const x = Math.max(6, Math.min(this.cssWidth - width - 6, (left + right - width) / 2));
+      const free = (y) => {
+        const box = [x - 3, y - 10, x + width + 3, y + 10];
+        return y > 10 && y < this.cssHeight - 10 && !taken.some((t) => overlap(t, box)) && box;
+      };
+      // Above the outline, then below it, then inside its top edge.
+      const y = [top - 15, bottom + 15, Math.max(top, 0) + 17].find(free) ?? Math.max(14, top - 15);
+      taken.push([x - 3, y - 10, x + width + 3, y + 10]);
+      ctx.strokeStyle = '#ffffffee';
+      ctx.lineWidth = 5;
+      ctx.strokeText(label, x, y);
+      ctx.fillStyle = '#a53407';
+      ctx.fillText(label, x, y);
+    });
+    ctx.restore();
+    return taken;
+  }
+  // Features picked for a group, and the loop while it is being drawn.
+  _drawPicked(ctx) {
+    for (const [color, extra] of [
+      ['#ffffff', 5],
+      ['#0a7d62', 0],
+    ]) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineJoin = ctx.lineCap = 'round';
+      for (const f of this.picked) {
+        ctx.lineWidth = 5 + extra;
+        for (const path of f.polylines) {
+          ctx.beginPath();
+          this._trace(ctx, path, f.type !== 'line');
+          ctx.stroke();
+        }
+        ctx.lineWidth = 3.5 + extra;
+        for (const c of f.points) {
+          const { x, y } = this.toScreen(...c);
+          ctx.beginPath();
+          ctx.arc(x, y, 14, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+    if (this.loop?.length > 1)
+      this._drawPolygonOutline(ctx, this.loop, {
+        stroke: '#0a7d62',
+        lineWidth: 2.5,
+        dash: [7, 5],
+        fill: '#0a7d6224',
+      });
   }
 
   // Marks where Enter places a point when the map is used from the keyboard.
@@ -626,9 +699,8 @@ export class MapCanvas {
 
   // Name the site features. A label moves around its feature to avoid others,
   // and is left off when no position is free.
-  _drawNames(ctx, features) {
+  _drawNames(ctx, features, taken = []) {
     const visible = features.filter((f) => f.name && this._inView(f)).slice(0, 300);
-    const taken = [];
     for (const f of visible)
       for (const c of f.points) {
         const { x, y } = this.toScreen(...c);
@@ -658,7 +730,7 @@ export class MapCanvas {
       for (const [left, middle] of spots) {
         const box = [left - 2, middle - 9, left + width + 2, middle + 9];
         if (box[0] < 4 || box[1] < 4 || box[2] > this.cssWidth - 4 || box[3] > this.cssHeight - 4) continue;
-        if (taken.some((t) => t[0] < box[2] && t[2] > box[0] && t[1] < box[3] && t[3] > box[1])) continue;
+        if (taken.some((t) => overlap(t, box))) continue;
         taken.push(box);
         ctx.strokeStyle = '#ffffffe8';
         ctx.lineWidth = 4;
@@ -697,7 +769,8 @@ export class MapCanvas {
     return path[0];
   }
 
-  _drawVertices(ctx, ringWgs84) {
+  // Hover counts vertices across all rings, so each ring starts at `first`.
+  _drawVertices(ctx, ringWgs84, first = 0) {
     const merc = this._getMercCoords(ringWgs84);
     const wp = this.worldPx;
     const ox = this.cssWidth / 2 - this.centerX * wp;
@@ -712,7 +785,7 @@ export class MapCanvas {
     for (let i = 0; i < n; i++) {
       const sx = merc[i * 2] * wp + ox;
       const sy = merc[i * 2 + 1] * wp + oy;
-      const isHovered = !this.exporting && i === this.hoveredVertexIdx;
+      const isHovered = !this.exporting && first + i === this.hoveredVertexIdx;
       const radius = isHovered ? 6.5 : baseRadius;
 
       ctx.beginPath();
@@ -827,7 +900,9 @@ export class MapCanvas {
       if (this.tool !== 'pan' && this.tool) {
         // Only a primary click or tap places a point. A right click or a
         // second finger must not add site geometry.
-        if (e.isPrimary && e.button === 0) this.callbacks.onPlace?.(this.toWgs84(pos.x, pos.y));
+        if (!e.isPrimary || e.button !== 0) return;
+        if (this.tool === 'group') this.loop = [this.toWgs84(pos.x, pos.y)];
+        else this.callbacks.onPlace?.(this.toWgs84(pos.x, pos.y));
         return;
       }
       this.pointers.set(e.pointerId, pos);
@@ -844,6 +919,13 @@ export class MapCanvas {
 
     this.canvas.addEventListener('pointermove', (e) => {
       const pos = getPos(e);
+      if (this.loop && e.isPrimary) {
+        const last = this.toScreen(...this.loop.at(-1));
+        if (Math.hypot(last.x - pos.x, last.y - pos.y) < 4) return;
+        this.loop.push(this.toWgs84(pos.x, pos.y));
+        this.scheduleRender();
+        return;
+      }
       if (this.pointers.has(e.pointerId)) {
         this.pointers.set(e.pointerId, pos);
       }
@@ -881,16 +963,16 @@ export class MapCanvas {
       }
 
       let foundIdx = -1;
-      if (this.showVertexNumbers && this.polygonWgs84) {
+      if (this.showVertexNumbers) {
         let bestDist = 11;
-        for (let i = 0; i < this.polygonWgs84.length; i++) {
-          const v = this.toScreen(this.polygonWgs84[i][0], this.polygonWgs84[i][1]);
+        this.rings.flat().forEach((c, i) => {
+          const v = this.toScreen(...c);
           const d = Math.hypot(v.x - pos.x, v.y - pos.y);
           if (d < bestDist) {
             bestDist = d;
             foundIdx = i;
           }
-        }
+        });
       }
       if (foundIdx !== this.hoveredVertexIdx) {
         this.hoveredVertexIdx = foundIdx;
@@ -900,6 +982,16 @@ export class MapCanvas {
     });
 
     const endPointer = (e) => {
+      if (this.loop && e.isPrimary) {
+        const { loop } = this;
+        this.loop = null;
+        this.scheduleRender();
+        if (e.type === 'pointercancel') return;
+        // A click can wobble by a few pixels.
+        if (loop.length < 4) this.callbacks.onPlace?.(loop[0]);
+        else this.callbacks.onLoop?.(loop.map((c) => this.toScreen(...c)));
+        return;
+      }
       this.pointers.delete(e.pointerId);
       if (this.pointers.size < 2) this.lastPinchDist = null;
       if (this.pointers.size === 1) {
@@ -959,6 +1051,7 @@ export class MapCanvas {
   }
 }
 
+const overlap = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
 export function hatch(ctx, color) {
   const tile = document.createElement('canvas');
   tile.width = tile.height = 10;

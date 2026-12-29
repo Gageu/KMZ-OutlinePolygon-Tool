@@ -1,6 +1,32 @@
 import { coverageWarning } from './catalog.js';
-import { formatDistance } from './geo.js';
+import { formatArea, formatDistance } from './geo.js';
 import { leftOut } from './layers.js';
+import { groupName } from './groups.js';
+
+const ringsOf = (result) => result.rings || result.ringWgs84;
+// Names of the site groups behind a match, or nothing for a single outline.
+export const groupsAt = (p, result, i, feature) =>
+  (result?.where?.[i]?.get(feature) || []).map((at) => groupName(p, result.parts[at].id)).join(', ');
+function byGroup(p, i, result, inside) {
+  const where = result.where?.[i];
+  if (!where || !inside.length) return '';
+  const counts = result.parts.map(
+    ({ id }, at) => `${groupName(p, id)} (${inside.filter((f) => where.get(f).includes(at)).length})`,
+  );
+  return `By group: ${counts.join(', ')}.`;
+}
+// One row per outline, for documents about a site with several groups.
+export function groupTable(p, result) {
+  if (!(result?.parts?.length > 1)) return [];
+  const rows = result.parts.map((r) => [
+    groupName(p, r.id),
+    String(r.inputCounts.features),
+    formatArea(r.areaSqMeters, p.units).primary,
+    formatDistance(r.perimeterMeters, p.units),
+  ]);
+  return [{ rows: [['Site group', 'Features', 'Area', 'Perimeter'], ...rows], widths: [40, 18, 21, 21] }];
+}
+
 export function summary(p, i, result, hits, near) {
   const layer = p.layers[i];
   if (!result) return 'Screening unavailable until a boundary is verified.';
@@ -10,9 +36,10 @@ export function summary(p, i, result, hits, near) {
     layer.features.length
       ? `${inside.length} of ${layer.features.length} features touch or overlap the review area.`
       : 'No features returned. Check source coverage.',
+    byGroup(p, i, result, inside),
     p.searchMeters ? `${around.length} additional within ${formatDistance(p.searchMeters, p.units)}.` : '',
     leftOut(layer),
-    coverageWarning(layer, result.ringWgs84, p.searchMeters),
+    coverageWarning(layer, ringsOf(result), p.searchMeters),
   ]
     .filter(Boolean)
     .join(' ');
@@ -25,9 +52,10 @@ export function screeningTable(p, result, hits, near) {
   const rows = p.layers.map((l, i) => {
     const inside = hits[i] || [],
       around = near?.[i] || [];
+    const match = (f, how) => `${f.name} (${[how, groupsAt(p, result, i, f)].filter(Boolean).join(', ')})`;
     const matches = [
-      ...inside.map((f) => `${f.name} (overlap)`),
-      ...around.map(({ feature, meters }) => `${feature.name} (${formatDistance(meters, p.units)})`),
+      ...inside.map((f) => match(f, 'overlap')),
+      ...around.map(({ feature, meters }) => match(feature, formatDistance(meters, p.units))),
     ];
     return [
       l.name,
@@ -37,7 +65,7 @@ export function screeningTable(p, result, hits, near) {
         .filter(Boolean)
         .join('\n') ||
         (l.features.length ? 'No mapped match' : 'No features returned. Check source coverage.'),
-      [leftOut(l), coverageWarning(l, result.ringWgs84, p.searchMeters), l.notes].filter(Boolean).join('\n'),
+      [leftOut(l), coverageWarning(l, ringsOf(result), p.searchMeters), l.notes].filter(Boolean).join('\n'),
     ];
   });
   // Keep the number and its unit on one line in a narrow column.
@@ -131,6 +159,8 @@ export function csvCell(v) {
 export const csv = (rows) => '\ufeff' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
 
 export function screeningLog(p, result, hits, near) {
+  const grouped = result?.parts?.length > 1;
+  const at = (i, f) => (grouped ? [groupsAt(p, result, i, f)] : []);
   const rows = [
     [
       'Project',
@@ -142,6 +172,7 @@ export function screeningLog(p, result, hits, near) {
       'Distance from review area (m)',
       'Notes',
       'Attributes (JSON)',
+      ...(grouped ? ['Site groups'] : []),
     ],
   ];
   p.layers.forEach((l, i) => {
@@ -149,7 +180,15 @@ export function screeningLog(p, result, hits, near) {
     if (!hits[i]?.length && !near[i]?.length)
       rows.push([...prefix, '', result ? 'No mapped match' : 'Not screened', '', l.notes, '']);
     for (const f of hits[i] || [])
-      rows.push([...prefix, f.name, 'Touches or overlaps', 0, l.notes, JSON.stringify(f.attributes || {})]);
+      rows.push([
+        ...prefix,
+        f.name,
+        'Touches or overlaps',
+        0,
+        l.notes,
+        JSON.stringify(f.attributes || {}),
+        ...at(i, f),
+      ]);
     for (const { feature, meters } of near[i] || [])
       rows.push([
         ...prefix,
@@ -158,6 +197,7 @@ export function screeningLog(p, result, hits, near) {
         meters.toFixed(2),
         l.notes,
         JSON.stringify(feature.attributes || {}),
+        ...at(i, feature),
       ]);
   });
   return csv(rows);

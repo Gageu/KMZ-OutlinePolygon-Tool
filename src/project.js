@@ -1,6 +1,7 @@
 import { fixedCell, products, validateOffline } from './cells.js';
 import { draft, validateTemplate } from './documents.js';
 import { colors, validateFeature } from './layers.js';
+import { validateGroups } from './groups.js';
 
 const texts = (list) => Array.isArray(list) && list.every((v) => typeof v === 'string');
 import { newReview, validateReview } from './workflows.js';
@@ -21,6 +22,9 @@ export function createProject(data = {}) {
     units: 'imperial',
     vertices: 12,
     features: [],
+    // Site groups with separate outlines. Empty means one outline for the site.
+    groups: [],
+    groupNames: true,
     layers: [],
     types: ['point', 'line', 'polygon'],
     hidden: false,
@@ -98,6 +102,7 @@ export function readProject(data) {
   )
     throw Error('Invalid project file.');
   data.features.forEach(validateFeature);
+  if (data.groups !== undefined) validateGroups(data.groups);
   for (const l of data.layers) {
     if (l.cells !== undefined && (!Array.isArray(l.cells) || !l.cells.length || !l.cells.every(fixedCell)))
       throw Error('Invalid layer cells.');

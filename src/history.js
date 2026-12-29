@@ -74,6 +74,10 @@ export function sameBoundary(a, b) {
   const list = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
   return (
     geometryKeys.every((k) => a[k] === b[k]) &&
-    ['features', 'types', 'foldersOff'].every((k) => list(a[k], b[k]))
+    ['features', 'types', 'foldersOff'].every((k) => list(a[k], b[k])) &&
+    list(
+      a.groups.map((g) => g.id),
+      b.groups.map((g) => g.id),
+    )
   );
 }

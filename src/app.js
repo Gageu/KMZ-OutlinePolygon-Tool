@@ -3,7 +3,20 @@ import { MapCanvas } from './mapCanvas.js';
 import { reportFrame, readImage, decodeImages } from './frames.js';
 let images = {};
 import { formatArea, formatDistance, LocalProjection, METERS_PER_FOOT } from './geo.js';
-import { OptimizerSession } from './polygonOptimizer.js';
+import {
+  GroupedSession,
+  autoGroup,
+  countPieces,
+  groupName,
+  groupSets,
+  maxGroups,
+  moveToGroup,
+  pickAt,
+  pickGroup,
+  pickInside,
+  pickedFeatures,
+  ungrouped,
+} from './groups.js';
 import { generateShapefileZip } from './shapefileWriter.js';
 import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { SAMPLES } from './samples.js';
@@ -22,13 +35,14 @@ import {
   layerColor,
   symbolOf,
 } from './layers.js';
-import { categories, mapSites, coverageWarning, covers } from './catalog.js';
+import { categories, mapSites, coverageWarning, covers, originOf, originsChecked } from './catalog.js';
+import { originHtml } from './origins.js';
 import { products, legacy } from './cells.js';
 import { areaPicker } from './areaPicker.js';
 import { envelope, usa } from './overview.js';
 import { reviewUI } from './reviewUI.js';
 import { paths } from './workflows.js';
-import { screeningLog, summary } from './evidence.js';
+import { groupsAt, screeningLog, summary } from './evidence.js';
 import { parseCoordinates } from './gis.js';
 import { createProject, readProject, selected, onWorld } from './project.js';
 import { renderSheet, snapshot, formats } from './figure.js';
@@ -69,7 +83,10 @@ let p,
   toastTimer,
   target = null,
   opened = 0,
-  picking = false;
+  picking = false,
+  // Pieces picked with the group tool, and the number typed for automatic groups.
+  picked = new Set(),
+  groupCount = null;
 const history = new History();
 const modifier = /Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 const map = new MapCanvas($('#viewport'), {
@@ -80,12 +97,23 @@ const map = new MapCanvas($('#viewport'), {
       p.features.push(point(coords, `Point ${p.features.length + 1}`));
       showNewPoints();
       compute();
+    } else if (tool === 'group') {
+      const key = pickAt(p.features, included, toCanvas, toCanvas(...coords));
+      if (key) picked.has(key) ? picked.delete(key) : picked.add(key);
+      showPicked();
     } else {
       map.measure.push(coords);
       map.scheduleRender();
     }
   },
+  onLoop: (loop) => {
+    for (const key of pickInside(p.features, included, toCanvas, loop)) picked.add(key);
+    showPicked();
+  },
 });
+const included = (f) => selected(p, f);
+const toCanvas = (lon, lat) => map.toScreen(lon, lat);
+const grouped = () => result?.parts.length > 1;
 // Pass undoable for a removal so the message offers a way back.
 function notify(msg, undoable = false) {
   clearTimeout(toastTimer);
@@ -220,6 +248,7 @@ function loadProject(data, art = {}) {
   opened++;
   waiting.length = 0;
   hiddenGuides.clear();
+  groupCount = null;
   history.reset(p, images);
   showHistory();
   setTool('pan');
@@ -248,8 +277,13 @@ function compute(fit = false, reuse = false) {
   result = null;
   hits = [];
   near = [];
-  const features = p.features.filter((f) => selected(p, f));
-  map.setData({ includedFeatures: features, excludedFeatures: p.features.filter((f) => !selected(p, f)) });
+  const features = p.features.filter(included);
+  map.setData({ includedFeatures: features, excludedFeatures: p.features.filter((f) => !included(f)) });
+  // Picks refer to feature positions, which may have changed.
+  if (!reuse) {
+    picked.clear();
+    showPicked();
+  }
   state = features.length ? calculating : 'Select or add site geometry';
   render();
   if (!features.length) {
@@ -262,6 +296,9 @@ function compute(fit = false, reuse = false) {
     targetK: p.vertices,
     bufferMeters: p.buffer * (p.units === 'metric' ? 1 : METERS_PER_FOOT),
   };
+  const sets = groupSets(p.groups, features)
+    .filter((s) => s.features.length)
+    .map(({ id, features }) => ({ id, features }));
   const finish = (res, error) => {
     state = error || (res?.verification.valid ? '' : 'Boundary verification failed');
     if (!state) result = res;
@@ -271,7 +308,7 @@ function compute(fit = false, reuse = false) {
   };
   function fallback() {
     try {
-      finish(new OptimizerSession(features).compute(params));
+      finish(new GroupedSession(sets).compute(params));
     } catch (e) {
       finish(null, e.message);
     }
@@ -288,14 +325,15 @@ function compute(fit = false, reuse = false) {
       worker = null;
       fallback();
     };
-    if (initialize) worker.postMessage({ type: 'setFeatures', features, requestId });
+    if (initialize) worker.postMessage({ type: 'setFeatures', sets, requestId });
     worker.postMessage({ type: 'compute', requestId, ...params });
   } catch {
     fallback();
   }
 }
 function refresh() {
-  const checks = assess(result?.ringWgs84, p.layers, p.searchMeters);
+  const checks = assess(result?.rings, p.layers, p.searchMeters);
+  if (result) result.where = checks.map((c) => c.where);
   hits = checks.map((c) => c.hits);
   near = checks.map((c) => c.near);
   render();
@@ -310,8 +348,9 @@ function figure() {
     outline: p.outline,
     sites: p.sites,
     layers: p.layers,
-    polygonWgs84: result?.ringWgs84,
-    convexGhostWgs84: result?.convexRingWgs84,
+    rings: result?.rings || [],
+    ghosts: result?.parts.map((r) => r.convexRingWgs84) || [],
+    ringNames: grouped() && p.groupNames ? result.parts.map((r) => groupName(p, r.id)) : [],
     showConvexGhost: p.ghost,
     showVertexNumbers: p.labels,
     showNames: p.names,
@@ -346,7 +385,7 @@ function render() {
   panel.style.setProperty('--site', p.figure.frame?.siteColor || '#143f71');
   $('#status').textContent =
     state ||
-    `${formatArea(result.areaSqMeters, p.units).primary}  ·  ${result.verification.vertexCount} vertices`;
+    `${formatArea(result.areaSqMeters, p.units).primary}  ·  ${grouped() ? result.parts.length + ' outlines  ·  ' : ''}${result.verification.vertexCount} vertices`;
   figure();
   mapGuide();
   inspector();
@@ -356,12 +395,12 @@ function render() {
 const hiddenGuides = new Set();
 function mapGuide() {
   const bar = $('#mapGuide');
-  const included = p.features.some((f) => selected(p, f));
-  const id = images.plate
+  const any = p.features.some(included);
+  const id = images.plate || tool === 'group'
     ? ''
     : !p.features.length
       ? 'site'
-      : !included
+      : !any
         ? 'filter'
         : p.base === 'overview'
           ? 'basemap'
@@ -428,8 +467,99 @@ function inspector() {
 function boundaryResult() {
   if (!result) return `<p>${esc(state)}</p>`;
   const v = result.verification;
-  return `<div class="stats"><strong>${icon('check')}Containment verified</strong>${p.mode === 'concave' && result.usedConvexFallback ? 'Convex fallback<br>' : ''}
-    ${formatArea(result.areaSqMeters, p.units).primary} · ${v.vertexCount} vertices<br>Perimeter ${formatDistance(result.perimeterMeters, p.units)}<br>Clearance ${formatDistance(v.minClearance, p.units)}${result.savingsPercent > 0 ? '<br>' + result.savingsPercent.toFixed(1) + '% smaller than convex' : ''}</div>`;
+  const pairs = result.overlaps.map((ids) => ids.map((id) => groupName(p, id)).join(' and '));
+  return `<div class="stats"><strong>${icon('check')}Containment verified</strong>${grouped() ? `${result.parts.length} outlines, totals below<br>` : ''}${p.mode === 'concave' && result.usedConvexFallback ? 'Convex fallback<br>' : ''}
+    ${formatArea(result.areaSqMeters, p.units).primary} · ${v.vertexCount} vertices<br>Perimeter ${formatDistance(result.perimeterMeters, p.units)}<br>Clearance ${formatDistance(v.minClearance, p.units)}${result.savingsPercent > 0 ? '<br>' + result.savingsPercent.toFixed(1) + '% smaller than convex' : ''}</div>${pairs.length ? `<p class="warning">Outlines overlap: ${esc(pairs.join('; '))}. The total counts shared land more than once. Use a smaller buffer or fewer groups to separate them.</p>` : ''}`;
+}
+// Separate outlines for separate sites, made by distance or by hand.
+function groupPanel() {
+  const count = countPieces(map.includedFeatures);
+  const most = Math.min(maxGroups, count);
+  const off = count < 2 ? 'disabled' : '';
+  const sets = groupSets(p.groups, p.features);
+  const list = p.groups.length
+    ? sets
+        .map(({ id, name, features }) => {
+          const part = result?.parts.find((r) => r.id === id);
+          const n = countPieces(features.filter(included));
+          return `<li><button type="button" data-act="group:${id}" aria-label="Edit ${esc(name)}"><span>${esc(name)}</span>
+            <small>${n} ${n === 1 ? 'feature' : 'features'}${part ? ' · ' + formatArea(part.areaSqMeters, p.units).primary : n ? '' : ' included'}</small>${icon('edit')}</button></li>`;
+        })
+        .join('')
+    : '';
+  return `<hr><h3>Site groups</h3>
+    ${list ? `<ul class="groups">${list}</ul>` : '<p>Give separate sites their own outlines.</p>'}
+    <div class="groupCount"><label>Number of groups<input id="groupCount" type="number" min="2" max="${Math.max(2, most)}" step="1" value="${groupCount ?? Math.max(2, p.groups.length)}" ${off} aria-describedby="groupHelp groupError"></label>
+    <button type="button" class="outline" data-act="autoGroup" ${off}>Group by distance</button></div>
+    <div class="fieldError" id="groupError" role="alert"></div>
+    <button type="button" class="outline wide" data-act="groupTool" ${off}>${icon('lasso')}Pick groups on the map</button>
+    <p class="fine" id="groupHelp">${count < 2 ? 'Grouping needs at least two included features.' : 'Group by distance uses k-means on feature centers. It replaces the current groups. Buffer and vertices apply to each outline.'}</p>
+    ${p.groups.length ? check('groupNames', 'Label groups on the map', p.groupNames) + action('oneOutline', 'Use one outline', 'polygon') : ''}<hr>`;
+}
+function applyAutoGroups() {
+  const input = $('#groupCount');
+  groupCount = input.valueAsNumber;
+  try {
+    const next = autoGroup(p.features, included, groupCount);
+    Object.assign(p, next);
+    // Keep the typed number when the panel is redrawn.
+    input.defaultValue = input.value;
+    changed('group features by distance');
+    compute();
+  } catch (e) {
+    $('#groupError').textContent = e.message;
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
+  }
+}
+function showPicked() {
+  map.setOptions({ picked: tool === 'group' ? pickedFeatures(p.features, picked) : [] });
+  const bar = $('#groupBar');
+  bar.hidden = tool !== 'group';
+  if (bar.hidden) return;
+  const none = picked.size ? '' : 'disabled';
+  keepFocus(bar, () => {
+    bar.innerHTML = `<p><strong role="status">${picked.size} picked</strong> Click features, or drag a loop around them.</p>
+      <div class="actions"><button type="button" class="primary" data-act="newGroup" ${none}>New group</button>
+      ${p.groups.length ? `<button type="button" class="outline" data-act="chooseGroup" ${none}>Move to…</button>` : ''}
+      <button type="button" data-act="clearPicked" ${none}>Clear</button><button type="button" data-act="endGroups">Done</button></div>`;
+  });
+}
+function movePicked(id) {
+  const n = picked.size;
+  const { group, ...next } = moveToGroup(p, picked, id);
+  Object.assign(p, next);
+  groupCount = null;
+  changed(id ? 'move features to a group' : 'make a group');
+  modal.close();
+  compute();
+  const moved = `${n} ${n === 1 ? 'feature' : 'features'}`;
+  notify(
+    p.groups.length ? `${id ? 'Moved' : 'Separated'} ${moved} ${id ? 'to' : 'as'} ${group.name}.` : 'Every feature is in one group, so the site has one outline.',
+    true,
+  );
+}
+function editGroup(id) {
+  const name = groupName(p, id);
+  dialog(
+    id ? 'Site group' : ungrouped.name,
+    (id
+      ? field('name', 'Group name', name, 'required maxlength="60"')
+      : '<p>These features were added after the groups were made. They share one outline until you move them to a group.</p>') +
+      action('zoomGroup:' + id, 'Show on map', 'fit') +
+      action('pickGroup:' + id, 'Pick these features to move them', 'lasso'),
+    id
+      ? (d) => {
+          const next = d.name.trim();
+          if (!next) throw Error('Enter a group name.');
+          if ([...p.groups, ungrouped].some((g) => g.id !== id && g.name.toLowerCase() === next.toLowerCase()))
+            throw Error('Another group has this name.');
+          p.groups = p.groups.map((g) => (g.id === id ? { ...g, name: next } : g));
+          changed('rename group');
+          render();
+        }
+      : null,
+  );
 }
 function drawInspector() {
   if (page === 'workflow') return reviews.outline();
@@ -454,12 +584,13 @@ function drawInspector() {
   }
   panel.innerHTML = `<h3>Review area</h3><p>The shape around your site features, with the buffer below. It is not a property or project limit.</p>
     <label>Method<select data-setting="mode">${options({ concave: 'Tight fit (concave)', convex: 'Convex hull' }, p.mode)}</select></label>
-    <div class="pair">${field('vertices', 'Max vertices', p.vertices, 'type="number" min="3" max="1000" required data-setting="vertices" aria-describedby="verticesError"')}
+    <div class="pair">${field('vertices', p.groups.length ? 'Max vertices each' : 'Max vertices', p.vertices, 'type="number" min="3" max="1000" required data-setting="vertices" aria-describedby="verticesError"')}
     ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" required data-setting="buffer" data-unit="${p.units === 'metric' ? 'm' : 'ft'}" aria-describedby="bufferError"`)}</div>
     <div class="fieldError" id="verticesError" role="alert"></div>
     <div class="fieldError" id="bufferError" role="alert"></div>
     <label>Units<select data-setting="units">${options({ imperial: 'Feet & acres', metric: 'Meters & hectares' }, p.units)}</select></label>
     <div id="boundaryResult" role="status">${boundaryResult()}</div>
+    ${groupPanel()}
     ${action('features', 'Filter project features', 'layers')}
     ${check('names', 'Label project features', p.names)}${check('labels', 'Number vertices', p.labels)}${check('ghost', 'Compare convex outline', p.ghost)}${check('excluded', 'Show excluded features', p.excluded)}
     <button class="outline wide" data-act="shape" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
@@ -480,6 +611,9 @@ function setTool(next) {
   map.measure = [];
   map.setOptions({ tool });
   all('[data-tool]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tool === tool));
+  picked.clear();
+  showPicked();
+  mapGuide();
   updateHint();
 }
 function updateHint() {
@@ -539,6 +673,7 @@ function editLayer(i) {
     <div class="pair"><label>Category<select name="kind">${options(categories, l.kind)}</select></label>
     ${field('color', 'Color', shown, 'type="color"')}</div>
     ${field('source', 'Source and date', l.source, 'required')}
+    ${Object.hasOwn(services, l.service || '') ? originHtml(l.service, esc) : ''}
     <div class="leftOut" role="status">${leftOutHtml(l, i)}</div>
     <div class="actions order"><button type="button" class="outline" data-act="raise:${i}">↑ Move up</button>
     <button type="button" class="outline" data-act="lower:${i}">↓ Move down</button><span class="fine"><span role="status"></span> Lower layers draw on top.</span></div>
@@ -646,9 +781,21 @@ function addLayer() {
       '<p class="fine">GeoJSON, KML, KMZ, GPX, CSV or zipped shapefile</p><hr><h3>Public data</h3>' +
       action('areas:wetland', 'Select cells on the map', 'map') +
       Object.entries(services)
-        .map(([key, [name]]) => action('areas:' + key, name, 'globe'))
-        .join(''),
+        .map(
+          ([key, [name]]) =>
+            `<button type="button" class="menu" data-act="areas:${key}">${icon('globe')}<span>${esc(name)}<small>${esc(originOf(key).publisher)}</small></span></button>`,
+        )
+        .join('') +
+      '<hr>' +
+      action('sources', 'Where this data comes from', 'book'),
   );
+}
+// Every download the app offers, with its publisher and address.
+function sourcesHtml() {
+  const list = (keys, names) =>
+    keys.map((k) => `<section class="source"><h3>${esc(names(k))}</h3>${originHtml(k, esc)}</section>`).join('');
+  return `<p>The app has no copies of these reference layers. When you choose <b>Download</b>, your browser asks the provider for the cells you picked and records the date in the layer. Publishers and addresses were last checked on ${originsChecked}.</p>
+    ${list(Object.keys(services), (k) => services[k][0])}${list(Object.keys(products), (k) => products[k] + ' basemap')}`;
 }
 function basemaps() {
   dialog(
@@ -669,16 +816,17 @@ function basemaps() {
       action('base:overview', 'US overview', 'globe') +
       action('base:grid', 'Coordinate grid', 'map') +
       action('base:sample', 'USGS Topo · Snoqualmie only', 'map') +
-      action('raster', 'Import a local map image', 'upload'),
+      action('raster', 'Import a local map image', 'upload') +
+      action('sources', 'Where this data comes from', 'book'),
   );
 }
 function areas(kind) {
   modal.close();
   const back = focused();
-  const site = result?.ringWgs84 || map.includedFeatures.flatMap((f) => [...f.points, ...f.polylines.flat()]);
+  const site = result?.rings || [map.includedFeatures.flatMap((f) => [...f.points, ...f.polylines.flat()])];
   areaPicker({
     project: p,
-    site: site.length ? site : null,
+    site: site[0].length ? site : null,
     initial: kind || (p.offline[p.base] ? p.base : 'topo'),
     esc,
     save,
@@ -692,10 +840,10 @@ function areas(kind) {
       if (!p.plate && p.offline[source]) {
         if (page !== 'map') navigate('map');
         const all = p.offline[source].cells;
-        if (!site.length || !covers(all, map.viewBounds())) {
+        if (!site[0].length || !covers(all, map.viewBounds())) {
           map.frameCells(covers(all, envelope(all)) ? all : boxes);
         }
-      } else if (!site.length && boxes.length && page === 'map' && !p.plate) {
+      } else if (!site[0].length && boxes.length && page === 'map' && !p.plate) {
         map.showBox(envelope(boxes));
       }
     },
@@ -972,7 +1120,7 @@ function importMenu() {
       action('open', 'Open saved project', 'folder'),
   );
 }
-const fileName = (ext) => (p.name.replace(/[^\w.-]+/g, '_') || 'review') + '.' + ext;
+const fileName = (ext, name = p.name) => (name.replace(/[^\w.-]+/g, '_') || 'review') + '.' + ext;
 function download(data, ext, type, name = fileName(ext)) {
   const a = document.createElement('a');
   a.download = name;
@@ -1037,7 +1185,7 @@ function exportMenu() {
     'Export',
     `${p.sample ? '<p>This example contains illustrative data.</p>' : ''}
 <h3>Figure</h3>${action('png', 'Download map image (.png)', 'map')}${action('print', 'Print figure or save as PDF', 'layout')}
-    <hr><h3>Review area</h3>${result ? `${action('shape', 'PHS shapefile (.zip)', 'polygon')}${action('kml', 'Google Earth (.kml)', 'globe')}${action('geo', 'GeoJSON (.geojson)', 'download')}${action('preview', 'Preview or copy KML', 'doc')}` : `<p>${esc(state)}</p>`}
+    <hr><h3>Review area</h3>${result ? `${grouped() ? `<label>Outlines to export<select id="exportGroup"><option value="">All ${result.parts.length} groups in one file</option>${result.parts.map((r, i) => `<option value="${i}">${esc(groupName(p, r.id))} only</option>`).join('')}</select></label>` : ''}${action('shape', 'PHS shapefile (.zip)', 'polygon')}${action('kml', 'Google Earth (.kml)', 'globe')}${action('geo', 'GeoJSON (.geojson)', 'download')}${action('preview', 'Preview or copy KML', 'doc')}` : `<p>${esc(state)}</p>`}
     <hr><h3>Document</h3>
     ${search?.pending ? `<p class="warning">This document uses ${search.scope}. Close Export to apply the new search distance.</p>` : ''}
     ${trackingControl(p)}
@@ -1046,6 +1194,7 @@ function exportMenu() {
   );
 }
 async function output(key, proceed = false) {
+  const only = modal.open ? $('#exportGroup')?.value : '';
   modal.close();
   if (key === 'saveTemplate') {
     const sections = p.doc.sections.map(({ heading, kind, text }) => ({ heading, kind, text }));
@@ -1062,16 +1211,24 @@ async function output(key, proceed = false) {
   if (stale) figure();
   if (['kml', 'shape', 'geo', 'preview'].includes(key)) {
     if (!result) throw Error(state);
-    const name = (p.sample ? 'Sample - ' : '') + p.name + ' Review area';
+    const all = result.parts.map((r) => ({
+      name: grouped() ? groupName(p, r.id) : '',
+      ringWgs84: r.ringWgs84,
+      stats: { ...r, bufferDisplay: formatDistance(r.effectiveBufferMeters, p.units) },
+    }));
+    const one = all[only || 0];
+    const single = only || all.length < 2;
+    const name =
+      (p.sample ? 'Sample - ' : '') + p.name + ' Review area' + (only ? ' - ' + one.name : '');
     const args = {
       name,
-      ringWgs84: result.ringWgs84,
       description: p.file,
-      stats: { ...result, bufferDisplay: formatDistance(result.effectiveBufferMeters, p.units) },
+      parts: single ? [{ ...one, name }] : all,
     };
-    if (key === 'shape') download(generateShapefileZip(args).bytes, 'zip', 'application/zip');
-    if (key === 'geo') download(generateGeoJson(args), 'geojson', 'application/geo+json');
-    if (key === 'kml') download(generateKml(args), 'kml', 'application/vnd.google-earth.kml+xml');
+    const file = (ext) => fileName(ext, only ? p.name + ' ' + one.name : p.name);
+    if (key === 'shape') download(generateShapefileZip(args).bytes, 'zip', 'application/zip', file('zip'));
+    if (key === 'geo') download(generateGeoJson(args), 'geojson', 'application/geo+json', file('geojson'));
+    if (key === 'kml') download(generateKml(args), 'kml', 'application/vnd.google-earth.kml+xml', file('kml'));
     if (key === 'preview')
       dialog(
         'Review area KML',
@@ -1224,11 +1381,12 @@ function docs() {
   <button class="outline" data-act="section">${icon('plus')}Add section</button>`
   );
 }
-function featureInfo(feature, meters) {
+function featureInfo(feature, meters, i) {
+  const groups = groupsAt(p, result, i, feature);
   const fields = Object.entries(feature.attributes || {}).filter(
     ([, v]) => v != null && v !== '' && typeof v !== 'object',
   );
-  return `<details><summary>${esc(feature.name)} · ${meters === 0 ? 'Overlap' : formatDistance(meters, p.units)}</summary>
+  return `<details><summary>${esc(feature.name)} · ${meters === 0 ? 'Overlap' : formatDistance(meters, p.units)}${groups ? ' · ' + esc(groups) : ''}</summary>
     <dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') || 'No additional attributes'}</dl></details>`;
 }
 const btn = (attr, label, glyph, primary = false) =>
@@ -1344,14 +1502,14 @@ function screening() {
           count = focus.length + close.length;
         const portal = mapSites[l.kind];
         return `<section class="block">
-        <div class="line"><h2>${layerSwatch(l)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.ringWgs84, p.searchMeters) ? 'Check extent' : leftOut(l) ? 'Check source file' : 'No mapped match'}</strong></div>
-        <p class="fine">${esc(l.source)}</p><p class="${leftOut(l) || coverageWarning(l, result?.ringWgs84, p.searchMeters) ? 'warning' : ''}">${esc(summary(p, i, result, hits, near))}</p>
+        <div class="line"><h2>${layerSwatch(l)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.rings, p.searchMeters) ? 'Check extent' : leftOut(l) ? 'Check source file' : 'No mapped match'}</strong></div>
+        <p class="fine">${esc(l.source)}</p><p class="${leftOut(l) || coverageWarning(l, result?.rings, p.searchMeters) ? 'warning' : ''}">${esc(summary(p, i, result, hits, near))}</p>
         <div class="findings">${focus
           .slice(0, 30)
-          .map((f) => featureInfo(f, 0))
+          .map((f) => featureInfo(f, 0, i))
           .join('')}${close
           .slice(0, Math.max(0, 30 - focus.length))
-          .map(({ feature, meters }) => featureInfo(feature, meters))
+          .map(({ feature, meters }) => featureInfo(feature, meters, i))
           .join('')}</div>
         ${count > 30 ? '<p>First 30 shown. Export CSV to see every match.</p>' : ''}
         <p>${esc(followup[l.kind])} ${portal ? `<a target="_blank" rel="noreferrer" href="${portal[1]}">Open source ↗</a>` : ''}</p>
@@ -1385,7 +1543,7 @@ function drawWorkspace() {
       ? screening()
       : page === 'docs'
         ? docs()
-        : `<h1>Resources</h1><p>Government references for planning a review. Links open external sites without project parameters.</p><p>${lawChecked}</p>${Object.entries(
+        : `<h1>Resources</h1><p>Government references for planning a review. Links open external sites without project parameters.</p><p>${lawChecked}</p><details class="sources"><summary>Downloadable layers and where they come from</summary>${sourcesHtml()}</details>${Object.entries(
             resources,
           )
             .map(
@@ -1600,6 +1758,68 @@ async function act(id) {
       break;
     case 'features':
       filters();
+      break;
+    case 'sources':
+      dialog('Where this data comes from', sourcesHtml());
+      break;
+    case 'autoGroup':
+      applyAutoGroups();
+      break;
+    case 'group':
+      editGroup(arg);
+      break;
+    case 'groupTool':
+    case 'pickGroup':
+      if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
+      modal.close();
+      navigate('map');
+      if (!p.sites) {
+        p.sites = true;
+        changed('change visible layers');
+        render();
+      }
+      setTool('group');
+      if (key === 'pickGroup') {
+        const known = p.groups.map((g) => g.id);
+        const ids = arg ? [arg] : [...new Set(p.features.map((f) => f.group))].filter((g) => !known.includes(g));
+        for (const g of ids) pickGroup(p.features, included, g).forEach((k) => picked.add(k));
+        showPicked();
+      }
+      break;
+    case 'zoomGroup': {
+      const ring = result?.parts.find((r) => r.id === arg)?.ringWgs84;
+      if (!ring) throw Error('This group has no outline yet. Include its features in Filter project features.');
+      modal.close();
+      const [xs, ys] = [0, 1].map((i) => ring.map((c) => c[i]));
+      map.showBox([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], 0.68);
+      break;
+    }
+    case 'newGroup':
+      movePicked();
+      break;
+    case 'chooseGroup':
+      dialog(
+        'Move to group',
+        p.groups.map((g) => action('moveTo:' + g.id, g.name, 'polygon')).join('') +
+          action('newGroup', 'New group', 'plus'),
+      );
+      break;
+    case 'moveTo':
+      movePicked(arg);
+      break;
+    case 'clearPicked':
+      picked.clear();
+      showPicked();
+      break;
+    case 'endGroups':
+      setTool('pan');
+      break;
+    case 'oneOutline':
+      p.groups = [];
+      groupCount = null;
+      changed('use one outline');
+      notify('The site has one outline again.', true);
+      compute();
       break;
     case 'point': {
       const f = p.features[i];
@@ -1823,7 +2043,8 @@ document.addEventListener('click', (e) => {
   else if (d.tab) {
     tab = d.tab;
     inspector();
-  } else if (d.tool) setTool(d.tool);
+  } else if (d.tool === 'group') act('groupTool').catch((e) => notify(e.message));
+  else if (d.tool) setTool(d.tool);
   else if (d.act || b.id)
     act(d.act || b.id).catch((e) => dialog('Action unavailable', `<p>${esc(e.message)}</p>`));
 });
@@ -1881,7 +2102,7 @@ document.addEventListener('change', ({ target: t }) => {
     settling = false;
     letGo();
   });
-  if (['ghost', 'labels', 'excluded', 'names'].includes(key)) render();
+  if (['ghost', 'labels', 'excluded', 'names', 'groupNames'].includes(key)) render();
   else compute(false, geometry);
 });
 document.addEventListener('pointerdown', (e) => (pressing = !!e.target.closest('button,a')), true);
@@ -1901,6 +2122,10 @@ const textField = (el) => el.matches?.('textarea,input:not([type=checkbox])');
 document.addEventListener('keydown', (e) => {
   const open = document.querySelector('dialog[open]');
   if (e.key === 'Escape' && !open) setTool('pan');
+  if (e.key === 'Enter' && e.target.id === 'groupCount') {
+    e.preventDefault();
+    if (!e.repeat) applyAutoGroups();
+  }
   if (e.key === 'Enter' && e.target.id === 'searchDistance') {
     e.preventDefault();
     if (!e.repeat) $('[data-act=distance]').click();

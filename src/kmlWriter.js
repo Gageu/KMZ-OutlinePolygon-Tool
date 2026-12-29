@@ -76,22 +76,10 @@ export function generateKml({
   description = '',
   ringWgs84,
   stats = null,
+  parts = [{ name, ringWgs84, stats }],
 }) {
-  const closedRing = normalizeClosedCcwRing(ringWgs84);
-  const coordLines = closedRing
-    .map(([lon, lat]) => `              ${lon.toFixed(7)},${lat.toFixed(7)},0`)
-    .join('\n');
-
-  const descParts = [];
-  if (description) descParts.push(description);
-  if (stats) {
-    const acres = (stats.areaSqMeters / 4046.8564224).toFixed(2);
-    const hectares = (stats.areaSqMeters / 10000).toFixed(2);
-    descParts.push(
-      `Vertices: ${closedRing.length - 1} | Area: ${acres} ac (${hectares} ha) | Buffer: ${stats.bufferDisplay || '0 m'}`
-    );
-  }
-  const fullDesc = descParts.join('\n');
+  const marks = parts.map((part) => placemark(part, description));
+  const fullDesc = parts.length > 1 ? description : marks[0].desc;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
@@ -109,7 +97,31 @@ export function generateKml({
         <outline>1</outline>
       </PolyStyle>
     </Style>
-    <Placemark>
+${marks.map((m) => m.xml).join('\n')}
+  </Document>
+</kml>
+`;
+}
+
+// One polygon. A site with groups has one for each.
+function placemark({ name, ringWgs84, stats }, description) {
+  const closedRing = normalizeClosedCcwRing(ringWgs84);
+  const coordLines = closedRing
+    .map(([lon, lat]) => `              ${lon.toFixed(7)},${lat.toFixed(7)},0`)
+    .join('\n');
+
+  const descParts = [];
+  if (description) descParts.push(description);
+  if (stats) {
+    const acres = (stats.areaSqMeters / 4046.8564224).toFixed(2);
+    const hectares = (stats.areaSqMeters / 10000).toFixed(2);
+    descParts.push(
+      `Vertices: ${closedRing.length - 1} | Area: ${acres} ac (${hectares} ha) | Buffer: ${stats.bufferDisplay || '0 m'}`
+    );
+  }
+  const fullDesc = descParts.join('\n');
+
+  const xml = `    <Placemark>
       <name>${escapeXml(name)}</name>
       <description>${escapeXml(fullDesc)}</description>
       <styleUrl>#boundingPolygonStyle</styleUrl>
@@ -124,10 +136,8 @@ ${coordLines}
           </LinearRing>
         </outerBoundaryIs>
       </Polygon>
-    </Placemark>
-  </Document>
-</kml>
-`;
+    </Placemark>`;
+  return { desc: fullDesc, xml };
 }
 
 /**
@@ -138,12 +148,13 @@ export function generateGeoJson({
   name = 'Project Site Bounding Polygon',
   ringWgs84,
   stats = null,
+  parts = [{ name, ringWgs84, stats }],
 }) {
-  const closedRing = normalizeClosedCcwRing(ringWgs84);
   const featureCollection = {
     type: 'FeatureCollection',
-    features: [
-      {
+    features: parts.map(({ name, ringWgs84, stats }) => {
+      const closedRing = normalizeClosedCcwRing(ringWgs84);
+      return {
         type: 'Feature',
         properties: {
           name,
@@ -157,8 +168,8 @@ export function generateGeoJson({
           type: 'Polygon',
           coordinates: [closedRing],
         },
-      },
-    ],
+      };
+    }),
   };
   return JSON.stringify(featureCollection, null, 2);
 }

@@ -1104,3 +1104,123 @@ input[type='color'] {
   margin: 14px 0 6px;
   flex-wrap: wrap;
 }
+
+/* Site groups */
+#groupBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 9px 21px;
+  border-bottom: 1px solid #cfe0d9;
+  background: #eff6f3;
+}
+#groupBar p {
+  flex: 1 1 260px;
+  margin: 0;
+  white-space: normal;
+}
+#groupBar strong {
+  display: inline-block;
+  min-width: 68px;
+  color: #202e32;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+#groupBar .actions {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.groupCount {
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+}
+.groupCount label {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.groupCount button {
+  min-height: 39px;
+}
+.groups {
+  list-style: none;
+  margin: 0 -4px 14px;
+  padding: 0;
+}
+.groups button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 6px 7px;
+  text-align: left;
+  white-space: normal;
+}
+.groups span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.groups small {
+  flex-shrink: 0;
+  max-width: 60%;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.groups svg {
+  width: 15px;
+  color: var(--muted);
+}
+/* Data sources */
+.origin {
+  padding: 11px 13px;
+  border-radius: 6px;
+  background: #f3f6f5;
+}
+.origin p {
+  margin: 0 0 4px;
+  color: #46575c;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: normal;
+}
+.origin b {
+  color: #202e32;
+  font-weight: 600;
+}
+.origin .host {
+  overflow-wrap: anywhere;
+}
+.origin .links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 7px 0 0;
+}
+.menu small {
+  display: block;
+  margin-top: 1px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.source {
+  margin: 20px 0;
+}
+.source h3 {
+  margin: 0 0 8px;
+}
+#workspace .sources {
+  margin: 18px 0;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+.sources summary {
+  font-weight: 600;
+  cursor: pointer;
+}

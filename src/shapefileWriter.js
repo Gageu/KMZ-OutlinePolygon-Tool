@@ -170,9 +170,9 @@ function writeFixedAscii(buf, offset, length, value, alignRight = false) {
 }
 
 /**
- * Build a valid dBASE III (.dbf) table with 1 record and 4 clean uppercase fields.
+ * Build a valid dBASE III (.dbf) table with one record per polygon and 4 clean uppercase fields.
  */
-function buildDbf({ name, vertexCount, areaSqMeters }) {
+function buildDbf(records) {
   const fields = [
     { name: 'NAME', type: 'C', len: 80, dec: 0 },
     { name: 'VERTICES', type: 'N', len: 10, dec: 0 },
@@ -182,7 +182,7 @@ function buildDbf({ name, vertexCount, areaSqMeters }) {
 
   const headerBytes = 32 + fields.length * 32 + 1; // 161
   const recordBytes = 1 + fields.reduce((acc, f) => acc + f.len, 0); // 121
-  const totalBytes = headerBytes + recordBytes + 1; // 283
+  const totalBytes = headerBytes + records.length * recordBytes + 1; // 283 for one record
 
   const buf = new Uint8Array(totalBytes);
   const view = new DataView(buf.buffer);
@@ -192,7 +192,7 @@ function buildDbf({ name, vertexCount, areaSqMeters }) {
   buf[1] = Math.max(0, now.getFullYear() - 1900) & 0xff;
   buf[2] = now.getMonth() + 1;
   buf[3] = now.getDate();
-  view.setUint32(4, 1, true); // 1 record
+  view.setUint32(4, records.length, true);
   view.setUint16(8, headerBytes, true);
   view.setUint16(10, recordBytes, true);
 
@@ -208,21 +208,22 @@ function buildDbf({ name, vertexCount, areaSqMeters }) {
   }
   buf[headerBytes - 1] = 0x0d; // Header terminator
 
-  // Record 1
   let recPos = headerBytes;
-  buf[recPos++] = 0x20; // Active record marker
+  for (const { name, vertexCount, areaSqMeters } of records) {
+    buf[recPos++] = 0x20; // Active record marker
 
-  const safeAreaSqm = Number.isFinite(areaSqMeters) ? areaSqMeters : 0;
-  const areaAcres = safeAreaSqm / SQ_METERS_PER_ACRE;
+    const safeAreaSqm = Number.isFinite(areaSqMeters) ? areaSqMeters : 0;
+    const areaAcres = safeAreaSqm / SQ_METERS_PER_ACRE;
 
-  writeFixedAscii(buf, recPos, 80, name, false);
-  recPos += 80;
-  writeFixedAscii(buf, recPos, 10, String(vertexCount), true);
-  recPos += 10;
-  writeFixedAscii(buf, recPos, 14, areaAcres.toFixed(4), true);
-  recPos += 14;
-  writeFixedAscii(buf, recPos, 16, safeAreaSqm.toFixed(2), true);
-  recPos += 16;
+    writeFixedAscii(buf, recPos, 80, name, false);
+    recPos += 80;
+    writeFixedAscii(buf, recPos, 10, String(vertexCount), true);
+    recPos += 10;
+    writeFixedAscii(buf, recPos, 14, areaAcres.toFixed(4), true);
+    recPos += 14;
+    writeFixedAscii(buf, recPos, 16, safeAreaSqm.toFixed(2), true);
+    recPos += 16;
+  }
 
   buf[recPos] = 0x1a; // EOF marker
   return buf;
@@ -232,32 +233,32 @@ function buildDbf({ name, vertexCount, areaSqMeters }) {
  * Generate a complete zipped ESRI Polygon Shapefile (.shp, .shx, .dbf, .prj)
  * in WGS84 (EPSG:4326) with clockwise exterior ring winding per ESRI Shapefile spec.
  *
- * @param {{ name?: string, ringWgs84: Array<[number, number]>, stats?: { areaSqMeters?: number } }} opts
+ * Pass `parts` to write one record for each site group.
+ *
+ * @param {{ name?: string, ringWgs84?: Array<[number, number]>, stats?: { areaSqMeters?: number }, parts?: Array<{ name: string, ringWgs84: Array<[number, number]>, stats?: { areaSqMeters?: number } }> }} opts
  * @returns {{ bytes: Uint8Array, baseName: string, fileName: string }}
  */
 export function generateShapefileZip({
   name = 'Project Site Bounding Polygon',
   ringWgs84,
   stats = null,
+  parts = [{ name, ringWgs84, stats }],
 }) {
   // Normalize to closed CCW first, then reverse to closed CW per ESRI Shapefile Polygon spec
-  const ccwRing = normalizeClosedCcwRing(ringWgs84);
-  const cwRing = [...ccwRing].reverse();
-
-  let xmin = Infinity;
-  let ymin = Infinity;
-  let xmax = -Infinity;
-  let ymax = -Infinity;
-  for (const [lon, lat] of cwRing) {
-    if (lon < xmin) xmin = lon;
-    if (lon > xmax) xmax = lon;
-    if (lat < ymin) ymin = lat;
-    if (lat > ymax) ymax = lat;
-  }
-
-  const numPoints = cwRing.length;
-  const contentBytes = 48 + numPoints * 16;
-  const shpBytesLen = 100 + 8 + contentBytes;
+  const records = parts.map((part) => {
+    const ring = normalizeClosedCcwRing(part.ringWgs84).reverse();
+    const xs = ring.map((c) => c[0]);
+    const ys = ring.map((c) => c[1]);
+    return {
+      ...part,
+      ring,
+      box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
+      contentBytes: 48 + ring.length * 16,
+    };
+  });
+  const [xmin, ymin] = [0, 1].map((i) => Math.min(...records.map((r) => r.box[i])));
+  const [xmax, ymax] = [2, 3].map((i) => Math.max(...records.map((r) => r.box[i])));
+  const shpBytesLen = 100 + records.reduce((n, r) => n + 8 + r.contentBytes, 0);
   const shp = new Uint8Array(shpBytesLen);
   const sv = new DataView(shp.buffer);
 
@@ -271,40 +272,41 @@ export function generateShapefileZip({
   sv.setFloat64(52, xmax, true);
   sv.setFloat64(60, ymax, true);
 
-  // Record 1 Header (8 bytes at offset 100)
-  sv.setInt32(100, 1, false); // Record number 1 (big-endian)
-  sv.setInt32(104, contentBytes / 2, false); // Content length in 16-bit words (big-endian)
-
-  // Record 1 Content (at offset 108)
-  sv.setInt32(108, 5, true); // Shape Type = Polygon
-  sv.setFloat64(112, xmin, true);
-  sv.setFloat64(120, ymin, true);
-  sv.setFloat64(128, xmax, true);
-  sv.setFloat64(136, ymax, true);
-  sv.setInt32(144, 1, true); // NumParts = 1
-  sv.setInt32(148, numPoints, true); // NumPoints
-  sv.setInt32(152, 0, true); // Parts[0] = 0
-
-  let ptPos = 156;
-  for (const [lon, lat] of cwRing) {
-    sv.setFloat64(ptPos, lon, true);
-    sv.setFloat64(ptPos + 8, lat, true);
-    ptPos += 16;
-  }
-
-  // .shx Index File (100-byte header + 8-byte single record = 108 bytes)
-  const shx = new Uint8Array(108);
+  // .shx Index File: 100-byte header, then 8 bytes for each record
+  const shxBytesLen = 100 + records.length * 8;
+  const shx = new Uint8Array(shxBytesLen);
   shx.set(shp.subarray(0, 100), 0);
   const xv = new DataView(shx.buffer);
-  xv.setInt32(24, 54, false); // 108 / 2 = 54 words
-  xv.setInt32(100, 50, false); // Record 1 starts at byte 100 = word 50
-  xv.setInt32(104, contentBytes / 2, false);
+  xv.setInt32(24, shxBytesLen / 2, false);
 
-  const dbf = buildDbf({
-    name,
-    vertexCount: numPoints - 1,
-    areaSqMeters: stats?.areaSqMeters ?? 0,
+  let at = 100;
+  records.forEach(({ ring, box, contentBytes }, i) => {
+    xv.setInt32(100 + i * 8, at / 2, false); // Record offset in 16-bit words
+    xv.setInt32(104 + i * 8, contentBytes / 2, false);
+
+    // Record header (big-endian)
+    sv.setInt32(at, i + 1, false); // Record number
+    sv.setInt32(at + 4, contentBytes / 2, false); // Content length in 16-bit words
+
+    sv.setInt32(at + 8, 5, true); // Shape Type = Polygon
+    box.forEach((v, j) => sv.setFloat64(at + 12 + j * 8, v, true));
+    sv.setInt32(at + 44, 1, true); // NumParts = 1
+    sv.setInt32(at + 48, ring.length, true); // NumPoints
+    sv.setInt32(at + 52, 0, true); // Parts[0] = 0
+    ring.forEach(([lon, lat], j) => {
+      sv.setFloat64(at + 56 + j * 16, lon, true);
+      sv.setFloat64(at + 64 + j * 16, lat, true);
+    });
+    at += 8 + contentBytes;
   });
+
+  const dbf = buildDbf(
+    records.map((r) => ({
+      name: r.name,
+      vertexCount: r.ring.length - 1,
+      areaSqMeters: r.stats?.areaSqMeters ?? 0,
+    })),
+  );
 
   const prj = new TextEncoder().encode(WGS84_PRJ);
   const baseName = sanitizeShapefileBaseName(name);
