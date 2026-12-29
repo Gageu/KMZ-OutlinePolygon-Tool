@@ -103,12 +103,20 @@ ${marks.map((m) => m.xml).join('\n')}
 `;
 }
 
+// Closed rings repeat their first vertex.
+export const vertexCount = (rings) => rings.reduce((n, ring) => n + ring.length - 1, 0);
+
 // One polygon. A site with groups has one for each.
-function placemark({ name, ringWgs84, stats }, description) {
+function placemark({ name, ringWgs84, holesWgs84 = [], stats }, description) {
   const closedRing = normalizeClosedCcwRing(ringWgs84);
-  const coordLines = closedRing
-    .map(([lon, lat]) => `              ${lon.toFixed(7)},${lat.toFixed(7)},0`)
-    .join('\n');
+  const holes = holesWgs84.map((ring) => normalizeClosedCcwRing(ring).reverse());
+  const boundary = (tag, ring) => `        <${tag}>
+          <LinearRing>
+            <coordinates>
+${ring.map(([lon, lat]) => `              ${lon.toFixed(7)},${lat.toFixed(7)},0`).join('\n')}
+            </coordinates>
+          </LinearRing>
+        </${tag}>`;
 
   const descParts = [];
   if (description) descParts.push(description);
@@ -116,7 +124,7 @@ function placemark({ name, ringWgs84, stats }, description) {
     const acres = (stats.areaSqMeters / 4046.8564224).toFixed(2);
     const hectares = (stats.areaSqMeters / 10000).toFixed(2);
     descParts.push(
-      `Vertices: ${closedRing.length - 1} | Area: ${acres} ac (${hectares} ha) | Buffer: ${stats.bufferDisplay || '0 m'}`
+      `Vertices: ${vertexCount([closedRing, ...holes])} | Area: ${acres} ac (${hectares} ha) | Buffer: ${stats.bufferDisplay || '0 m'}`
     );
   }
   const fullDesc = descParts.join('\n');
@@ -128,13 +136,7 @@ function placemark({ name, ringWgs84, stats }, description) {
       <Polygon>
         <tessellate>1</tessellate>
         <altitudeMode>clampToGround</altitudeMode>
-        <outerBoundaryIs>
-          <LinearRing>
-            <coordinates>
-${coordLines}
-            </coordinates>
-          </LinearRing>
-        </outerBoundaryIs>
+${[boundary('outerBoundaryIs', closedRing), ...holes.map((ring) => boundary('innerBoundaryIs', ring))].join('\n')}
       </Polygon>
     </Placemark>`;
   return { desc: fullDesc, xml };
@@ -152,13 +154,16 @@ export function generateGeoJson({
 }) {
   const featureCollection = {
     type: 'FeatureCollection',
-    features: parts.map(({ name, ringWgs84, stats }) => {
-      const closedRing = normalizeClosedCcwRing(ringWgs84);
+    features: parts.map(({ name, ringWgs84, holesWgs84 = [], stats }) => {
+      const rings = [
+        normalizeClosedCcwRing(ringWgs84),
+        ...holesWgs84.map((ring) => normalizeClosedCcwRing(ring).reverse()),
+      ];
       return {
         type: 'Feature',
         properties: {
           name,
-          vertexCount: closedRing.length - 1,
+          vertexCount: vertexCount(rings),
           areaSqMeters: stats ? Math.round(stats.areaSqMeters * 100) / 100 : undefined,
           perimeterMeters: stats
             ? Math.round(stats.perimeterMeters * 100) / 100
@@ -166,7 +171,7 @@ export function generateGeoJson({
         },
         geometry: {
           type: 'Polygon',
-          coordinates: [closedRing],
+          coordinates: rings,
         },
       };
     }),

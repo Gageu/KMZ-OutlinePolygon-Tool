@@ -4,7 +4,7 @@ export { services };
 import { csvData, gpxData, shapes } from './gis.js';
 import { decodeXml, extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
 import { LocalProjection, ringList } from './geo.js';
-import { pointInPolygon, segmentToSegmentDistSq, pointToSegmentDistSq } from './geometry.js';
+import { SpatialIndex, buildPolyYSlabIndex, pointInPolyFast, pointInPolygon } from './geometry.js';
 
 export const colors = {
   wetland: '#008b86',
@@ -281,9 +281,10 @@ export function screen(ring, layers) {
 // All distances are from the verified query polygon, including its interior.
 // Reject distant edges using an expanded local envelope before exact checks.
 // With several rings, a feature counts once at its shortest distance. `where`
-// lists the rings behind each match.
-export function assess(rings, layers, radius) {
-  const rows = ringList(rings).map((ring) => assessRing(ring, layers, radius));
+// lists the rings behind each match. `holes` lists the hollow areas of each
+// ring, and `inner` the features that lie entirely inside them.
+export function assess(rings, layers, radius, holes = []) {
+  const rows = ringList(rings).map((ring, i) => assessRing(ring, layers, radius, holes[i]));
   if (rows.length < 2) return rows[0] || [];
   return layers.map((layer, i) => {
     const hits = [],
@@ -301,14 +302,23 @@ export function assess(rings, layers, radius) {
       else continue;
       where.set(feature, overlap.length ? overlap : close);
     }
-    return { hits, near: near.sort((a, b) => a.meters - b.meters), where };
+    const enclosed = new Set(rows.flatMap((r) => r[i].inner));
+    const inner = layer.features.filter((f) => enclosed.has(f) && !hits.includes(f));
+    return { hits, near: near.sort((a, b) => a.meters - b.meters), where, inner };
   });
 }
-function assessRing(ring, layers, radius) {
+// Closer than this counts as contact. Coordinates carry far less precision.
+const touch = 1e-6;
+function assessRing(ring, layers, radius, hollows = []) {
   const plane = new LocalProjection(ring);
   const project = ([x, y]) => plane.toLocal(x, y);
   const area = ring.map(project);
-  const edges = area.map((a, i) => [a, area[(i + 1) % area.length]]);
+  const open = hollows.map((h) => h.map(project));
+  const edges = [area, ...open].flatMap((r) => r.map((a, i) => [a, r[(i + 1) % r.length]]));
+  const index = new SpatialIndex(edges, []);
+  const shell = buildPolyYSlabIndex(area),
+    gaps = open.map(buildPolyYSlabIndex);
+  const inOpen = (p) => gaps.some((h) => pointInPolyFast(p.x, p.y, h) === 'inside');
   const xs = area.map((p) => p.x),
     ys = area.map((p) => p.y);
   const w = Math.min(...xs) - radius,
@@ -319,11 +329,11 @@ function assessRing(ring, layers, radius) {
     let best = Infinity;
     function visit(p) {
       if (p.x < w || p.x > e || p.y < s || p.y > n) return;
-      if (pointInPolygon(p, area) !== 'outside') {
+      if (pointInPolyFast(p.x, p.y, shell) !== 'outside' && !inOpen(p)) {
         best = 0;
         return;
       }
-      if (radius) for (const [a, b] of edges) best = Math.min(best, pointToSegmentDistSq(p, a, b));
+      if (radius) measure(p, p);
     }
     function segment(a, b) {
       if (
@@ -333,10 +343,14 @@ function assessRing(ring, layers, radius) {
         Math.max(a.y, b.y) < s
       )
         return;
-      for (const [c, d] of edges) {
-        best = Math.min(best, segmentToSegmentDistSq(a, b, c, d));
-        if (!best) return;
-      }
+      measure(a, b);
+    }
+    // Only sides within reach need an exact distance.
+    function measure(a, b) {
+      const reach = Math.min(best, radius);
+      if (index.isSegmentClear(a, b, Math.max(reach, touch))) return;
+      const d = index.minDistToSegment(a, b);
+      best = Math.min(best, d < touch ? 0 : d);
     }
     for (const p of f.points) visit(project(p));
     for (const [i, path] of f.polylines.entries()) {
@@ -356,17 +370,23 @@ function assessRing(ring, layers, radius) {
       )
         return 0;
     }
-    return Math.sqrt(best);
+    return best;
   }
   return layers.map((layer) => {
     const hits = [],
-      near = [];
+      near = [],
+      inner = [];
     for (const feature of layer.features) {
       const meters = distance(feature);
-      if (meters === 0) hits.push(feature);
-      else if (meters <= radius) near.push({ feature, meters });
+      if (meters === 0) {
+        hits.push(feature);
+        continue;
+      }
+      if (meters <= radius) near.push({ feature, meters });
+      if (open.length && [...feature.points, ...feature.polylines.map((path) => path[0])].some((c) => inOpen(project(c))))
+        inner.push(feature);
     }
-    return { hits, near: near.sort((a, b) => a.meters - b.meters) };
+    return { hits, near: near.sort((a, b) => a.meters - b.meters), inner };
   });
 }
 

@@ -118,8 +118,20 @@ export function compile(p, result, hits, near = []) {
     result?.parts?.length > 1
       ? `The site has ${result.parts.length} separate outlines. Area and perimeter are totals.${result.overlaps.length ? ' Some outlines overlap, so the total area counts shared land more than once.' : ''} `
       : '';
+  const [least, most] = result
+    ? [result.leastBufferMeters ?? result.effectiveBufferMeters, result.effectiveBufferMeters].map((m) =>
+        formatDistance(m, p.units),
+      )
+    : [];
+  const buffer = least === most ? most : `${least} to ${most}`;
+  const hollows = result?.hollowSqMeters
+    ? `Hollow areas that site features enclose, ${formatArea(result.hollowSqMeters, p.units).primary} in total, are left out of the review area. `
+    : '';
+  const thinned = result?.slackMeters
+    ? `Site lines were simplified by up to ${formatDistance(result.slackMeters, p.units)} to draw the outline, and the buffer was checked against the original lines. `
+    : '';
   const method = result
-    ? `${p.mode === 'convex' ? 'Convex' : 'Tight'} fit · ${formatDistance(result.effectiveBufferMeters, p.units)} effective buffer. ${groups}All reference layers screened, including hidden layers. A map match does not establish an impact. No match cannot establish absence.`
+    ? `${p.mode === 'convex' ? 'Convex' : 'Tight'} fit · ${buffer} effective buffer. ${groups}${hollows}${thinned}All reference layers screened, including hidden layers. A map match does not establish an impact. No match cannot establish absence.`
     : 'No verified boundary. Screening unavailable.';
   const auto = {
     results: result && !p.layers.length ? method + '\nNo reference layers loaded.' : method,

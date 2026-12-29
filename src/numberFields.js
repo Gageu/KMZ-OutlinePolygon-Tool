@@ -56,8 +56,12 @@ export function validateBoundary(input) {
   const valid = input.value !== '' && input.validity.valid;
   input.setAttribute('aria-invalid', String(!valid));
   const unit = input.dataset.unit;
+  if (key === 'hollowMin') {
+    message.textContent = valid ? '' : `Enter a size above 0 ${unit}. The map still uses ${input.defaultValue} ${unit}.`;
+    return valid;
+  }
   const range = key === 'vertices'
-    ? 'Enter a whole number from 3 to 1,000 for Max vertices.'
+    ? `Enter a whole number from 3 to ${number(+input.max)} for Max vertices.`
     : `Enter a buffer from 0 to ${number(+input.max)} ${unit}.`;
   const applied = key === 'vertices' ? `a limit of ${input.defaultValue}` : `${input.defaultValue} ${unit}`;
   message.textContent = valid ? '' : `${range} The map still uses ${applied}.`;

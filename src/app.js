@@ -2,7 +2,7 @@ import { setupStart, guide } from './start.js';
 import { MapCanvas } from './mapCanvas.js';
 import { reportFrame, readImage, decodeImages } from './frames.js';
 let images = {};
-import { formatArea, formatDistance, LocalProjection, METERS_PER_FOOT } from './geo.js';
+import { formatArea, formatDistance, LocalProjection, METERS_PER_FOOT, SQ_METERS_PER_ACRE } from './geo.js';
 import {
   GroupedSession,
   autoGroup,
@@ -16,7 +16,11 @@ import {
   pickInside,
   pickedFeatures,
   ungrouped,
+  outlineSettings,
+  splitAtGaps,
 } from './groups.js';
+import { outlineOnly } from './contacts.js';
+import { MAX_VERTICES } from './polygonOptimizer.js';
 import { generateShapefileZip } from './shapefileWriter.js';
 import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { SAMPLES } from './samples.js';
@@ -42,13 +46,13 @@ import { areaPicker } from './areaPicker.js';
 import { envelope, usa } from './overview.js';
 import { reviewUI } from './reviewUI.js';
 import { paths } from './workflows.js';
-import { groupsAt, screeningLog, summary } from './evidence.js';
+import { groupsAt, outlineGap, screeningLog, summary } from './evidence.js';
 import { parseCoordinates } from './gis.js';
 import { createProject, readProject, selected, onWorld } from './project.js';
 import { renderSheet, snapshot, formats } from './figure.js';
 import { resources, followup, lawChecked } from './resources.js';
 import { compile, draft, wordFile, kinds, validateTemplate } from './documents.js';
-import { History, sameBoundary } from './history.js';
+import { History, sameBoundary, clearLayers } from './history.js';
 import { keepFocus, remember } from './focus.js';
 import { searchControls, searchState, updateSearch, validateBoundary } from './numberFields.js';
 import { citationLinks, draftChecks, trackingControl } from './draftChecks.js';
@@ -86,7 +90,15 @@ let p,
   picking = false,
   // Pieces picked with the group tool, and the number typed for automatic groups.
   picked = new Set(),
-  groupCount = null;
+  groupCount = null,
+  // In meters, so a change of units keeps the distance.
+  groupGap = null,
+  // Outlines for the current settings. A large site gets a quick one, then a
+  // precise one that is still `refining` when the quick one appears.
+  outlines = {},
+  refining = false,
+  // Features the current outlines were asked to stay off.
+  kept = [];
 const history = new History();
 const modifier = /Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 const map = new MapCanvas($('#viewport'), {
@@ -232,7 +244,7 @@ const reviews = reviewUI({
   refresh: workspace,
   work,
   side: panel,
-  getData: () => ({ p, hits, near, result }),
+  getData: () => ({ p, hits, near, result, waiting: unsettled() }),
   changed,
   intro: () => reviewGuide(),
 });
@@ -249,6 +261,7 @@ function loadProject(data, art = {}) {
   waiting.length = 0;
   hiddenGuides.clear();
   groupCount = null;
+  groupGap = null;
   history.reset(p, images);
   showHistory();
   setTool('pan');
@@ -265,16 +278,27 @@ let revision = 0;
 const calculating = 'Calculating boundary…';
 const waiting = [];
 // Exports wait for the current settings instead of using an outdated boundary.
+// The outline that screening and exports should use is still on its way.
+const unsettled = () => state === calculating || (refining && p.precise);
 async function boundaryReady() {
-  if (state === calculating) await new Promise((resolve) => waiting.push(resolve));
+  if (unsettled()) await new Promise((resolve) => waiting.push(resolve));
 }
+const sameList = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const toKeepClear = () => clearLayers(p).flatMap((l) => l.features);
+const siteSets = () =>
+  groupSets(p.groups, p.features.filter(included))
+    .filter((s) => s.features.length)
+    .map(({ id, features }) => ({ id, features }));
 function compute(fit = false, reuse = false) {
   const requestId = ++revision;
-  if (!reuse) {
+  // A busy worker cannot take new settings until it finishes.
+  if (!reuse || refining || state === calculating) {
     worker?.terminate();
     worker = null;
   }
   result = null;
+  outlines = {};
+  refining = false;
   hits = [];
   near = [];
   const features = p.features.filter(included);
@@ -285,30 +309,44 @@ function compute(fit = false, reuse = false) {
     showPicked();
   }
   state = features.length ? calculating : 'Select or add site geometry';
+  const avoid = toKeepClear(),
+    moved = !sameList(avoid, kept);
+  kept = avoid;
   render();
-  if (!features.length) {
-    waiting.splice(0).forEach((resolve) => resolve());
-    return;
-  }
+  const settle = () => waiting.splice(0).forEach((resolve) => resolve());
+  if (!features.length) return settle();
   if (fit) map.fitToBounds();
-  const params = {
-    mode: p.mode,
-    targetK: p.vertices,
-    bufferMeters: p.buffer * (p.units === 'metric' ? 1 : METERS_PER_FOOT),
-  };
-  const sets = groupSets(p.groups, features)
-    .filter((s) => s.features.length)
-    .map(({ id, features }) => ({ id, features }));
-  const finish = (res, error) => {
-    state = error || (res?.verification.valid ? '' : 'Boundary verification failed');
-    if (!state) result = res;
-    waiting.splice(0).forEach((resolve) => resolve());
+  const sets = siteSets();
+  const own = Object.fromEntries(sets.map(({ id }) => [id, outlineSettings(p, id)]));
+  const finish = (res, error, quick = false) => {
+    const failed = error || (res.verification.valid ? '' : 'Boundary verification failed');
+    if (outlines.quick) {
+      // Keep the quick outline when the precise one fails or runs out of time.
+      refining = false;
+      if (failed || res.coarse) outlines.late = true;
+      else if (!kept.length && res.areaSqMeters >= outlines.quick.areaSqMeters) outlines.same = true;
+      else outlines.precise = res;
+      if (p.precise && outlines.precise) refresh();
+      else render();
+      return settle();
+    }
+    state = failed;
+    if (!failed) outlines[quick ? 'quick' : 'precise'] = res;
+    refining = quick && !failed;
     refresh();
+    if (!(refining && p.precise)) settle();
     if (fit) map.fitToBounds();
   };
+  // Without a worker this runs on the page, so stop at the quick outline.
   function fallback() {
     try {
-      finish(new GroupedSession(sets).compute(params));
+      const session = new GroupedSession(sets);
+      session.keepClear(avoid);
+      finish(session.compute({ quick: true }, own));
+      if (result && session.large && p.mode !== 'convex') {
+        outlines = { quick: result, late: true };
+        render();
+      }
     } catch (e) {
       finish(null, e.message);
     }
@@ -318,24 +356,37 @@ function compute(fit = false, reuse = false) {
     worker ??= new Worker(new URL('./optimizerWorker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (data.requestId !== revision) return;
-      if (data.type === 'result' || data.type === 'error') finish(data.result, data.message);
+      if (data.type === 'result' || data.type === 'error') finish(data.result, data.message, data.quick);
     };
     worker.onerror = () => {
       worker.terminate();
       worker = null;
-      fallback();
+      if (outlines.quick) finish(null, 'Precise outline unavailable');
+      else fallback();
     };
     if (initialize) worker.postMessage({ type: 'setFeatures', sets, requestId });
-    worker.postMessage({ type: 'compute', requestId, ...params });
+    if (initialize ? avoid.length : moved) worker.postMessage({ type: 'keepClear', features: avoid });
+    worker.postMessage({ type: 'compute', requestId, own });
   } catch {
     fallback();
   }
 }
 function refresh() {
-  const checks = assess(result?.rings, p.layers, p.searchMeters);
-  if (result) result.where = checks.map((c) => c.where);
+  // A layer that the outline stays off was added, changed or removed.
+  if (!sameList(toKeepClear(), kept)) return compute(false, true);
+  result = (p.precise && outlines.precise) || outlines.quick || outlines.precise || null;
+  const checks = assess(result?.rings, p.layers, p.searchMeters, result?.holes);
   hits = checks.map((c) => c.hits);
   near = checks.map((c) => c.near);
+  if (result) {
+    result.where = checks.map((c) => c.where);
+    result.inner = checks.map((c) => c.inner);
+    const sets = siteSets().map(({ id, features }) => ({
+      features,
+      buffer: result.parts.find((r) => r.id === id).effectiveBufferMeters,
+    }));
+    result.outlineOnly = outlineOnly(sets, hits);
+  }
   render();
 }
 function figure() {
@@ -349,6 +400,7 @@ function figure() {
     sites: p.sites,
     layers: p.layers,
     rings: result?.rings || [],
+    holes: result?.holes || [],
     ghosts: result?.parts.map((r) => r.convexRingWgs84) || [],
     ringNames: grouped() && p.groupNames ? result.parts.map((r) => groupName(p, r.id)) : [],
     showConvexGhost: p.ghost,
@@ -385,7 +437,7 @@ function render() {
   panel.style.setProperty('--site', p.figure.frame?.siteColor || '#143f71');
   $('#status').textContent =
     state ||
-    `${formatArea(result.areaSqMeters, p.units).primary}  ·  ${grouped() ? result.parts.length + ' outlines  ·  ' : ''}${result.verification.vertexCount} vertices`;
+    `${formatArea(result.areaSqMeters, p.units).primary}  ·  ${grouped() ? result.parts.length + ' outlines  ·  ' : ''}${result.verification.vertexCount} vertices${result === outlines.quick ? '  ·  quick outline' : ''}`;
   figure();
   mapGuide();
   inspector();
@@ -404,7 +456,9 @@ function mapGuide() {
         ? 'filter'
         : p.base === 'overview'
           ? 'basemap'
-          : '';
+          : outlines.quick && outlines.precise && !p.precise
+            ? 'precise'
+            : '';
   bar.hidden = !id || hiddenGuides.has(id);
   if (bar.hidden || bar.dataset.step === id) return;
   bar.dataset.step = id;
@@ -425,6 +479,11 @@ function mapGuide() {
       'The US overview is generalized and unsuitable for a site figure.',
       btn('data-act="areas"', 'Download map areas', 'download') +
         btn('data-act="base:grid"', 'Use coordinate grid', 'map'),
+    ],
+    precise: [
+      'The precise outline is ready',
+      'It uses more site detail than the quick one shown now.',
+      btn('data-act="usePrecise"', 'Use precise outline', 'check'),
     ],
   }[id];
   bar.innerHTML = `<p><strong>${title}</strong> ${text}</p><div class="actions">${actions}<button type="button" data-act="hideGuide" aria-label="Hide this tip">${icon('x')}</button></div>`;
@@ -451,6 +510,8 @@ function inspector() {
     el.value !== el.defaultValue
   ) {
     results.innerHTML = boundaryResult();
+    const list = panel.querySelector('.groups');
+    if (list) list.innerHTML = groupList();
     panel.querySelector('[data-act=shape]').disabled = !result;
     return;
   }
@@ -467,44 +528,119 @@ function inspector() {
 function boundaryResult() {
   if (!result) return `<p>${esc(state)}</p>`;
   const v = result.verification;
+  const area = (m) => formatArea(m, p.units).primary;
   const pairs = result.overlaps.map((ids) => ids.map((id) => groupName(p, id)).join(' and '));
-  return `<div class="stats"><strong>${icon('check')}Containment verified</strong>${grouped() ? `${result.parts.length} outlines, totals below<br>` : ''}${p.mode === 'concave' && result.usedConvexFallback ? 'Convex fallback<br>' : ''}
-    ${formatArea(result.areaSqMeters, p.units).primary} · ${v.vertexCount} vertices<br>Perimeter ${formatDistance(result.perimeterMeters, p.units)}<br>Clearance ${formatDistance(v.minClearance, p.units)}${result.savingsPercent > 0 ? '<br>' + result.savingsPercent.toFixed(1) + '% smaller than convex' : ''}</div>${pairs.length ? `<p class="warning">Outlines overlap: ${esc(pairs.join('; '))}. The total counts shared land more than once. Use a smaller buffer or fewer groups to separate them.</p>` : ''}`;
+  const lines = [
+    grouped() ? `${result.parts.length} outlines, totals below` : '',
+    p.mode === 'concave' && result.usedConvexFallback ? 'Convex fallback' : '',
+    `${area(result.areaSqMeters)} · ${v.vertexCount} vertices`,
+    result.hollowSqMeters ? `${area(result.hollowSqMeters)} of hollow areas left out` : '',
+    `Perimeter ${formatDistance(result.perimeterMeters, p.units)}`,
+    `Clearance ${formatDistance(v.minClearance, p.units)}`,
+    result.savingsPercent > 0 ? result.savingsPercent.toFixed(1) + '% smaller than convex' : '',
+  ];
+  return `<div class="stats"><strong>${icon('check')}Containment verified</strong>${lines.filter(Boolean).join('<br>')}</div>
+    ${outlineNote()}${reachNotes()}
+    ${pairs.length ? `<p class="warning">Outlines overlap: ${esc(pairs.join('; '))}. The total counts shared land more than once. Use a smaller buffer or fewer groups to separate them.</p>` : ''}`;
+}
+// Which of the two outlines a large site is using.
+function outlineNote() {
+  if (result.coarse)
+    return '<p class="warning">This site took too long to outline in detail, so this outline is coarse. Filter project features or split the site into groups for a closer fit.</p>';
+  if (!outlines.quick) return '';
+  const { precise } = outlines;
+  const text = result === precise
+    ? 'Screening and exports use the precise outline.'
+    : `Screening and exports use a quick outline of this large site. ${
+        precise
+          ? `The precise one is ready, at ${formatArea(precise.areaSqMeters, p.units).primary}.`
+          : refining
+            ? 'The precise one is being calculated in the background.'
+            : outlines.same
+              ? 'The precise one was no smaller, so the quick one stays in use.'
+              : 'This device could not finish the precise one.'
+      }`;
+  return `<p class="fine">${esc(text)}</p>${precise && !p.precise ? btn('data-act="usePrecise"', 'Use precise outline', 'check') : ''}
+    ${check('precise', 'Always use the precise outline', p.precise)}`;
+}
+// Overlaps that come from the drawn shape and not from the project itself.
+function reachNotes() {
+  const short = result.parts.filter((r) => r.clearVertices);
+  const notes = short.map((r) => {
+    const name = grouped() ? groupName(p, r.id) : 'The outline';
+    const n = r.clearVertices;
+    return `<p class="warning">${esc(name)} needs ${n} vertices to stay off the layers you chose.${n > MAX_VERTICES ? ` The limit is ${MAX_VERTICES}, so split it into smaller groups.` : ''}</p>
+      ${n > MAX_VERTICES ? '' : btn(`data-act="clearVertices:${r.id}"`, `Use ${n} vertices`)}`;
+  });
+  const reached = p.layers.filter((_, i) => result.outlineOnly?.[i]?.size);
+  const names = (list) => esc(list.map((l) => l.name).join(', '));
+  const open = reached.filter((l) => !l.clear);
+  if (p.mode === 'convex')
+    return reached.length
+      ? `<p class="warning">Only the drawn outline reaches some of ${names(reached)}. No project feature or its buffer comes that close. A convex hull cannot avoid them, so use the tight fit method.</p>`
+      : '';
+  if (open.length)
+    notes.push(`<p class="warning">Only the drawn outline reaches some of ${names(open)}. No project feature or its buffer comes that close.</p>
+      ${btn('data-act="keepClear"', 'Keep the outline off')}`);
+  // The precise outline often clears what the quick one reaches.
+  const way =
+    result === outlines.quick && (outlines.precise || refining)
+      ? `but this is the quick one. ${outlines.precise ? 'Try the precise outline.' : 'The precise one may stay clear.'}`
+      : `across an enclosed area or between separate features. ${
+          p.hollows ? 'Split the site at gaps.' : 'Leave out hollow areas, or split the site at gaps.'
+        }`;
+  if (!open.length && reached.length && !short.length)
+    notes.push(`<p class="warning">The outline still reaches some of ${names(reached)}, ${way}</p>`);
+  return notes.join('');
+}
+function groupList() {
+  if (!p.groups.length) return '';
+  return groupSets(p.groups, p.features)
+    .map(({ id, name, features, vertices, buffer, hollows }) => {
+      const part = result?.parts.find((r) => r.id === id);
+      const n = countPieces(features.filter(included));
+      const facts = [
+        `${n} ${n === 1 ? 'feature' : 'features'}${n ? '' : ' included'}`,
+        part && formatArea(part.areaSqMeters, p.units).primary,
+        part && `${part.verification.vertexCount} vertices`,
+        [vertices, buffer, hollows].some((v) => v !== undefined) && 'own settings',
+      ];
+      return `<li><button type="button" data-act="group:${id}" aria-label="Edit ${esc(name)}"><span>${esc(name)}
+        <small>${facts.filter(Boolean).join(' · ')}</small></span>${icon('edit')}</button></li>`;
+    })
+    .join('');
 }
 // Separate outlines for separate sites, made by distance or by hand.
 function groupPanel() {
   const count = countPieces(map.includedFeatures);
   const most = Math.min(maxGroups, count);
   const off = count < 2 ? 'disabled' : '';
-  const sets = groupSets(p.groups, p.features);
-  const list = p.groups.length
-    ? sets
-        .map(({ id, name, features }) => {
-          const part = result?.parts.find((r) => r.id === id);
-          const n = countPieces(features.filter(included));
-          return `<li><button type="button" data-act="group:${id}" aria-label="Edit ${esc(name)}"><span>${esc(name)}</span>
-            <small>${n} ${n === 1 ? 'feature' : 'features'}${part ? ' · ' + formatArea(part.areaSqMeters, p.units).primary : n ? '' : ' included'}</small>${icon('edit')}</button></li>`;
-        })
-        .join('')
-    : '';
   return `<hr><h3>Site groups</h3>
-    ${list ? `<ul class="groups">${list}</ul>` : '<p>Give separate sites their own outlines.</p>'}
+    ${p.groups.length ? `<ul class="groups">${groupList()}</ul>` : '<p>Give separate sites their own outlines.</p>'}
     <div class="groupCount"><label>Number of groups<input id="groupCount" type="number" min="2" max="${Math.max(2, most)}" step="1" value="${groupCount ?? Math.max(2, p.groups.length)}" ${off} aria-describedby="groupHelp groupError"></label>
     <button type="button" class="outline" data-act="autoGroup" ${off}>Group by distance</button></div>
+    <div class="groupCount"><label>Gap (${p.units === 'metric' ? 'm' : 'ft'})<input id="groupGap" type="number" min="0" step="any" value="${groupGap === null ? (p.units === 'metric' ? 150 : 500) : +(groupGap / unitMeters()).toFixed(3)}" ${off} aria-describedby="groupHelp groupError"></label>
+    <button type="button" class="outline" data-act="splitGaps" ${off}>Split at gaps</button></div>
     <div class="fieldError" id="groupError" role="alert"></div>
     <button type="button" class="outline wide" data-act="groupTool" ${off}>${icon('lasso')}Pick groups on the map</button>
-    <p class="fine" id="groupHelp">${count < 2 ? 'Grouping needs at least two included features.' : 'Group by distance uses k-means on feature centers. It replaces the current groups. Buffer and vertices apply to each outline.'}</p>
+    <p class="fine" id="groupHelp">${count < 2 ? 'Grouping needs at least two included features.' : 'Group by distance uses k-means on feature centers. Split at gaps keeps everything closer than the gap together. Both replace the current groups. Select a group to give it its own vertices, buffer or hollow areas.'}</p>
     ${p.groups.length ? check('groupNames', 'Label groups on the map', p.groupNames) + action('oneOutline', 'Use one outline', 'polygon') : ''}<hr>`;
 }
-function applyAutoGroups() {
-  const input = $('#groupCount');
-  groupCount = input.valueAsNumber;
+const unitMeters = () => (p.units === 'metric' ? 1 : METERS_PER_FOOT);
+function applyAutoGroups(atGaps = false) {
+  const input = $(atGaps ? '#groupGap' : '#groupCount');
+  const value = input.valueAsNumber;
+  if (atGaps) groupGap = value > 0 ? value * unitMeters() : null;
+  else groupCount = value;
   try {
-    const next = autoGroup(p.features, included, groupCount);
+    const next = atGaps
+      ? splitAtGaps(p.features, included, value * unitMeters())
+      : autoGroup(p.features, included, value);
+    if (atGaps) groupCount = null;
     Object.assign(p, next);
     // Keep the typed number when the panel is redrawn.
     input.defaultValue = input.value;
-    changed('group features by distance');
+    changed(atGaps ? 'split the site at gaps' : 'group features by distance');
     compute();
   } catch (e) {
     $('#groupError').textContent = e.message;
@@ -535,16 +671,23 @@ function movePicked(id) {
   compute();
   const moved = `${n} ${n === 1 ? 'feature' : 'features'}`;
   notify(
-    p.groups.length ? `${id ? 'Moved' : 'Separated'} ${moved} ${id ? 'to' : 'as'} ${group.name}.` : 'Every feature is in one group, so the site has one outline.',
+    p.groups.length ? `${id ? 'Moved' : 'Separated'} ${moved} ${id ? 'to' : 'as'} ${group.name}.` : `Every feature is in one group, so the site has one outline${
+          ['vertices', 'buffer', 'hollows'].some((k) => group[k] !== undefined) ? ` with the settings of ${group.name}` : ''
+        }.`,
     true,
   );
 }
 function editGroup(id) {
   const name = groupName(p, id);
+  const own = p.groups.find((g) => g.id === id) || {};
   dialog(
     id ? 'Site group' : ungrouped.name,
     (id
-      ? field('name', 'Group name', name, 'required maxlength="60"')
+      ? field('name', 'Group name', name, 'required maxlength="60"') +
+        `<h3>Outline</h3><p class="fine">Leave a field empty to use the setting for the whole project.</p>
+        <div class="pair">${field('vertices', 'Max vertices', own.vertices ?? '', `type="number" min="3" max="${MAX_VERTICES}" step="1" placeholder="${p.vertices}"`)}
+        ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, own.buffer ?? '', `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" placeholder="${p.buffer}"`)}</div>
+        <label>Hollow areas<select name="hollows">${options({ '': `Project setting (${p.hollows ? 'left out' : 'filled'})`, true: 'Left out', false: 'Filled' }, String(own.hollows ?? ''))}</select></label>`
       : '<p>These features were added after the groups were made. They share one outline until you move them to a group.</p>') +
       action('zoomGroup:' + id, 'Show on map', 'fit') +
       action('pickGroup:' + id, 'Pick these features to move them', 'lasso'),
@@ -554,11 +697,32 @@ function editGroup(id) {
           if (!next) throw Error('Enter a group name.');
           if ([...p.groups, ungrouped].some((g) => g.id !== id && g.name.toLowerCase() === next.toLowerCase()))
             throw Error('Another group has this name.');
-          p.groups = p.groups.map((g) => (g.id === id ? { ...g, name: next } : g));
-          changed('rename group');
-          render();
+          const settings = {
+            ...(d.vertices && { vertices: Number(d.vertices) }),
+            ...(d.buffer && { buffer: Number(d.buffer) }),
+            ...(d.hollows && { hollows: d.hollows === 'true' }),
+          };
+          const same = ['vertices', 'buffer', 'hollows'].every((k) => settings[k] === own[k]);
+          p.groups = p.groups.map((g) => (g.id === id ? { id, name: next, ...settings } : g));
+          changed(same ? 'rename group' : 'change group settings');
+          if (same) render();
+          else compute(false, true);
         }
       : null,
+  );
+}
+// The smallest hollow to leave out, shown in acres or hectares.
+const hollowUnit = () => (p.units === 'metric' ? [10000, 'ha'] : [SQ_METERS_PER_ACRE, 'ac']);
+function hollowSize() {
+  if (!p.hollows && !p.groups.some((g) => g.hollows)) return '';
+  const [size, unit] = hollowUnit();
+  return (
+    field(
+      'hollowMin',
+      `Smallest hollow to leave out (${unit})`,
+      +(p.hollowMin / size).toFixed(3),
+      `type="number" min="0.001" step="any" required data-setting="hollowMin" data-unit="${unit}" aria-describedby="hollowMinError"`,
+    ) + '<div class="fieldError" id="hollowMinError" role="alert"></div>'
   );
 }
 function drawInspector() {
@@ -582,14 +746,19 @@ function drawInspector() {
       <button class="outline wide areasLink" data-act="areas">${icon('download')}Download map areas</button>`;
     return;
   }
+  const expanded = panel.querySelector('.keepClear')?.open;
   panel.innerHTML = `<h3>Review area</h3><p>The shape around your site features, with the buffer below. It is not a property or project limit.</p>
     <label>Method<select data-setting="mode">${options({ concave: 'Tight fit (concave)', convex: 'Convex hull' }, p.mode)}</select></label>
-    <div class="pair">${field('vertices', p.groups.length ? 'Max vertices each' : 'Max vertices', p.vertices, 'type="number" min="3" max="1000" required data-setting="vertices" aria-describedby="verticesError"')}
+    <div class="pair">${field('vertices', p.groups.length ? 'Max vertices each' : 'Max vertices', p.vertices, `type="number" min="3" max="${MAX_VERTICES}" required data-setting="vertices" aria-describedby="verticesError"`)}
     ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" required data-setting="buffer" data-unit="${p.units === 'metric' ? 'm' : 'ft'}" aria-describedby="bufferError"`)}</div>
     <div class="fieldError" id="verticesError" role="alert"></div>
     <div class="fieldError" id="bufferError" role="alert"></div>
     <label>Units<select data-setting="units">${options({ imperial: 'Feet & acres', metric: 'Meters & hectares' }, p.units)}</select></label>
-    <div id="boundaryResult" role="status">${boundaryResult()}</div>
+    ${p.mode === 'concave' ? check('hollows', 'Leave out hollow areas', p.hollows) + hollowSize() : ''}
+    <div id="boundaryResult" role="status" tabindex="-1">${boundaryResult()}</div>
+    ${p.mode === 'concave' && p.layers.length ? `<details class="keepClear" ${expanded || p.layers.some((l) => l.clear) ? 'open' : ''}><summary>Keep the outline off layers</summary>
+      <p class="fine">Simplifying avoids these layers while the vertex limit allows. Anything your features or buffer touch still counts.</p>
+      ${p.layers.map((l, i) => check('clear:' + i, l.name, !!l.clear)).join('')}</details>` : ''}
     ${groupPanel()}
     ${action('features', 'Filter project features', 'layers')}
     ${check('names', 'Label project features', p.names)}${check('labels', 'Number vertices', p.labels)}${check('ghost', 'Compare convex outline', p.ghost)}${check('excluded', 'Show excluded features', p.excluded)}
@@ -1194,7 +1363,9 @@ function exportMenu() {
   );
 }
 async function output(key, proceed = false) {
-  const only = modal.open ? $('#exportGroup')?.value : '';
+  const chosen = modal.open ? $('#exportGroup')?.value : '';
+  // Groups can change while the export waits, so remember the group itself.
+  const group = chosen ? result.parts[chosen].id : null;
   modal.close();
   if (key === 'saveTemplate') {
     const sections = p.doc.sections.map(({ heading, kind, text }) => ({ heading, kind, text }));
@@ -1206,6 +1377,7 @@ async function output(key, proceed = false) {
     notify('Template includes section text and figure settings.');
     return;
   }
+  if (refining && p.precise) notify('The export starts when the precise outline is ready.');
   await boundaryReady();
   // The click may come before the redraw that a held button postponed.
   if (stale) figure();
@@ -1214,9 +1386,12 @@ async function output(key, proceed = false) {
     const all = result.parts.map((r) => ({
       name: grouped() ? groupName(p, r.id) : '',
       ringWgs84: r.ringWgs84,
+      holesWgs84: r.holesWgs84,
       stats: { ...r, bufferDisplay: formatDistance(r.effectiveBufferMeters, p.units) },
     }));
-    const one = all[only || 0];
+    const only = group !== null;
+    const one = all[only ? result.parts.findIndex((r) => r.id === group) : 0];
+    if (!one) throw Error('That group no longer has an outline. Export again to choose another.');
     const single = only || all.length < 2;
     const name =
       (p.sample ? 'Sample - ' : '') + p.name + ' Review area' + (only ? ' - ' + one.name : '');
@@ -1382,11 +1557,12 @@ function docs() {
   );
 }
 function featureInfo(feature, meters, i) {
-  const groups = groupsAt(p, result, i, feature);
+  const groups = groupsAt(p, result, i, feature),
+    gap = outlineGap(result, i, feature);
   const fields = Object.entries(feature.attributes || {}).filter(
     ([, v]) => v != null && v !== '' && typeof v !== 'object',
   );
-  return `<details><summary>${esc(feature.name)} · ${meters === 0 ? 'Overlap' : formatDistance(meters, p.units)}${groups ? ' · ' + esc(groups) : ''}</summary>
+  return `<details><summary>${esc(feature.name)} · ${meters ? formatDistance(meters, p.units) : gap === undefined ? 'Overlap' : `Outline only, nearest project feature ${formatDistance(gap, p.units)}`}${groups ? ' · ' + esc(groups) : ''}</summary>
     <dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') || 'No additional attributes'}</dl></details>`;
 }
 const btn = (attr, label, glyph, primary = false) =>
@@ -1691,6 +1867,8 @@ async function act(id) {
     }
     case 'screenCSV':
       if (updateSearch(work, p).pending) return $('#searchDistance').focus();
+      if (refining && p.precise) notify('The CSV downloads when the precise outline is ready.');
+      await boundaryReady();
       download(screeningLog(p, result, hits, near), 'screening.csv', 'text/csv');
       break;
     case 'attachReview': {
@@ -1765,6 +1943,33 @@ async function act(id) {
     case 'autoGroup':
       applyAutoGroups();
       break;
+    case 'splitGaps':
+      applyAutoGroups(true);
+      break;
+    case 'usePrecise':
+      p.precise = true;
+      changed('use the precise outline');
+      refresh();
+      $('#boundaryResult')?.focus();
+      break;
+    case 'keepClear':
+      p.layers.forEach((l, at) => {
+        if (result?.outlineOnly?.[at]?.size) l.clear = true;
+      });
+      changed('keep the outline off layers');
+      compute(false, true);
+      $('#boundaryResult')?.focus();
+      break;
+    case 'clearVertices': {
+      const vertices = result?.parts.find((r) => r.id === arg)?.clearVertices;
+      if (!vertices) return;
+      if (p.groups.some((g) => g.id === arg)) p.groups = p.groups.map((g) => (g.id === arg ? { ...g, vertices } : g));
+      else p.vertices = vertices;
+      changed('change boundary settings');
+      compute(false, true);
+      $('#boundaryResult')?.focus();
+      break;
+    }
     case 'group':
       editGroup(arg);
       break;
@@ -2072,7 +2277,10 @@ document.addEventListener('input', ({ target: t }) => {
 document.addEventListener('change', ({ target: t }) => {
   if (!t.dataset.setting) return;
   const [key, arg] = t.dataset.setting.split(':');
-  if (key === 'folder' || key === 'type') {
+  if (key === 'clear') {
+    if (t.checked) p.layers[arg].clear = true;
+    else delete p.layers[arg].clear;
+  } else if (key === 'folder' || key === 'type') {
     const type = key === 'type';
     const list = type ? p.types : p.foldersOff;
     const item = type ? arg : [...new Set(p.features.map((f) => f.folderId))][Number(arg)];
@@ -2081,15 +2289,18 @@ document.addEventListener('change', ({ target: t }) => {
   } else if (t.type === 'checkbox') p[key] = t.checked;
   else if (t.type === 'number') {
     if (!validateBoundary(t)) return;
-    p[key] = Number(t.value);
+    p[key] = Number(t.value) * (key === 'hollowMin' ? hollowUnit()[0] : 1);
+    // The field holds the applied value now, so redrawing can replace it.
+    t.defaultValue = t.value;
   } else {
-    if (key === 'units')
-      p.buffer = Number(
-        (p.buffer * (t.value === 'metric' ? METERS_PER_FOOT : 1 / METERS_PER_FOOT)).toFixed(3),
-      );
+    if (key === 'units') {
+      const convert = (n) => Number((n * (t.value === 'metric' ? METERS_PER_FOOT : 1 / METERS_PER_FOOT)).toFixed(3));
+      p.buffer = convert(p.buffer);
+      p.groups = p.groups.map((g) => (g.buffer === undefined ? g : { ...g, buffer: convert(g.buffer) }));
+    }
     p[key] = t.value;
   }
-  const geometry = ['vertices', 'mode', 'buffer', 'units'].includes(key);
+  const geometry = ['vertices', 'mode', 'buffer', 'units', 'hollows', 'hollowMin', 'clear'].includes(key);
   changed(
     geometry
       ? 'change boundary settings'
@@ -2103,6 +2314,7 @@ document.addEventListener('change', ({ target: t }) => {
     letGo();
   });
   if (['ghost', 'labels', 'excluded', 'names', 'groupNames'].includes(key)) render();
+  else if (key === 'precise') refresh();
   else compute(false, geometry);
 });
 document.addEventListener('pointerdown', (e) => (pressing = !!e.target.closest('button,a')), true);
@@ -2122,9 +2334,9 @@ const textField = (el) => el.matches?.('textarea,input:not([type=checkbox])');
 document.addEventListener('keydown', (e) => {
   const open = document.querySelector('dialog[open]');
   if (e.key === 'Escape' && !open) setTool('pan');
-  if (e.key === 'Enter' && e.target.id === 'groupCount') {
+  if (e.key === 'Enter' && ['groupCount', 'groupGap'].includes(e.target.id)) {
     e.preventDefault();
-    if (!e.repeat) applyAutoGroups();
+    if (!e.repeat) applyAutoGroups(e.target.id === 'groupGap');
   }
   if (e.key === 'Enter' && e.target.id === 'searchDistance') {
     e.preventDefault();

@@ -185,10 +185,11 @@ export function reviewUI({ esc, options, notify, download, refresh, work, side, 
       return;
     }
     if (layer === undefined && update === undefined && op === undefined) return;
-    const { p, hits, near, result } = getData(),
+    const { p, hits, near, result, waiting } = getData(),
       r = p.review,
       m = r.matrix;
     if (layer !== undefined || update !== undefined) {
+      if (waiting) return notify('The outline is still being calculated. Cite the layer when it is ready.');
       if (!result)
         return notify('Citing a layer needs a verified boundary. Check the Boundary tab on the Map page.');
       const section = b.closest('section');

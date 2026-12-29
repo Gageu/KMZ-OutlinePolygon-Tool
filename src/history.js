@@ -68,16 +68,24 @@ export class History {
   }
 }
 
-const geometryKeys = ['hidden', 'mode', 'vertices', 'buffer', 'units'];
+const geometryKeys = ['hidden', 'mode', 'vertices', 'buffer', 'units', 'hollows', 'hollowMin'];
+// Layers that the outline stays off while it is simplified.
+export const clearLayers = (p) => p.layers.filter((l) => l.clear);
 // Restoring a text edit should not rebuild an identical boundary.
 export function sameBoundary(a, b) {
   const list = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
   return (
     geometryKeys.every((k) => a[k] === b[k]) &&
     ['features', 'types', 'foldersOff'].every((k) => list(a[k], b[k])) &&
+    ['id', 'vertices', 'buffer', 'hollows'].every((k) =>
+      list(
+        a.groups.map((g) => g[k]),
+        b.groups.map((g) => g[k]),
+      ),
+    ) &&
     list(
-      a.groups.map((g) => g.id),
-      b.groups.map((g) => g.id),
+      clearLayers(a).flatMap((l) => l.features),
+      clearLayers(b).flatMap((l) => l.features),
     )
   );
 }

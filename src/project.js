@@ -2,6 +2,8 @@ import { fixedCell, products, validateOffline } from './cells.js';
 import { draft, validateTemplate } from './documents.js';
 import { colors, validateFeature } from './layers.js';
 import { validateGroups } from './groups.js';
+import { SQ_METERS_PER_ACRE } from './geo.js';
+import { MAX_VERTICES } from './polygonOptimizer.js';
 
 const texts = (list) => Array.isArray(list) && list.every((v) => typeof v === 'string');
 import { newReview, validateReview } from './workflows.js';
@@ -21,6 +23,11 @@ export function createProject(data = {}) {
     mode: 'concave',
     units: 'imperial',
     vertices: 12,
+    // Leave out open land that site features enclose, from this many square meters.
+    hollows: false,
+    hollowMin: SQ_METERS_PER_ACRE,
+    // A large site shows a quick outline. Switch to the precise one when ready.
+    precise: false,
     features: [],
     // Site groups with separate outlines. Empty means one outline for the site.
     groups: [],
@@ -92,7 +99,10 @@ export function readProject(data) {
     data.buffer > 40000 ||
     !Number.isInteger(data.vertices) ||
     data.vertices < 3 ||
-    data.vertices > 1000 ||
+    data.vertices > MAX_VERTICES ||
+    ![undefined, true, false].includes(data.hollows) ||
+    ![undefined, true, false].includes(data.precise) ||
+    (data.hollowMin !== undefined && !(Number.isFinite(data.hollowMin) && data.hollowMin > 0)) ||
     ['name', 'location', 'file'].some((k) => typeof data[k] !== 'string') ||
     (data.view &&
       (!Array.isArray(data.view) ||
@@ -110,6 +120,7 @@ export function readProject(data) {
       throw Error('Invalid layer extent.');
     if (typeof l.name !== 'string' || typeof l.source !== 'string' || !Object.hasOwn(colors, l.kind))
       throw Error('Invalid reference layer.');
+    if (![undefined, true, false].includes(l.clear)) throw Error('Invalid layer settings.');
     if (l.color !== undefined && !/^#[0-9a-f]{6}$/i.test(l.color)) throw Error('Invalid layer color.');
     l.features.forEach(validateFeature);
     if (l.limits !== undefined && !texts(l.limits)) throw Error('Invalid layer import notes.');

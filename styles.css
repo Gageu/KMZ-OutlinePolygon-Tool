@@ -663,6 +663,9 @@ label {
 label :is(input, textarea, select) {
   margin-top: 6px;
 }
+.pair {
+  align-items: flex-end;
+}
 .pair > * {
   flex: 1;
   min-width: 0;
@@ -1163,8 +1166,7 @@ input[type='color'] {
   overflow-wrap: anywhere;
 }
 .groups small {
-  flex-shrink: 0;
-  max-width: 60%;
+  display: block;
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;
@@ -1173,6 +1175,15 @@ input[type='color'] {
 .groups svg {
   width: 15px;
   color: var(--muted);
+}
+.groupCount + .groupCount {
+  margin-top: 9px;
+}
+.keepClear summary {
+  padding: 6px 0;
+}
+#boundaryResult > button {
+  margin-bottom: 12px;
 }
 /* Data sources */
 .origin {

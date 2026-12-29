@@ -67,6 +67,8 @@ export class MapCanvas {
     // One outline for each site group, and the convex shapes to compare.
     this.rings = [];
     this.ghosts = [];
+    // Hollow areas left out of each outline, in the same order.
+    this.holes = [];
     this.ringNames = [];
     this.picked = [];
     this.loop = null;
@@ -97,11 +99,12 @@ export class MapCanvas {
     this.resize(1056, 680);
   }
 
-  setData({ includedFeatures = [], excludedFeatures = [], rings = [], ghosts = [] }) {
+  setData({ includedFeatures = [], excludedFeatures = [], rings = [], ghosts = [], holes = [] }) {
     this.includedFeatures = includedFeatures;
     this.excludedFeatures = excludedFeatures;
     this.rings = ringList(rings);
     this.ghosts = ringList(ghosts);
+    this.holes = holes;
     this.hoveredVertexIdx = -1;
     this.scheduleRender();
   }
@@ -275,11 +278,14 @@ export class MapCanvas {
       for (const ring of this.ghosts)
         this._drawPolygonOutline(ctx, ring, { stroke: '#465361', lineWidth: 2, dash: [7, 5] });
     if (this.outline) {
-      for (const ring of this.rings)
-        this._drawPolygonOutline(ctx, ring, { stroke: '#fff', lineWidth: 6, fill: '#ff742329' });
+      this.rings.forEach((ring, i) =>
+        this._drawPolygonOutline(ctx, ring, { stroke: '#fff', lineWidth: 6, fill: '#ff742329' }, this.holes[i]),
+      );
+      this.rings.forEach((ring, i) =>
+        this._drawPolygonOutline(ctx, ring, { stroke: '#df4e13', lineWidth: 3.9 }, this.holes[i]),
+      );
       let first = 0;
-      for (const ring of this.rings) {
-        this._drawPolygonOutline(ctx, ring, { stroke: '#df4e13', lineWidth: 3.9 });
+      for (const ring of this._allRings()) {
         if (this.showVertexNumbers) this._drawVertices(ctx, ring, first);
         first += ring.length;
       }
@@ -602,13 +608,18 @@ export class MapCanvas {
     if (close) ctx.closePath();
   }
 
-  _drawPolygonOutline(ctx, ringWgs84, style) {
+  // Each outline followed by its hollows.
+  _allRings() {
+    return this.rings.flatMap((ring, i) => [ring, ...(this.holes[i] || [])]);
+  }
+
+  _drawPolygonOutline(ctx, ringWgs84, style, holes = []) {
     ctx.save();
     ctx.beginPath();
-    this._trace(ctx, ringWgs84, true);
+    for (const ring of [ringWgs84, ...holes]) this._trace(ctx, ring, true);
     if (style.fill) {
       ctx.fillStyle = style.fill;
-      ctx.fill();
+      ctx.fill('evenodd');
     }
     if (style.dash) ctx.setLineDash(style.dash);
     ctx.strokeStyle = style.stroke;
@@ -965,7 +976,7 @@ export class MapCanvas {
       let foundIdx = -1;
       if (this.showVertexNumbers) {
         let bestDist = 11;
-        this.rings.flat().forEach((c, i) => {
+        this._allRings().flat().forEach((c, i) => {
           const v = this.toScreen(...c);
           const d = Math.hypot(v.x - pos.x, v.y - pos.y);
           if (d < bestDist) {
