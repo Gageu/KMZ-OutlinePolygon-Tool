@@ -917,7 +917,7 @@ export class SpatialIndex {
 /**
  * Build a fast Y-slab CSR index over polygon edges for O(1)-average pointInPolygon queries.
  */
-function buildPolyYSlabIndex(poly) {
+export function buildPolyYSlabIndex(poly) {
   const n = poly.length;
   let minX = Infinity;
   let maxX = -Infinity;
@@ -986,7 +986,7 @@ function buildPolyYSlabIndex(poly) {
   };
 }
 
-function pointInPolyFast(px, py, slab) {
+export function pointInPolyFast(px, py, slab) {
   const eps = 1e-8;
   if (
     px < slab.minX - eps ||

@@ -2,21 +2,29 @@ import { setupStart, guide } from './start.js';
 import { MapCanvas } from './mapCanvas.js';
 import { reportFrame, readImage, decodeImages } from './frames.js';
 let images = {};
-import { formatArea, formatDistance, LocalProjection, METERS_PER_FOOT } from './geo.js';
+import { formatArea, formatDistance, LocalProjection, METERS_PER_FOOT, SQ_METERS_PER_ACRE } from './geo.js';
 import {
   GroupedSession,
   autoGroup,
   countPieces,
   groupName,
   groupSets,
+  leavePicked,
   maxGroups,
   moveToGroup,
   pickAt,
   pickGroup,
   pickInside,
   pickedFeatures,
+  ringsAt,
   ungrouped,
+  outlineSettings,
+  splitAtGaps,
+  gapGroups,
+  siteGaps,
 } from './groups.js';
+import { outlineOnly } from './contacts.js';
+import { MAX_VERTICES } from './polygonOptimizer.js';
 import { generateShapefileZip } from './shapefileWriter.js';
 import { generateGeoJson, generateKml } from './kmlWriter.js';
 import { SAMPLES } from './samples.js';
@@ -29,12 +37,13 @@ import {
   includeOmitted,
   numbered,
   services,
-  colors,
+  originalColor,
   point,
   assess,
-  layerColor,
+  layerLook,
   symbolOf,
 } from './layers.js';
+import { areaLook, choices, colorGroups, lookOf, palette, sample, siteLook } from './symbols.js';
 import { categories, mapSites, coverageWarning, covers, originOf, originsChecked } from './catalog.js';
 import { originHtml } from './origins.js';
 import { products, legacy } from './cells.js';
@@ -42,13 +51,13 @@ import { areaPicker } from './areaPicker.js';
 import { envelope, usa } from './overview.js';
 import { reviewUI } from './reviewUI.js';
 import { paths } from './workflows.js';
-import { groupsAt, screeningLog, summary } from './evidence.js';
+import { groupsAt, outlineGap, screeningLog, summary } from './evidence.js';
 import { parseCoordinates } from './gis.js';
-import { createProject, readProject, selected, onWorld } from './project.js';
+import { createProject, readProject, matches, selected, onWorld } from './project.js';
 import { renderSheet, snapshot, formats } from './figure.js';
 import { resources, followup, lawChecked } from './resources.js';
 import { compile, draft, wordFile, kinds, validateTemplate } from './documents.js';
-import { History, sameBoundary } from './history.js';
+import { History, sameBoundary, clearLayers } from './history.js';
 import { keepFocus, remember } from './focus.js';
 import { searchControls, searchState, updateSearch, validateBoundary } from './numberFields.js';
 import { citationLinks, draftChecks, trackingControl } from './draftChecks.js';
@@ -64,6 +73,8 @@ const esc = (s) =>
 const modal = $('#modal'),
   panel = $('#inspector'),
   work = $('#workspace'),
+  strip = $('#resultStrip'),
+  rowMenu = $('#rowMenu'),
   sheet = $('#sheet');
 all('[data-i]').forEach((el) => (el.outerHTML = icon(el.dataset.i)));
 // Name icon-only controls from their tooltip. Controls with visible text keep
@@ -78,6 +89,12 @@ let p,
   worker,
   page = 'map',
   tab = 'layers',
+  // What the sidebar shows in place of a tab: a group, the feature filter, or
+  // the ways to split the site. `from` is the tab that Back returns to.
+  view = null,
+  openResult = false,
+  // The row whose menu is open.
+  menuFor = '',
   state = '',
   tool = 'pan',
   toastTimer,
@@ -86,12 +103,32 @@ let p,
   picking = false,
   // Pieces picked with the group tool, and the number typed for automatic groups.
   picked = new Set(),
-  groupCount = null;
+  groupCount = null,
+  // In meters, so a change of units keeps the distance.
+  groupGap = null,
+  // Outlines for the current settings. A large site gets a quick one, then a
+  // precise one that is still `refining` when the quick one appears.
+  outlines = {},
+  refining = false,
+  // Features the current outlines were asked to stay off.
+  kept = [];
+// Scroll position of each sidebar panel, and the panel now showing.
+const scrolls = {};
+let shownPanel = '';
 const history = new History();
 const modifier = /Mac|iP(hone|ad)/.test(navigator.platform) ? '⌘' : 'Ctrl+';
 const map = new MapCanvas($('#viewport'), {
   onHoverCoords: (lat, lon) => ($('#coords').textContent = `${lat.toFixed(5)}°, ${lon.toFixed(5)}°`),
-  onRender: () => updateHint(),
+  onRender: () => {
+    updateHint();
+    highlight();
+  },
+  onHit: outlineAt,
+  onSelect: (id) => {
+    tab = 'boundary';
+    // Keep the keyboard on the map, where the mouse is.
+    show(p.groups.length ? { kind: 'group', id } : null, false);
+  },
   onPlace: (coords) => {
     if (tool === 'point') {
       p.features.push(point(coords, `Point ${p.features.length + 1}`));
@@ -114,6 +151,14 @@ const map = new MapCanvas($('#viewport'), {
 const included = (f) => selected(p, f);
 const toCanvas = (lon, lat) => map.toScreen(lon, lat);
 const grouped = () => result?.parts.length > 1;
+// The outline under the mouse. The inside of a group counts. A single outline
+// fills most of the map, so there only its line does.
+function outlineAt(at) {
+  if (!result || !p.outline || images.plate) return -1;
+  const named = map.nameBoxes.findIndex((b) => b && at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3]);
+  if (named >= 0) return named;
+  return ringsAt(map.rings, map.holes, toCanvas, at, !p.groups.length)[0] ?? -1;
+}
 // Pass undoable for a removal so the message offers a way back.
 function notify(msg, undoable = false) {
   clearTimeout(toastTimer);
@@ -160,6 +205,8 @@ function step(direction) {
   recordEdit();
   const state = history[direction]();
   if (!state) return;
+  // Its commands name layers by position, which this can change.
+  if (rowMenu.matches(':popover-open')) rowMenu.hidePopover();
   const before = p;
   p = state.project;
   images = state.art;
@@ -232,7 +279,7 @@ const reviews = reviewUI({
   refresh: workspace,
   work,
   side: panel,
-  getData: () => ({ p, hits, near, result }),
+  getData: () => ({ p, hits, near, result, waiting: unsettled() }),
   changed,
   intro: () => reviewGuide(),
 });
@@ -249,11 +296,15 @@ function loadProject(data, art = {}) {
   waiting.length = 0;
   hiddenGuides.clear();
   groupCount = null;
+  groupGap = null;
   history.reset(p, images);
   showHistory();
   setTool('pan');
   navigate('map');
   tab = 'layers';
+  view = null;
+  openResult = false;
+  for (const key of Object.keys(scrolls)) delete scrolls[key];
   map.centerX = 0.16;
   map.centerY = 0.35;
   map.worldPx = 1600000;
@@ -265,16 +316,27 @@ let revision = 0;
 const calculating = 'Calculating boundary…';
 const waiting = [];
 // Exports wait for the current settings instead of using an outdated boundary.
+// The outline that screening and exports should use is still on its way.
+const unsettled = () => state === calculating || (refining && p.precise);
 async function boundaryReady() {
-  if (state === calculating) await new Promise((resolve) => waiting.push(resolve));
+  if (unsettled()) await new Promise((resolve) => waiting.push(resolve));
 }
+const sameList = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const toKeepClear = () => clearLayers(p).flatMap((l) => l.features);
+const siteSets = () =>
+  groupSets(p.groups, p.features.filter(included))
+    .filter((s) => s.features.length)
+    .map(({ id, features }) => ({ id, features }));
 function compute(fit = false, reuse = false) {
   const requestId = ++revision;
-  if (!reuse) {
+  // A busy worker cannot take new settings until it finishes.
+  if (!reuse || refining || state === calculating) {
     worker?.terminate();
     worker = null;
   }
   result = null;
+  outlines = {};
+  refining = false;
   hits = [];
   near = [];
   const features = p.features.filter(included);
@@ -285,30 +347,44 @@ function compute(fit = false, reuse = false) {
     showPicked();
   }
   state = features.length ? calculating : 'Select or add site geometry';
+  const avoid = toKeepClear(),
+    moved = !sameList(avoid, kept);
+  kept = avoid;
   render();
-  if (!features.length) {
-    waiting.splice(0).forEach((resolve) => resolve());
-    return;
-  }
+  const settle = () => waiting.splice(0).forEach((resolve) => resolve());
+  if (!features.length) return settle();
   if (fit) map.fitToBounds();
-  const params = {
-    mode: p.mode,
-    targetK: p.vertices,
-    bufferMeters: p.buffer * (p.units === 'metric' ? 1 : METERS_PER_FOOT),
-  };
-  const sets = groupSets(p.groups, features)
-    .filter((s) => s.features.length)
-    .map(({ id, features }) => ({ id, features }));
-  const finish = (res, error) => {
-    state = error || (res?.verification.valid ? '' : 'Boundary verification failed');
-    if (!state) result = res;
-    waiting.splice(0).forEach((resolve) => resolve());
+  const sets = siteSets();
+  const own = Object.fromEntries(sets.map(({ id }) => [id, outlineSettings(p, id)]));
+  const finish = (res, error, quick = false) => {
+    const failed = error || (res.verification.valid ? '' : 'Boundary verification failed');
+    if (outlines.quick) {
+      // Keep the quick outline when the precise one fails or runs out of time.
+      refining = false;
+      if (failed || res.coarse) outlines.late = true;
+      else if (!kept.length && res.areaSqMeters >= outlines.quick.areaSqMeters) outlines.same = true;
+      else outlines.precise = res;
+      if (p.precise && outlines.precise) refresh();
+      else render();
+      return settle();
+    }
+    state = failed;
+    if (!failed) outlines[quick ? 'quick' : 'precise'] = res;
+    refining = quick && !failed;
     refresh();
+    if (!(refining && p.precise)) settle();
     if (fit) map.fitToBounds();
   };
+  // Without a worker this runs on the page, so stop at the quick outline.
   function fallback() {
     try {
-      finish(new GroupedSession(sets).compute(params));
+      const session = new GroupedSession(sets);
+      session.keepClear(avoid);
+      finish(session.compute({ quick: true }, own));
+      if (result && session.large && p.mode !== 'convex') {
+        outlines = { quick: result, late: true };
+        render();
+      }
     } catch (e) {
       finish(null, e.message);
     }
@@ -318,24 +394,37 @@ function compute(fit = false, reuse = false) {
     worker ??= new Worker(new URL('./optimizerWorker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
       if (data.requestId !== revision) return;
-      if (data.type === 'result' || data.type === 'error') finish(data.result, data.message);
+      if (data.type === 'result' || data.type === 'error') finish(data.result, data.message, data.quick);
     };
     worker.onerror = () => {
       worker.terminate();
       worker = null;
-      fallback();
+      if (outlines.quick) finish(null, 'Precise outline unavailable');
+      else fallback();
     };
     if (initialize) worker.postMessage({ type: 'setFeatures', sets, requestId });
-    worker.postMessage({ type: 'compute', requestId, ...params });
+    if (initialize ? avoid.length : moved) worker.postMessage({ type: 'keepClear', features: avoid });
+    worker.postMessage({ type: 'compute', requestId, own });
   } catch {
     fallback();
   }
 }
 function refresh() {
-  const checks = assess(result?.rings, p.layers, p.searchMeters);
-  if (result) result.where = checks.map((c) => c.where);
+  // A layer that the outline stays off was added, changed or removed.
+  if (!sameList(toKeepClear(), kept)) return compute(false, true);
+  result = (p.precise && outlines.precise) || outlines.quick || outlines.precise || null;
+  const checks = assess(result?.rings, p.layers, p.searchMeters, result?.holes);
   hits = checks.map((c) => c.hits);
   near = checks.map((c) => c.near);
+  if (result) {
+    result.where = checks.map((c) => c.where);
+    result.inner = checks.map((c) => c.inner);
+    const sets = siteSets().map(({ id, features }) => ({
+      features,
+      buffer: result.parts.find((r) => r.id === id).effectiveBufferMeters,
+    }));
+    result.outlineOnly = outlineOnly(sets, hits);
+  }
   render();
 }
 function figure() {
@@ -344,11 +433,14 @@ function figure() {
     saved: p.offline[p.base],
     legacyImage: legacy(p, p.base),
     raster: { ...p.raster, image: images.raster },
-    siteColor: p.figure.frame?.siteColor || '#143f71',
+    siteLook: siteLook(p),
+    ringLooks: result?.parts.map((r) => areaLook(p, r.id)) || [],
+    ringIds: result?.parts.map((r) => r.id) || [],
     outline: p.outline,
     sites: p.sites,
     layers: p.layers,
     rings: result?.rings || [],
+    holes: result?.holes || [],
     ghosts: result?.parts.map((r) => r.convexRingWgs84) || [],
     ringNames: grouped() && p.groupNames ? result.parts.map((r) => groupName(p, r.id)) : [],
     showConvexGhost: p.ghost,
@@ -382,10 +474,9 @@ function render() {
   $('#flags').textContent = hits.filter((a, i) => a.length || near[i].length).length || '';
   $('#basemap').innerHTML =
     `<div class="thumb ${p.base === 'overview' ? 'overview' : p.base === 'grid' ? 'grid' : ''}">${p.base === 'overview' ? icon('globe') : ''}</div><div><h3>Basemap</h3>${esc(bases[p.base])}${p.offline[p.base] ? ' · ' + p.offline[p.base].cells.length + (p.offline[p.base].cells.length === 1 ? ' cell' : ' cells') : ''}</div>${icon('down')}`;
-  panel.style.setProperty('--site', p.figure.frame?.siteColor || '#143f71');
   $('#status').textContent =
     state ||
-    `${formatArea(result.areaSqMeters, p.units).primary}  ·  ${grouped() ? result.parts.length + ' outlines  ·  ' : ''}${result.verification.vertexCount} vertices`;
+    `${formatArea(result.areaSqMeters, p.units).primary}  ·  ${grouped() ? result.parts.length + ' outlines  ·  ' : ''}${result.verification.vertexCount} vertices${result === outlines.quick ? '  ·  quick outline' : ''}`;
   figure();
   mapGuide();
   inspector();
@@ -404,7 +495,9 @@ function mapGuide() {
         ? 'filter'
         : p.base === 'overview'
           ? 'basemap'
-          : '';
+          : outlines.quick && outlines.precise && !p.precise
+            ? 'precise'
+            : '';
   bar.hidden = !id || hiddenGuides.has(id);
   if (bar.hidden || bar.dataset.step === id) return;
   bar.dataset.step = id;
@@ -412,7 +505,7 @@ function mapGuide() {
     site: [
       'Add your site',
       'The boundary, screening and report figures all build from it. You can also zoom in and use Add site point.',
-      btn('data-act="import"', 'Import data', 'upload') +
+      btn('data-act="import"', 'Add site data', 'upload') +
         btn('data-act="coordinates"', 'Enter coordinates', 'pin'),
     ],
     filter: [
@@ -423,39 +516,85 @@ function mapGuide() {
     basemap: [
       'Add a detailed basemap',
       'The US overview is generalized and unsuitable for a site figure.',
-      btn('data-act="areas"', 'Download map areas', 'download') +
+      btn('data-act="areas"', 'Download a basemap', 'download') +
         btn('data-act="base:grid"', 'Use coordinate grid', 'map'),
+    ],
+    precise: [
+      'The precise outline is ready',
+      'It uses more site detail than the quick one shown now.',
+      btn('data-act="usePrecise"', 'Use precise outline', 'check'),
     ],
   }[id];
   bar.innerHTML = `<p><strong>${title}</strong> ${text}</p><div class="actions">${actions}<button type="button" data-act="hideGuide" aria-label="Hide this tip">${icon('x')}</button></div>`;
 }
-const swatch = (symbol, color = 'inherit', extra = '') =>
-  `<span class="swatch ${symbol} ${extra}" style="--ink:${color}"></span>`;
-const layerSwatch = (l) => swatch(l.features.length ? symbolOf(l.features) : 'area', layerColor(l));
-function row(mark, label, visible, edit, key, count = '') {
-  return `<div class="layer ${visible ? '' : 'muted'}"><button data-act="${edit}">${mark}<span>${esc(label)}</span>${count !== '' ? `<small>${count}</small>` : ''}</button>
-    <button aria-label="${visible ? 'Hide' : 'Show'} ${esc(label)}" data-act="toggle:${key}">${icon(visible ? 'eye' : 'off')}</button>
-    <button aria-label="Options for ${esc(label)}" data-act="${edit}">${icon('more')}</button></div>`;
+const layerSwatch = (l) => sample(l.features.length ? symbolOf(l.features) : 'area', layerLook(l));
+// The sidebar: two tabs, panels that take a tab's place, and the result below.
+const area = (m) => formatArea(m, p.units).primary;
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const unitName = () => (p.units === 'metric' ? 'm' : 'ft');
+const usedCount = () => p.features.filter(included).length;
+const isGroup = (id) => p.groups.some((g) => g.id === id);
+const ownKeys = ['vertices', 'buffer', 'hollows'];
+const hasOwn = (g) => ownKeys.some((k) => g[k] !== undefined);
+// Groups someone has named or adjusted, which a new split would replace.
+const edited = () => {
+  // When every group is colored, the new ones are too.
+  const colored = p.groups.every((g) => g.style?.color);
+  const styled = (g) => Object.keys(g.style || {}).some((k) => k !== 'color' || !colored);
+  return p.groups.filter((g) => hasOwn(g) || styled(g) || !/^Group \d+$/.test(g.name)).length;
+};
+
+function show(next, focus = true) {
+  view = next && { from: tab, ...next };
+  inspector();
+  if (!focus) return;
+  // Land on the panel title, so the keyboard and a screen reader follow the swap.
+  (panel.querySelector('.panelTitle') || $('[role=tab][aria-selected=true]'))?.focus({ preventScroll: true });
 }
+function goBack() {
+  const was = view;
+  tab = was?.from || tab;
+  view = was?.back || null;
+  inspector();
+  const back = {
+    group: `[data-act="group:${was?.id}"]`,
+    filter: '[data-act=features]',
+    split: '[data-act=split]',
+    style: `[data-act="style:${was?.id}"]`,
+  }[was?.kind];
+  (panel.querySelector(back) || $('[role=tab][aria-selected=true]'))?.focus({ preventScroll: true });
+}
+
+const panelKey = () => (view ? view.kind + (view.id ?? '') : tab);
+const hasOpenList = CSS.supports('selector(select:open)');
+let listTimer,
+  choosingColor = false;
 function inspector() {
-  // Replacing a number field mid-entry moves its caret. Leave an uncommitted
-  // value alone and update only the results. Its change event redraws the rest.
-  const el = document.activeElement;
-  const results = $('#boundaryResult');
-  if (
-    results &&
-    page === 'map' &&
-    tab === 'boundary' &&
-    el.type === 'number' &&
-    panel.contains(el) &&
-    el.value !== el.defaultValue
-  ) {
-    results.innerHTML = boundaryResult();
-    panel.querySelector('[data-act=shape]').disabled = !result;
-    return;
+  clearTimeout(listTimer);
+  if (page === 'map' && shownPanel === panelKey()) {
+    // Replacing a field mid-entry moves its caret, and its change event would be
+    // lost. Leave an uncommitted value alone and update only the results.
+    const el = document.activeElement;
+    const typing = el.type === 'number' || el.dataset.own === 'name';
+    if (typing && panel.contains(el) && el.value !== el.defaultValue) return drawStrip();
+    // A redraw would also close a list or color window the user has just opened.
+    if ((hasOpenList && panel.querySelector('select:open')) || (choosingColor && panel.querySelector('[type=color]'))) {
+      listTimer = setTimeout(inspector, 150);
+      return drawStrip();
+    }
   }
+  const was = shownPanel;
   const rejected = panel.querySelectorAll('input[data-setting][aria-invalid=true]');
+  const rejectedOwn = panel.querySelectorAll('input[data-own][aria-invalid=true]');
   keepFocus($('main'), drawInspector);
+  if (was === shownPanel)
+    for (const previous of rejectedOwn) {
+      const next = panel.querySelector(`input[data-own="${previous.dataset.own}"]`);
+      // Text that is not a number cannot be read back, so the applied value returns.
+      if (!next || next.defaultValue !== previous.defaultValue || previous.validity.badInput) continue;
+      next.value = previous.value;
+      checkOwn(next);
+    }
   for (const previous of rejected) {
     const next = panel.querySelector(`input[data-setting="${previous.dataset.setting}"]`);
     if (next && next.max === previous.max && next.defaultValue === previous.defaultValue) {
@@ -464,48 +603,679 @@ function inspector() {
     }
   }
 }
-function boundaryResult() {
-  if (!result) return `<p>${esc(state)}</p>`;
+
+// Each row has its symbol, which opens the style, a name button that says where it
+// leads, then the eye and a menu.
+function row({ mark, style, name, note = '', act, visible, toggle, menu }) {
+  return `<div class="layer ${note ? 'two' : ''} ${visible ? '' : 'muted'}"><button class="mark" data-act="style:${style}" title="Change color and style" aria-label="Color and style of ${esc(name)}">${mark}</button>
+    <button class="rowName" data-act="${act}"><span>${esc(name)}${note ? `<span class="rowNote">${note}</span>` : ''}</span></button>
+    <button aria-label="${visible ? 'Hide' : 'Show'} ${esc(name)}" data-act="toggle:${toggle}">${icon(visible ? 'eye' : 'off')}</button>
+    <button aria-label="Actions for ${esc(name)}" aria-haspopup="menu" data-menu="${menu}">${icon('more')}</button></div>`;
+}
+const go = (text) => `<span class="go">${text}</span>`;
+
+function layersTab() {
+  const site = map.includedFeatures;
+  const all = p.features.length;
+  const hidden = p.layers.some((l) => !l.visible);
+  return `<h3>Your site</h3>
+    ${row({
+      mark: sample(symbolOf(site.length ? site : p.features), siteLook(p)),
+      style: 'site',
+      name: 'Project features',
+      note: all ? `${usedCount()} of ${all} included · ${go('Filter')}` : 'None yet',
+      act: all ? 'features' : 'import',
+      visible: p.sites,
+      toggle: 'sites',
+      menu: 'site',
+    })}
+    ${row({
+      mark: sample('area', areaLook(p)),
+      style: 'area',
+      name: 'Review area',
+      note: result ? `${area(result.areaSqMeters)} · ${go('Edit boundary')}` : all ? esc(state) : 'Drawn around your features',
+      act: 'boundary',
+      visible: p.outline,
+      toggle: 'outline',
+      menu: 'area',
+    })}
+    <button type="button" class="outline wide add" data-act="import">${icon('upload')}Add site data</button>
+    <hr><h3>Reference layers</h3>
+    ${p.layers
+      .map((l, i) => row({ mark: layerSwatch(l), style: 'layer:' + i, name: l.name, act: 'layer:' + i, visible: l.visible, toggle: i, menu: 'layer:' + i }))
+      .reverse()
+      .join('')}
+    ${hidden ? '<p class="fine hiddenNote">Hidden layers are still screened.</p>' : ''}
+    <button class="outline wide add" data-act="add">${icon('plus')}Add layer</button>`;
+}
+
+function keepOff() {
+  const chosen = p.layers.filter((l) => l.clear).length;
+  const open = panel.querySelector('.keepClear')?.open;
+  return `<details class="keepClear" ${open ? 'open' : ''}><summary>Keep the outline off layers<span class="count">${chosen ? `${chosen} of ${p.layers.length}` : 'None'}</span></summary>
+    <p class="fine">Simplifying avoids these layers while the vertex limit allows. Anything your features or buffer touch still counts.</p>
+    ${p.layers.map((l, i) => check('clear:' + i, l.name, !!l.clear)).join('')}</details>`;
+}
+const needsTight = 'Needs the tight fit method';
+function boundaryTab() {
+  const all = p.features.length;
+  if (!all)
+    return `<div class="empty"><p>The review area is drawn around your site features. Add them first.</p>
+      <button type="button" class="outline wide" data-act="import">${icon('upload')}Add site data</button>
+      <button type="button" class="outline wide" data-act="coordinates">${icon('pin')}Enter coordinates</button></div>`;
+  const tight = p.mode === 'concave';
+  const apart = countPieces(map.includedFeatures) > 1;
+  return `<p class="inputs">Drawn around ${usedCount()} of ${all} features <button type="button" class="inline" data-act="features">Filter</button></p>
+    <label>Method<select data-setting="mode">${options({ concave: 'Tight fit (concave)', convex: 'Convex hull' }, p.mode)}</select></label>
+    <div class="pair">${field('vertices', p.groups.length ? 'Max vertices each' : 'Max vertices', p.vertices, `type="number" min="3" max="${MAX_VERTICES}" required data-setting="vertices" aria-describedby="verticesError"`)}
+    ${field('buffer', `Buffer (${unitName()})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" required data-setting="buffer" data-unit="${unitName()}" aria-describedby="bufferError"`)}</div>
+    <div class="fieldError" id="verticesError" role="alert"></div>
+    <div class="fieldError" id="bufferError" role="alert"></div>
+    ${
+      tight
+        ? check('hollows', 'Leave out hollow areas', p.hollows) + hollowSize() + (p.layers.length ? keepOff() : '')
+        : `<div class="locked"><label class="check"><input type="checkbox" disabled ${p.hollows ? 'checked' : ''} aria-describedby="tightOnly">Leave out hollow areas</label>
+          ${p.layers.length ? `<label class="check"><input type="checkbox" disabled ${p.layers.some((l) => l.clear) ? 'checked' : ''} aria-describedby="tightOnly">Keep the outline off layers</label>` : ''}
+          <p class="fine" id="tightOnly">${needsTight}.</p></div>`
+    }
+    <hr><h3>Site groups</h3>
+    ${
+      p.groups.length
+        ? `<ul class="groups">${groupList()}</ul>
+          <div class="pairButtons"><button type="button" class="outline" data-act="split" ${apart ? '' : 'disabled'}>Regroup</button>
+          <button type="button" class="outline" data-act="oneOutline">Use one outline</button></div>`
+        : `<div class="oneSite"><span>One outline for the whole site</span>
+          <button type="button" class="outline" data-act="split" ${apart ? '' : 'disabled'}>Split</button></div>`
+    }`;
+}
+
+const backTo = () =>
+  `<button type="button" class="back" data-act="back">${icon('right')}${view.back ? esc(groupName(p, view.back.id)) : view.from === 'layers' ? 'Layers' : 'Boundary'}</button>`;
+const title = (text) => `<h2 class="panelTitle" tabindex="-1">${esc(text)}</h2>`;
+
+function groupView() {
+  const { id } = view;
+  const own = p.groups.find((g) => g.id === id) || {};
+  const part = result?.parts.find((r) => r.id === id);
+  const n = countPieces(p.features.filter((f) => included(f) && (id ? f.group === id : !isGroup(f.group))));
+  const facts = part
+    ? `<p class="groupFacts"><b>${area(part.areaSqMeters)}</b>${part.verification.vertexCount} vertices · ${plural(n, 'feature')}</p>`
+    : `<p class="groupFacts">${esc(state || 'No included features')}</p>`;
+  const tight = p.mode === 'concave';
+  const site = (key, text) =>
+    own[key] === undefined
+      ? `<small class="fine">Whole-site setting</small>`
+      : `<button type="button" class="inline" data-act="siteSetting:${key}">Use ${text}</button>`;
+  return `${backTo()}${title(groupName(p, id))}${facts}
+    ${
+      id
+        ? `<label>Name<input data-own="name" value="${esc(own.name)}" maxlength="60" required aria-describedby="ownError"></label>
+      <div class="pair ownPair"><div><label>Max vertices<input type="number" data-own="vertices" min="3" max="${MAX_VERTICES}" step="1" value="${own.vertices ?? p.vertices}" aria-describedby="ownError"></label>${site('vertices', p.vertices)}</div>
+      <div><label>Buffer (${unitName()})<input type="number" data-own="buffer" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" value="${own.buffer ?? p.buffer}" aria-describedby="ownError"></label>${site('buffer', `${p.buffer} ${unitName()}`)}</div></div>
+      <div class="fieldError" id="ownError" role="alert"></div>
+      <label>Hollow areas<select data-own="hollows" ${tight ? '' : 'disabled'}>${options({ '': `Whole-site setting (${p.hollows ? 'left out' : 'filled'})`, true: 'Left out', false: 'Filled' }, String(own.hollows ?? ''))}</select></label>
+      ${tight ? '' : `<p class="fine">${needsTight}.</p>`}`
+        : '<p>These features were added after the groups were made. They share one outline until you move them to a group.</p>'
+    }
+    <div class="panelActions">${id ? `<button type="button" class="menu" data-act="style:group:${id}">${sample('area', areaLook(p, id))}Color and style</button>` : ''}${action('zoomGroup:' + id, 'Zoom to this group', 'fit')}${action('pickGroup:' + id, 'Pick these features to move them', 'lasso')}</div>`;
+}
+
+// What the style panel changes. `base` is the look without any choices, and `own`
+// the choices that differ from it.
+function styled(id) {
+  const [kind, arg] = id.split(':');
+  const put = (target, key, value) => {
+    if (value && Object.keys(value).length) target[key] = value;
+    else delete target[key];
+  };
+  if (kind === 'site') {
+    const used = p.features.filter(included);
+    return {
+      name: 'Project features',
+      features: used.length ? used : p.features,
+      base: siteLook({ figure: p.figure }),
+      own: p.siteStyle,
+      set: (style) => put(p, 'siteStyle', style),
+      hidden: !p.sites && 'sites',
+    };
+  }
+  if (kind === 'area')
+    return {
+      name: 'Review area',
+      base: lookOf('area'),
+      own: p.areaStyle,
+      set: (style) => put(p, 'areaStyle', style),
+      hidden: !p.outline && 'outline',
+    };
+  if (kind === 'group') {
+    const g = p.groups.find((x) => x.id === arg);
+    if (!g) return null;
+    return {
+      name: g.name,
+      base: areaLook(p),
+      own: g.style,
+      set: (style) => put(g, 'style', style),
+      hidden: !p.outline && 'outline',
+    };
+  }
+  const l = p.layers[arg];
+  if (!l) return null;
+  return {
+    name: l.name,
+    features: l.features,
+    base: layerLook({ kind: l.kind, service: l.service }),
+    own: { ...(l.color && l.color !== originalColor(l) && { color: l.color }), ...l.style },
+    set: ({ color, ...style }) => {
+      put(l, 'color', color);
+      put(l, 'style', style);
+    },
+    hidden: !l.visible && arg,
+  };
+}
+function styleView() {
+  const s = styled(view.id);
+  const look = { ...s.base, ...s.own };
+  const some = (...types) => !s.features?.length || s.features.some((f) => types.includes(f.type));
+  const points = s.features && some('point'),
+    areas = some('polygon', 'overlay'),
+    lines = areas || some('line');
+  const picks = (key, legend, draw, cls = '') =>
+    `<fieldset class="choices ${cls}"><legend>${legend}</legend><div>${Object.entries(key === 'color' ? palette : choices[key])
+      .map(
+        ([value, label]) =>
+          `<label ${draw ? `title="${label}"` : ''}><input type="radio" name="look-${key}" data-look="${key}" data-value="${value}" value="${value}" ${look[key].toLowerCase() === value ? 'checked' : ''}><span class="pick">${draw ? `${draw(value)}<span class="sr">${label}</span>` : label}</span></label>`,
+      )
+      .join('')}</div></fieldset>`;
+  const custom = !Object.hasOwn(palette, look.color.toLowerCase());
+  const all = view.id === 'area' && p.groups.length;
+  const colored = all && p.groups.every((g) => g.style?.color);
+  return `${backTo()}${title(s.name)}<p class="groupFacts">Color and style</p>
+    ${s.hidden ? `<p class="fine">Hidden on the map. <button type="button" class="inline" data-act="toggle:${s.hidden}">Show it</button></p>` : ''}
+    ${picks('color', 'Color', (c) => `<i style="background:${c}"></i>`, 'colors')}
+    <label class="custom ${custom ? 'on' : ''}">Custom color<input type="color" data-look="color" value="${look.color}"></label>
+    ${all ? `<p class="fine">${colored ? 'Each group has its own color.' : 'Groups can have their own colors.'} <button type="button" class="inline" data-act="${colored ? 'oneColor' : 'groupColors'}">${colored ? 'Use one color for all' : 'Color each group'}</button></p>` : ''}
+    ${points ? picks('marker', 'Point shape', (marker) => sample('point', { ...look, marker, size: 'medium' })) + picks('size', 'Point size', null, 'words') : ''}
+    ${lines ? picks('line', areas ? 'Outline' : 'Line', (line) => sample('line', { ...look, kind: 'site', line, weight: 'medium' })) + picks('weight', areas ? 'Outline width' : 'Line width', null, 'words') : ''}
+    ${areas ? picks('fill', 'Fill', (fill) => sample('area', { ...look, fill, line: 'solid', weight: 'medium' })) : ''}
+    <button type="button" class="outline wide" data-act="plainStyle" ${s.own && Object.keys(s.own).length ? '' : 'disabled'}>${view.id.startsWith('group:') ? 'Match the whole site' : 'Reset to default'}</button>`;
+}
+function setLook({ dataset, value }, done) {
+  const key = dataset.look,
+    s = view?.kind === 'style' && styled(view.id);
+  if (!s) return;
+  // Closing the color window reports its last color again.
+  if (value.toLowerCase() !== { ...s.base, ...s.own }[key].toLowerCase()) {
+    const { [key]: _, ...own } = s.own || {};
+    // A color picked for a group stays, even if it matches the site for now.
+    const keep = key === 'color' && view.id.startsWith('group:');
+    if (keep || value.toLowerCase() !== s.base[key].toLowerCase()) own[key] = value;
+    s.set(own);
+    changed('change map style', `style:${view.id}:${key}`);
+  }
+  // The color window closes if its field is replaced, so only redraw the map.
+  if (!done) return figure();
+  settling = stale = true;
+  setTimeout(() => {
+    settling = false;
+    letGo();
+  });
+}
+panel.addEventListener('click', ({ target: t }) => t.type === 'color' && (choosingColor = true));
+for (const type of ['pointerdown', 'keydown', 'change', 'focusout'])
+  document.addEventListener(type, () => (choosingColor = false), true);
+panel.addEventListener('input', ({ target: t }) => t.dataset.look && t.type === 'color' && setLook(t));
+panel.addEventListener('change', ({ target: t }) => t.dataset.look && setLook(t, true));
+
+const featureLimit = 200;
+function filterView() {
+  const count = (type) => p.features.filter((f) => f.type === type).length;
+  const types = ['point', 'line', 'polygon', 'overlay'].filter(count);
+  const folders = [...new Set(p.features.map((f) => f.folderId))];
+  // Points added by hand can be edited here.
+  const manual = (f) => !f.id && f.type === 'point' && f.points.length === 1;
+  const rows = p.features.map((f, i) => [f, i]);
+  const later = rows.slice(featureLimit);
+  const extra = new Set([
+    ...later.filter(([f]) => f.off).slice(0, featureLimit),
+    ...later.filter(([f]) => manual(f)).slice(-featureLimit),
+  ]);
+  const listed = [...rows.slice(0, featureLimit), ...later.filter((r) => extra.has(r))];
+  const byRule = (f) => matches(p, f);
+  const off = p.features.filter((f) => f.off).length;
+  return `${backTo()}${title('Filter features')}
+    <p class="groupFacts" role="status"><b>${usedCount()} of ${p.features.length}</b>shape the review area</p>
+    ${off ? `<button type="button" class="inline putBack" data-act="includeAll">Put back the ${off} you left out</button>` : ''}
+    ${types.length > 1 || types.some((t) => !p.types.includes(t)) ? `<h3>Types</h3>${types.map((t) => check('type:' + t, `${t[0].toUpperCase() + t.slice(1)}s (${count(t)})`, p.types.includes(t))).join('')}` : ''}
+    ${p.features.some((f) => !f.visible) ? check('hidden', 'Include features hidden in the source file', p.hidden) : ''}
+    ${folders.length > 1 || folders.some((f) => p.foldersOff.includes(f)) ? `<h3>Folders</h3>${folders.map((f, i) => check('folder:' + i, f, !p.foldersOff.includes(f))).join('')}` : ''}
+    <h3>Features</h3>
+    <ul class="featureList">${listed
+      .map(([f, i]) => {
+        return `<li><label class="check"><input type="checkbox" data-feature="${i}" ${included(f) ? 'checked' : ''} ${byRule(f) ? '' : 'disabled'}><span>${esc(f.name || `Unnamed ${f.type}`)}${byRule(f) ? '' : '<small class="fine">Left out by type or folder</small>'}</span></label>${manual(f) ? `<button type="button" aria-label="Edit ${esc(f.name)}" data-act="point:${i}">${icon('edit')}</button>` : ''}</li>`;
+      })
+      .join('')}</ul>
+    ${p.features.length > listed.length ? `<p class="fine">Showing the first ${featureLimit}, with recent points and features you left out. Pick others on the map.</p>` : ''}
+    <div class="panelActions">${action('groupTool', 'Pick on the map instead', 'lasso')}</div>
+    <h3>Source</h3><p class="fine">${esc([p.file, p.inventory].filter(Boolean).join(' · '))}</p>
+    ${p.warnings?.length ? `<p class="fine">${esc(p.warnings.join(' '))}</p>` : ''}`;
+}
+
+// Larger sites are too slow to measure on the page.
+const siteWithin = (limit) =>
+  p.features.filter(included).reduce((n, f) => n + (f.vertexCount || 1), 0) <= limit;
+// The gaps that would split this site in two, then three. They change only with
+// the included features.
+const gapMemo = { key: null };
+function gaps() {
+  const used = p.features.filter(included);
+  if (!gapMemo.key || !sameList(gapMemo.key, used))
+    Object.assign(gapMemo, { key: used, wide: 0, next: 0 }, siteWithin(1500) && siteGaps(p.features, included));
+  return gapMemo;
+}
+// Halfway between the two gaps, rounded, so the first try makes two groups.
+function firstGap() {
+  const { wide, next } = gaps();
+  if (!wide) return p.units === 'metric' ? 150 : 500;
+  const [w, n] = [wide, next].map((m) => m / unitMeters());
+  const round = Math.round((w + n) / 20) * 10;
+  return round > n && round < w ? round : Math.floor(w * 10) / 10;
+}
+function splitHint() {
+  if (p.groups.length || !result || hiddenGuides.has('split')) return '';
+  const { wide, next } = gaps();
+  // One gap far wider than the rest, and than the buffer around both sides.
+  if (!(wide > 2 * p.buffer * unitMeters() && wide >= 2 * next)) return '';
+  return `<div class="note"><button type="button" class="hide" data-act="hideSplit" aria-label="Hide this suggestion">${icon('x')}</button>
+    <p>The outline bridges a ${formatDistance(wide, p.units)} gap between two parts of this site.</p>
+    ${btn('data-act="splitHere"', 'Split into 2 groups')}</div>`;
+}
+function countNote(value) {
+  if (!usedCount()) return 'Include site features first.';
+  if (!(value > 0)) return 'Enter a distance above 0.';
+  if (!siteWithin(5000)) return 'Everything closer than this stays together.';
+  const n = gapGroups(p.features, included, value * unitMeters()).length;
+  return n === 1 ? 'No gap is this wide.' : n > maxGroups ? `Makes more than ${maxGroups} groups.` : `Makes ${n} groups.`;
+}
+function splitView() {
+  const most = Math.max(2, Math.min(maxGroups, countPieces(map.includedFeatures)));
+  const gap = groupGap === null ? firstGap() : +(groupGap / unitMeters()).toFixed(3);
+  const tuned = edited();
+  return `${backTo()}${title(p.groups.length ? 'Regroup the site' : 'Split into groups')}
+    <p>Each group gets its own outline, and can have its own buffer and vertices.</p>
+    ${p.groups.length ? `<p class="fine">This replaces your ${plural(p.groups.length, 'group')}${tuned ? `, including ${tuned} with ${tuned === 1 ? 'its' : 'their'} own name, style or settings` : ''}. You can undo it.</p>` : ''}
+    <div class="way"><div class="groupCount"><label>Split where gaps exceed (${unitName()})<input id="groupGap" type="number" min="0" step="any" value="${gap}" aria-describedby="gapNote groupError"></label>
+    <button type="button" class="outline" data-act="splitGaps">Split</button></div>
+    <p class="fine" id="gapNote" role="status">${countNote(gap)}</p></div>
+    <div class="way"><div class="groupCount"><label>Split into this many groups<input id="groupCount" type="number" min="2" max="${most}" step="1" value="${groupCount ?? Math.max(2, p.groups.length)}" aria-describedby="countNote groupError"></label>
+    <button type="button" class="outline" data-act="autoGroup">Split</button></div>
+    <p class="fine" id="countNote">Puts the closest features together.</p></div>
+    <div class="fieldError" id="groupError" role="alert"></div>
+    <div class="way"><button type="button" class="outline wide" data-act="groupTool">${icon('lasso')}Pick features on the map</button></div>`;
+}
+panel.addEventListener('input', ({ target: t }) => {
+  if (t.id === 'groupGap') $('#gapNote').textContent = countNote(t.valueAsNumber);
+});
+
+function groupList() {
+  return groupSets(p.groups, p.features)
+    .map(({ id, name, features, vertices, buffer, hollows }) => {
+      const part = result?.parts.find((r) => r.id === id);
+      const own = hasOwn({ vertices, buffer, hollows });
+      const facts = [
+        plural(countPieces(features.filter(included)), 'feature'),
+        part && area(part.areaSqMeters),
+        own && (buffer !== undefined ? `${buffer} ${unitName()} buffer` : 'own settings'),
+      ];
+      return `<li><button type="button" data-act="group:${id}" aria-label="Edit ${esc(name)}">${sample('area', areaLook(p, id))}<span>${esc(name)}
+        <small>${facts.filter(Boolean).join(' · ')}</small></span>${icon('right')}</button></li>`;
+    })
+    .join('');
+}
+
+// Leave unchanged parts alone, so only new results are read out.
+function fill(selector, html) {
+  const el = strip.querySelector(selector);
+  if (el.shown === html) return;
+  el.shown = html;
+  el.innerHTML = html;
+}
+// The result stays in view under every Boundary panel. Warnings are always shown.
+function drawStrip() {
+  const on = page === 'map' && p.features.length && (view ? view.kind !== 'style' : tab === 'boundary');
+  strip.hidden = !on;
+  if (!on) return;
+  if (!result) {
+    fill('#resultNotes', '');
+    fill('#boundaryResult', `<p class="wait">${esc(state)}</p>`);
+    return fill('#resultMore', '');
+  }
   const v = result.verification;
   const pairs = result.overlaps.map((ids) => ids.map((id) => groupName(p, id)).join(' and '));
-  return `<div class="stats"><strong>${icon('check')}Containment verified</strong>${grouped() ? `${result.parts.length} outlines, totals below<br>` : ''}${p.mode === 'concave' && result.usedConvexFallback ? 'Convex fallback<br>' : ''}
-    ${formatArea(result.areaSqMeters, p.units).primary} · ${v.vertexCount} vertices<br>Perimeter ${formatDistance(result.perimeterMeters, p.units)}<br>Clearance ${formatDistance(v.minClearance, p.units)}${result.savingsPercent > 0 ? '<br>' + result.savingsPercent.toFixed(1) + '% smaller than convex' : ''}</div>${pairs.length ? `<p class="warning">Outlines overlap: ${esc(pairs.join('; '))}. The total counts shared land more than once. Use a smaller buffer or fewer groups to separate them.</p>` : ''}`;
+  const facts = [
+    ['Perimeter', formatDistance(result.perimeterMeters, p.units)],
+    ['Clearance', formatDistance(v.minClearance, p.units)],
+    result.hollowSqMeters && ['Hollow areas left out', area(result.hollowSqMeters)],
+    result.savingsPercent > 0 && ['Smaller than convex', result.savingsPercent.toFixed(1) + '%'],
+    p.mode === 'concave' && result.usedConvexFallback && ['Method', 'Convex fallback'],
+  ].filter(Boolean);
+  const notes =
+    splitHint() +
+    outlineNote() +
+    reachNotes() +
+    (pairs.length
+      ? `<p class="warning">Outlines overlap: ${esc(pairs.join('; '))}. The total counts shared land more than once. Use a smaller buffer or fewer groups to separate them.</p>`
+      : '');
+  fill('#resultNotes', notes.trim());
+  fill(
+    '#boundaryResult',
+    `<p class="total"><b>${area(result.areaSqMeters)}</b>${grouped() ? `${result.parts.length} outlines · ` : ''}${v.vertexCount} vertices</p>
+    <p class="verified">${icon('check')}Containment verified</p>`,
+  );
+  fill(
+    '#resultMore',
+    `${openResult ? `<dl>${facts.map(([k, x]) => `<div><dt>${k}</dt><dd>${x}</dd></div>`).join('')}</dl><p class="fine">Not a property or project limit.</p>` : ''}
+    <div class="stripActions"><button type="button" class="inline" data-act="resultDetails" aria-expanded="${openResult}">${openResult ? 'Less' : 'Details'}</button>
+    <button type="button" class="inline" data-act="exportArea">${icon('download')}Export review area</button></div>`,
+  );
 }
-// Separate outlines for separate sites, made by distance or by hand.
-function groupPanel() {
-  const count = countPieces(map.includedFeatures);
-  const most = Math.min(maxGroups, count);
-  const off = count < 2 ? 'disabled' : '';
-  const sets = groupSets(p.groups, p.features);
-  const list = p.groups.length
-    ? sets
-        .map(({ id, name, features }) => {
-          const part = result?.parts.find((r) => r.id === id);
-          const n = countPieces(features.filter(included));
-          return `<li><button type="button" data-act="group:${id}" aria-label="Edit ${esc(name)}"><span>${esc(name)}</span>
-            <small>${n} ${n === 1 ? 'feature' : 'features'}${part ? ' · ' + formatArea(part.areaSqMeters, p.units).primary : n ? '' : ' included'}</small>${icon('edit')}</button></li>`;
-        })
-        .join('')
-    : '';
-  return `<hr><h3>Site groups</h3>
-    ${list ? `<ul class="groups">${list}</ul>` : '<p>Give separate sites their own outlines.</p>'}
-    <div class="groupCount"><label>Number of groups<input id="groupCount" type="number" min="2" max="${Math.max(2, most)}" step="1" value="${groupCount ?? Math.max(2, p.groups.length)}" ${off} aria-describedby="groupHelp groupError"></label>
-    <button type="button" class="outline" data-act="autoGroup" ${off}>Group by distance</button></div>
-    <div class="fieldError" id="groupError" role="alert"></div>
-    <button type="button" class="outline wide" data-act="groupTool" ${off}>${icon('lasso')}Pick groups on the map</button>
-    <p class="fine" id="groupHelp">${count < 2 ? 'Grouping needs at least two included features.' : 'Group by distance uses k-means on feature centers. It replaces the current groups. Buffer and vertices apply to each outline.'}</p>
-    ${p.groups.length ? check('groupNames', 'Label groups on the map', p.groupNames) + action('oneOutline', 'Use one outline', 'polygon') : ''}<hr>`;
+
+function drawInspector() {
+  if (page === 'workflow') {
+    strip.hidden = true;
+    panel.removeAttribute('aria-labelledby');
+    panel.removeAttribute('role');
+    return reviews.outline();
+  }
+  panel.setAttribute('role', 'tabpanel');
+  if (view?.kind === 'group' && !(p.groups.length && groupSets(p.groups, p.features).some((g) => g.id === view.id)))
+    view = null;
+  if (view && view.kind !== 'style' && !p.features.length) view = null;
+  // Undo can take away or move what the style panel was changing.
+  if (view?.kind === 'style') {
+    const name = styled(view.id)?.name;
+    if (name === undefined || (view.name ??= name) !== name) view = null;
+  }
+  all('[role=tab]').forEach((b) => {
+    const on = b.dataset.tab === tab;
+    b.setAttribute('aria-selected', on);
+    b.tabIndex = on ? 0 : -1;
+  });
+  panel.setAttribute('aria-labelledby', 'tab-' + tab);
+  const key = panelKey();
+  if (shownPanel !== key) scrolls[shownPanel] = panel.scrollTop;
+  panel.innerHTML = view
+    ? { group: groupView, filter: filterView, split: splitView, style: styleView }[view.kind]()
+    : tab === 'layers'
+      ? layersTab()
+      : boundaryTab();
+  if (shownPanel !== key) {
+    shownPanel = key;
+    panel.scrollTop = view ? 0 : scrolls[key] || 0;
+  }
+  drawStrip();
+  highlight();
 }
-function applyAutoGroups() {
-  const input = $('#groupCount');
-  groupCount = input.valueAsNumber;
+
+// Outline the open group on the map, over the figure.
+function highlight() {
+  const svg = $('#groupMark');
+  const ring = page === 'map' && !images.plate && view?.kind === 'group' && result?.parts.find((r) => r.id === view.id)?.ringWgs84;
+  svg.toggleAttribute('hidden', !ring);
+  if (!ring) return;
+  const c = $('#viewport');
+  for (const [side, size] of Object.entries({ left: c.offsetLeft, top: c.offsetTop, width: c.offsetWidth, height: c.offsetHeight }))
+    svg.style[side] = size + 'px';
+  // The canvas draws at its own size, then scales to fit the page.
+  svg.setAttribute('viewBox', `0 0 ${map.cssWidth} ${map.cssHeight}`);
+  const spots = ring.map((c) => toCanvas(...c)).map(({ x, y }) => x.toFixed(1) + ' ' + y.toFixed(1));
+  const d = 'M' + spots.join('L') + 'Z';
+  svg.innerHTML = `<path class="halo" d="${d}"/><path d="${d}"/>`;
+}
+
+// Row menus
+function menuItems(key) {
+  const [kind, n] = key.split(':'),
+    i = Number(n);
+  const flag = (id, label, off) => ({ id: 'flag:' + id, label, on: p[id], off });
+  if (kind === 'site')
+    return [
+      { id: 'zoomTo:site', label: 'Zoom to features', off: !p.features.length },
+      { id: 'style:site', label: 'Color and style…' },
+      '-',
+      flag('names', 'Show feature labels'),
+      flag('excluded', 'Show features left out'),
+    ];
+  if (kind === 'area')
+    return [
+      { id: 'zoomTo:area', label: 'Zoom to review area', off: !result },
+      { id: 'style:area', label: 'Color and style…' },
+      { id: 'exportArea', label: 'Export review area…', off: !result },
+      '-',
+      p.groups.length ? flag('groupNames', 'Show group names') : null,
+      flag('labels', 'Show vertex numbers'),
+      flag('ghost', 'Compare convex outline', p.mode === 'convex'),
+    ].filter(Boolean);
+  const last = p.layers.length - 1;
+  return [
+    { id: 'zoomTo:layer:' + i, label: 'Zoom to layer' },
+    { id: 'style:layer:' + i, label: 'Color and style…' },
+    { id: 'layer:' + i, label: 'Edit details…' },
+    '-',
+    { id: 'raise:' + i, label: 'Move up', off: i === last },
+    { id: 'lower:' + i, label: 'Move down', off: i === 0 },
+    '-',
+    { id: 'remove:' + i, label: 'Remove layer', danger: true },
+  ];
+}
+function drawMenu() {
+  rowMenu.innerHTML = menuItems(menuFor)
+    .map((m) =>
+      m === '-'
+        ? '<div role="separator"></div>'
+        : `<button type="button" tabindex="-1" data-act="${m.id}" ${m.off ? 'disabled' : ''} ${m.on === undefined ? 'role="menuitem"' : `role="menuitemcheckbox" aria-checked="${!!m.on}"`} class="${m.danger ? 'danger' : ''}"><span class="tick">${m.on ? icon('check') : ''}</span>${esc(m.label)}</button>`,
+    )
+    .join('');
+}
+const menuButton = () => panel.querySelector(`[data-menu="${menuFor}"]`);
+function openMenu(button) {
+  if (rowMenu.matches(':popover-open') && menuFor === button.dataset.menu) return rowMenu.hidePopover();
+  menuFor = button.dataset.menu;
+  drawMenu();
+  rowMenu.setAttribute('aria-label', button.getAttribute('aria-label'));
+  rowMenu.showPopover();
+  const at = button.getBoundingClientRect(),
+    size = rowMenu.getBoundingClientRect();
+  rowMenu.style.left = Math.max(8, Math.min(innerWidth - size.width - 8, at.left)) + 'px';
+  rowMenu.style.top = (at.bottom + 4 + size.height > innerHeight - 8 ? at.top - size.height - 4 : at.bottom + 4) + 'px';
+  rowMenu.querySelector('button:enabled')?.focus();
+}
+rowMenu.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab') return rowMenu.hidePopover();
+  const items = [...rowMenu.querySelectorAll('button:enabled')];
+  const at = items.indexOf(document.activeElement);
+  const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  items.at(next % items.length).focus();
+});
+rowMenu.addEventListener('toggle', (e) => {
+  if (e.newState === 'closed' && [document.body, null].includes(document.activeElement)) menuButton()?.focus({ preventScroll: true });
+});
+$('.tabs').addEventListener('keydown', (e) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const next = { Home: 'layers', End: 'boundary' }[e.key] || (tab === 'layers' ? 'boundary' : 'layers');
+  if (next === tab) return;
+  view = null;
+  tab = next;
+  inspector();
+  $('#tab-' + tab).focus();
+});
+
+// Leave features out of the review area, or put them back.
+const leave = (features, chosen, off) =>
+  features.map((f, i) => {
+    if (!chosen(i) || !!f.off === off) return f;
+    const { off: _, ...rest } = f;
+    return off ? { ...rest, off } : rest;
+  });
+
+// Settings of one group apply as soon as a field is left, like the site's own.
+panel.addEventListener('change', ({ target: t }) => {
+  if (t.dataset.feature !== undefined) {
+    const at = Number(t.dataset.feature);
+    p.features = leave(p.features, (i) => i === at, !t.checked);
+    changed(t.checked ? 'include feature' : 'leave out feature');
+    return compute(false);
+  }
+  const key = t.dataset.own;
+  if (!key || view?.kind !== 'group') return;
+  if (!checkOwn(t)) return;
+  const { id } = view;
+  let value = t.value.trim();
+  if (key === 'hollows') value = value === '' ? undefined : value === 'true';
+  else if (key !== 'name') {
+    value = value === '' || Number(value) === p[key] ? undefined : Number(value);
+    // An empty field goes back to the whole-site value.
+    if (value === undefined) t.value = p[key];
+  }
+  t.defaultValue = t.value;
+  if (value !== p.groups.find((g) => g.id === id)[key]) setOwn(id, key, value);
+});
+function ownProblem(t) {
+  const key = t.dataset.own,
+    name = t.value.trim().toLowerCase();
+  if (key === 'name') {
+    if (!name) return 'Enter a group name.';
+    const taken = [...p.groups, ungrouped].some((g) => g.id !== view.id && g.name.toLowerCase() === name);
+    return taken ? 'Another group has this name.' : '';
+  }
+  if (t.validity.valid) return '';
+  const most = (+t.max).toLocaleString('en-US');
+  return key === 'vertices' ? `Enter a whole number from 3 to ${most}.` : `Enter a buffer from 0 to ${most} ${unitName()}.`;
+}
+function checkOwn(t) {
+  const problem = ownProblem(t);
+  t.setAttribute('aria-invalid', String(!!problem));
+  // The fields share one message, so another field's problem stays on screen.
+  const other = panel.querySelector('[data-own][aria-invalid=true]');
+  $('#ownError').textContent = problem || (other ? ownProblem(other) : '');
+  return !problem;
+}
+function setOwn(id, key, value) {
+  p.groups = p.groups.map((g) => {
+    if (g.id !== id) return g;
+    const { [key]: _, ...rest } = g;
+    return value === undefined ? rest : { ...rest, [key]: value };
+  });
+  changed(key === 'name' ? 'rename group' : 'change group settings');
+  // Wait for the change event to end, so Tab still reaches the next field.
+  setTimeout(() => {
+    const inside = panel.contains(document.activeElement);
+    if (key === 'name') render();
+    else compute(false, true);
+    if (!inside || document.activeElement !== document.body) return;
+    // Tab had reached the button that puts the site value back, which is gone.
+    const fields = [...panel.querySelectorAll('[data-own]:enabled')];
+    const at = fields.findIndex((f) => f.dataset.own === key);
+    (fields[at + 1] || fields[at])?.focus({ preventScroll: true });
+  });
+}
+
+function boundsOf(coords) {
+  const [xs, ys] = [0, 1].map((k) => coords.map((c) => c[k]));
+  return [xs, ys].map((v) => [v.reduce((a, b) => Math.min(a, b)), v.reduce((a, b) => Math.max(a, b))]);
+}
+function zoomTo(coords) {
+  if (!coords.length) return;
+  const [[w, e], [s, n]] = boundsOf(coords);
+  const pad = Math.max(e - w, n - s) ? 0 : 0.002;
+  map.showBox([w - pad, s - pad, e + pad, n + pad], 0.68);
+}
+const coordsOf = (features) => features.flatMap((f) => [...f.points, ...f.polylines.flat()]);
+// One place reports what a new set of groups replaced.
+function regrouped(next, label) {
+  const before = p.groups.length,
+    tuned = edited(),
+    colored = before && p.groups.every((g) => g.style?.color);
+  Object.assign(p, next);
+  if (colored) p.groups = colorGroups(p.groups);
+  changed(label);
+  view = null;
+  tab = 'boundary';
+  compute();
+  notify(
+    before
+      ? `Replaced ${plural(before, 'group')} with ${next.groups.length}.${tuned ? ` ${tuned} had ${tuned === 1 ? 'its' : 'their'} own name, style or settings.` : ''}`
+      : `Split the site into ${next.groups.length} groups.`,
+    true,
+  );
+  $('#boundaryResult')?.focus({ preventScroll: true });
+}
+
+// Which of the two outlines a large site is using.
+function outlineNote() {
+  if (result.coarse)
+    return '<p class="warning">This site took too long to outline in detail, so this outline is coarse. Filter features or split the site into groups for a closer fit.</p>';
+  if (!outlines.quick) return '';
+  const { precise } = outlines;
+  const text = result === precise
+    ? 'Screening and exports use the precise outline.'
+    : `Screening and exports use a quick outline of this large site. ${
+        precise
+          ? `The precise one is ready, at ${formatArea(precise.areaSqMeters, p.units).primary}.`
+          : refining
+            ? 'The precise one is being calculated in the background.'
+            : outlines.same
+              ? 'The precise one was no smaller, so the quick one stays in use.'
+              : 'This device could not finish the precise one.'
+      }`;
+  return `<p class="fine">${esc(text)}</p>${precise && !p.precise ? btn('data-act="usePrecise"', 'Use precise outline', 'check') : ''}
+    ${check('precise', 'Always use the precise outline', p.precise)}`;
+}
+// Overlaps that come from the drawn shape and not from the project itself.
+function reachNotes() {
+  const short = result.parts.filter((r) => r.clearVertices);
+  const notes = short.map((r) => {
+    const name = grouped() ? groupName(p, r.id) : 'The outline';
+    const n = r.clearVertices;
+    return `<p class="warning">${esc(name)} needs ${n} vertices to stay off the layers you chose.${n > MAX_VERTICES ? ` The limit is ${MAX_VERTICES}, so split it into smaller groups.` : ''}</p>
+      ${n > MAX_VERTICES ? '' : btn(`data-act="clearVertices:${r.id}"`, `Use ${n} vertices`)}`;
+  });
+  const reached = p.layers.filter((_, i) => result.outlineOnly?.[i]?.size);
+  const names = (list) => esc(list.map((l) => l.name).join(', '));
+  const open = reached.filter((l) => !l.clear);
+  if (p.mode === 'convex')
+    return reached.length
+      ? `<p class="warning">Only the drawn outline reaches some of ${names(reached)}. No project feature or its buffer comes that close. A convex hull cannot avoid them, so use the tight fit method.</p>`
+      : '';
+  if (open.length)
+    notes.push(`<p class="warning">Only the drawn outline reaches some of ${names(open)}. No project feature or its buffer comes that close.</p>
+      ${btn('data-act="keepClear"', 'Keep the outline off')}`);
+  // The precise outline often clears what the quick one reaches.
+  const way =
+    result === outlines.quick && (outlines.precise || refining)
+      ? `but this is the quick one. ${outlines.precise ? 'Try the precise outline.' : 'The precise one may stay clear.'}`
+      : `across an enclosed area or between separate features. ${
+          p.hollows ? 'Split the site at gaps.' : 'Leave out hollow areas, or split the site at gaps.'
+        }`;
+  if (!open.length && reached.length && !short.length)
+    notes.push(`<p class="warning">The outline still reaches some of ${names(reached)}, ${way}</p>`);
+  return notes.join('');
+}
+const unitMeters = () => (p.units === 'metric' ? 1 : METERS_PER_FOOT);
+function applyAutoGroups(atGaps = false) {
+  const input = $(atGaps ? '#groupGap' : '#groupCount');
+  const value = input.valueAsNumber;
+  if (atGaps) groupGap = value > 0 ? value * unitMeters() : null;
+  else groupCount = value;
   try {
-    const next = autoGroup(p.features, included, groupCount);
-    Object.assign(p, next);
-    // Keep the typed number when the panel is redrawn.
+    const next = atGaps
+      ? splitAtGaps(p.features, included, value * unitMeters())
+      : autoGroup(p.features, included, value);
+    if (atGaps) groupCount = null;
     input.defaultValue = input.value;
-    changed('group features by distance');
-    compute();
+    regrouped(next, atGaps ? 'split the site at gaps' : 'group features by distance');
   } catch (e) {
     $('#groupError').textContent = e.message;
     input.setAttribute('aria-invalid', 'true');
@@ -518,82 +1288,49 @@ function showPicked() {
   bar.hidden = tool !== 'group';
   if (bar.hidden) return;
   const none = picked.size ? '' : 'disabled';
+  const inside = bar.contains(document.activeElement);
   keepFocus(bar, () => {
     bar.innerHTML = `<p><strong role="status">${picked.size} picked</strong> Click features, or drag a loop around them.</p>
       <div class="actions"><button type="button" class="primary" data-act="newGroup" ${none}>New group</button>
       ${p.groups.length ? `<button type="button" class="outline" data-act="chooseGroup" ${none}>Move to…</button>` : ''}
+      <button type="button" class="outline" data-act="leaveOut" ${none}>Leave out of review area</button>
       <button type="button" data-act="clearPicked" ${none}>Clear</button><button type="button" data-act="endGroups">Done</button></div>`;
   });
+  // The button that was used is off again once nothing is picked.
+  if (inside && !bar.contains(document.activeElement))
+    bar.querySelector('[data-act=endGroups]').focus({ preventScroll: true });
 }
 function movePicked(id) {
   const n = picked.size;
+  const colored = p.groups.length && p.groups.every((g) => g.style?.color);
   const { group, ...next } = moveToGroup(p, picked, id);
   Object.assign(p, next);
+  if (colored) p.groups = colorGroups(p.groups);
   groupCount = null;
   changed(id ? 'move features to a group' : 'make a group');
   modal.close();
   compute();
   const moved = `${n} ${n === 1 ? 'feature' : 'features'}`;
   notify(
-    p.groups.length ? `${id ? 'Moved' : 'Separated'} ${moved} ${id ? 'to' : 'as'} ${group.name}.` : 'Every feature is in one group, so the site has one outline.',
+    p.groups.length ? `${id ? 'Moved' : 'Separated'} ${moved} ${id ? 'to' : 'as'} ${group.name}.` : `Every feature is in one group, so the site has one outline${
+          ['vertices', 'buffer', 'hollows', 'style'].some((k) => group[k] !== undefined) ? ` with the settings of ${group.name}` : ''
+        }.`,
     true,
   );
 }
-function editGroup(id) {
-  const name = groupName(p, id);
-  dialog(
-    id ? 'Site group' : ungrouped.name,
-    (id
-      ? field('name', 'Group name', name, 'required maxlength="60"')
-      : '<p>These features were added after the groups were made. They share one outline until you move them to a group.</p>') +
-      action('zoomGroup:' + id, 'Show on map', 'fit') +
-      action('pickGroup:' + id, 'Pick these features to move them', 'lasso'),
-    id
-      ? (d) => {
-          const next = d.name.trim();
-          if (!next) throw Error('Enter a group name.');
-          if ([...p.groups, ungrouped].some((g) => g.id !== id && g.name.toLowerCase() === next.toLowerCase()))
-            throw Error('Another group has this name.');
-          p.groups = p.groups.map((g) => (g.id === id ? { ...g, name: next } : g));
-          changed('rename group');
-          render();
-        }
-      : null,
+// The smallest hollow to leave out, shown in acres or hectares.
+const hollowUnit = () => (p.units === 'metric' ? [10000, 'ha'] : [SQ_METERS_PER_ACRE, 'ac']);
+function hollowSize() {
+  if (!p.hollows && !p.groups.some((g) => g.hollows)) return '';
+  const [size, unit] = hollowUnit();
+  return (
+    field(
+      'hollowMin',
+      `Smallest hollow to leave out (${unit})`,
+      +(p.hollowMin / size).toFixed(3),
+      `type="number" min="0.001" step="any" required data-setting="hollowMin" data-unit="${unit}" aria-describedby="hollowMinError"`,
+    ) + '<div class="fieldError" id="hollowMinError" role="alert"></div>'
   );
-}
-function drawInspector() {
-  if (page === 'workflow') return reviews.outline();
-  all('[data-tab]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tab === tab));
-  const site = map.includedFeatures;
-  if (tab === 'layers') {
-    panel.innerHTML = `<h3>Project layers</h3>
-      ${row(swatch('outline'), 'Review area', p.outline, 'boundary', 'outline')}
-      ${row(
-        swatch(symbolOf(site), 'var(--site)', 'site'),
-        site.every((f) => f.type === 'point') ? 'Points of interest' : 'Project features',
-        p.sites,
-        'features',
-        'sites',
-        site.reduce((n, f) => n + (f.points.length || 1), 0),
-      )}
-      <hr><h3>Reference layers</h3>
-      ${p.layers.map((l, i) => row(layerSwatch(l), l.name, l.visible, 'layer:' + i, i)).join('')}
-      <button class="outline wide add" data-act="add">${icon('plus')}Add layer</button>
-      <button class="outline wide areasLink" data-act="areas">${icon('download')}Download map areas</button>`;
-    return;
-  }
-  panel.innerHTML = `<h3>Review area</h3><p>The shape around your site features, with the buffer below. It is not a property or project limit.</p>
-    <label>Method<select data-setting="mode">${options({ concave: 'Tight fit (concave)', convex: 'Convex hull' }, p.mode)}</select></label>
-    <div class="pair">${field('vertices', p.groups.length ? 'Max vertices each' : 'Max vertices', p.vertices, 'type="number" min="3" max="1000" required data-setting="vertices" aria-describedby="verticesError"')}
-    ${field('buffer', `Buffer (${p.units === 'metric' ? 'm' : 'ft'})`, p.buffer, `type="number" min="0" max="${p.units === 'metric' ? 12192 : 40000}" step="any" required data-setting="buffer" data-unit="${p.units === 'metric' ? 'm' : 'ft'}" aria-describedby="bufferError"`)}</div>
-    <div class="fieldError" id="verticesError" role="alert"></div>
-    <div class="fieldError" id="bufferError" role="alert"></div>
-    <label>Units<select data-setting="units">${options({ imperial: 'Feet & acres', metric: 'Meters & hectares' }, p.units)}</select></label>
-    <div id="boundaryResult" role="status">${boundaryResult()}</div>
-    ${groupPanel()}
-    ${action('features', 'Filter project features', 'layers')}
-    ${check('names', 'Label project features', p.names)}${check('labels', 'Number vertices', p.labels)}${check('ghost', 'Compare convex outline', p.ghost)}${check('excluded', 'Show excluded features', p.excluded)}
-    <button class="outline wide" data-act="shape" ${result ? '' : 'disabled'}>${icon('download')}PHS shapefile</button>`;
 }
 function navigate(next) {
   start.hide();
@@ -635,29 +1372,18 @@ function updateHint() {
     }
     msg = `${formatDistance(distance, p.units)}${pts.length > 2 ? ' · ' + formatArea(enclosed, p.units).primary + ' enclosed' : ''} · Click to measure · Esc to clear`;
   } else if (tool === 'point') msg = 'Click to add points · Esc to finish';
+  else if (map.hoverRing >= 0 && $('#toast').hidden)
+    msg = p.groups.length ? `${groupName(p, map.ringIds[map.hoverRing])} · Click for its settings` : 'Click to edit the boundary';
   else if (map.missing)
     msg = map.saved
       ? 'Outside downloaded coverage · Zoom in or add cells'
       : 'Incomplete basemap · Zoom in or change basemap';
   const center = map.toWgs84(map.cssWidth / 2, map.cssHeight / 2);
-  $('#coords').textContent = `${center[1].toFixed(5)}°, ${center[0].toFixed(5)}°`;
+  // A redraw without a move keeps the position of the mouse.
+  const at = `${center[1].toFixed(5)}°, ${center[0].toFixed(5)}°`;
+  if (at !== updateHint.at) $('#coords').textContent = updateHint.at = at;
   $('#hint').hidden = !msg;
   $('#hint').textContent = msg;
-}
-function filters() {
-  const folders = [...new Set(p.features.map((f) => f.folderId))];
-  const manual = p.features
-    .map((f, i) => [f, i])
-    .filter(([f]) => !f.id && f.type === 'point' && f.points.length === 1);
-  dialog(
-    'Project features',
-    `<p>${esc(p.file)} · ${p.features.length} features<br>${esc(p.inventory)} ${esc(p.warnings?.join(' '))}</p>
-    <h3>Include in boundary</h3>${['point', 'line', 'polygon', 'overlay'].map((type) => check('type:' + type, type + 's (' + p.features.filter((f) => f.type === type).length + ')', p.types.includes(type))).join('')}
-    ${check('hidden', 'Include hidden features', p.hidden)}
-    <h3>Folders</h3>${folders.map((f, i) => check('folder:' + i, f, !p.foldersOff.includes(f))).join('')}
-    ${manual.length ? '<h3>Points</h3>' + manual.map(([f, i]) => action('point:' + i, f.name, 'pin')).join('') : ''}
-    <button type="button" class="primary wide" data-act="close">Done</button>`,
-  );
 }
 function leftOutHtml(l, i) {
   const n = l.omitted?.length;
@@ -665,49 +1391,24 @@ function leftOutHtml(l, i) {
     ${n ? action('include:' + i, `Include ${n} switched-off ${n === 1 ? 'feature' : 'features'}`, 'eye') : ''}`;
 }
 function editLayer(i) {
-  const l = p.layers[i],
-    shown = layerColor(l);
+  const l = p.layers[i];
   dialog(
     'Layer details',
     `${field('name', 'Layer name', l.name, 'required maxlength="65"')}
-    <div class="pair"><label>Category<select name="kind">${options(categories, l.kind)}</select></label>
-    ${field('color', 'Color', shown, 'type="color"')}</div>
+    <label>Category<select name="kind">${options(categories, l.kind)}</select></label>
     ${field('source', 'Source and date', l.source, 'required')}
     ${Object.hasOwn(services, l.service || '') ? originHtml(l.service, esc) : ''}
-    <div class="leftOut" role="status">${leftOutHtml(l, i)}</div>
-    <div class="actions order"><button type="button" class="outline" data-act="raise:${i}">↑ Move up</button>
-    <button type="button" class="outline" data-act="lower:${i}">↓ Move down</button><span class="fine"><span role="status"></span> Lower layers draw on top.</span></div>
-    ${action('remove:' + i, 'Remove layer', 'x')}`,
-    ({ color, ...data }) => {
+    <div class="leftOut" role="status">${leftOutHtml(l, i)}</div>`,
+    (data) => {
       // The field joins the lines of a source with several map cells.
       if (data.source === l.source.replace(/[\r\n]/g, '')) delete data.source;
       Object.assign(l, data);
-      // An untouched color follows the category.
-      if (color !== shown) l.color = color;
-      if (l.color === colors[l.kind]) delete l.color;
+      // Without a choice of its own, the color follows the category.
+      if (l.color === originalColor(l)) delete l.color;
       changed('edit layer details');
       render();
     },
   );
-  layerPlace(i);
-}
-// Moving a layer updates its open dialog in place, so typed details and the
-// focused button stay.
-function layerPlace(i) {
-  const button = (key) => modal.querySelector(`[data-act^="${key}:"]`);
-  const up = button('raise'),
-    down = button('lower'),
-    count = p.layers.length;
-  for (const key of ['raise', 'lower', 'remove', 'include'])
-    if (button(key)) button(key).dataset.act = key + ':' + i;
-  if (i && i < count - 1) up.disabled = down.disabled = false;
-  else {
-    const [end, other] = i ? [down, up] : [up, down];
-    other.disabled = count < 2;
-    if (document.activeElement === end) other.focus();
-    end.disabled = true;
-  }
-  modal.querySelector('.order [role=status]').textContent = `Layer ${i + 1} of ${count}.`;
 }
 function projectMenu() {
   dialog(
@@ -778,9 +1479,9 @@ function addLayer() {
   dialog(
     'Add reference layer',
     action('reference', 'Choose local files', 'folder') +
-      '<p class="fine">GeoJSON, KML, KMZ, GPX, CSV or zipped shapefile</p><hr><h3>Public data</h3>' +
-      action('areas:wetland', 'Select cells on the map', 'map') +
+      '<p class="fine">GeoJSON, KML, KMZ, GPX, CSV or zipped shapefile</p><hr><h3>Download public data</h3>' +
       Object.entries(services)
+        .sort(([a], [b]) => (b === 'wetland') - (a === 'wetland'))
         .map(
           ([key, [name]]) =>
             `<button type="button" class="menu" data-act="areas:${key}">${icon('globe')}<span>${esc(name)}<small>${esc(originOf(key).publisher)}</small></span></button>`,
@@ -798,24 +1499,23 @@ function sourcesHtml() {
     ${list(Object.keys(services), (k) => services[k][0])}${list(Object.keys(products), (k) => products[k] + ' basemap')}`;
 }
 function basemaps() {
+  const pick = (k, label, glyph) =>
+    `<button type="button" class="menu ${p.base === k ? 'current' : ''}" data-act="base:${k}" ${p.base === k ? 'aria-current="true"' : ''}>${icon(glyph)}${esc(label)}${p.base === k ? '<span class="now">In use</span>' : ''}</button>`;
   dialog(
     'Basemap',
-    action('areas', 'Download map areas', 'download') +
-      '<h3>In this project</h3>' +
-      Object.entries(p.offline)
-        .map(
-          ([k, set]) =>
-            action(
-              'base:' + k,
-              products[k] + ' · ' + set.cells.length + (set.cells.length === 1 ? ' cell' : ' cells'),
-              'layers',
-            ) + action('areas:' + k, 'Manage ' + products[k] + ' cells', 'map'),
-        )
-        .join('') +
-      (p.raster ? action('base:raster', 'Local image · ' + p.raster.source, 'map') : '') +
-      action('base:overview', 'US overview', 'globe') +
-      action('base:grid', 'Coordinate grid', 'map') +
-      action('base:sample', 'USGS Topo · Snoqualmie only', 'map') +
+    Object.entries(p.offline)
+      .map(
+        ([k, set]) =>
+          pick(k, `${products[k]} · ${plural(set.cells.length, 'cell')}`, 'layers') +
+          action('areas:' + k, 'Manage ' + products[k] + ' cells', 'map'),
+      )
+      .join('') +
+      (p.raster ? pick('raster', 'Local image · ' + p.raster.source, 'map') : '') +
+      pick('sample', 'USGS Topo · Snoqualmie only', 'map') +
+      pick('overview', 'US overview', 'globe') +
+      pick('grid', 'Coordinate grid', 'map') +
+      '<hr>' +
+      action('areas', 'Download a basemap', 'download') +
       action('raster', 'Import a local map image', 'upload') +
       action('sources', 'Where this data comes from', 'book'),
   );
@@ -912,6 +1612,7 @@ async function addFiles(files, role) {
       compute(true);
     } else {
       tab = 'layers';
+      view = null;
       refresh();
     }
   }
@@ -922,7 +1623,9 @@ async function addFiles(files, role) {
     );
   else if (layers === 1) editLayer(p.layers.length - 1);
   if (layers > 1)
-    warnings.unshift(`Added ${layers} layers. Check each category and source in the layer options.`);
+    warnings.unshift(`Added ${layers} layers. Check each category and source under Edit details.`);
+  if (added && role === 'append' && p.groups.length)
+    warnings.push('New features share an Ungrouped outline until you move them to a group.');
   if (warnings.length) notify(warnings.join(' '));
 }
 let dropped = [];
@@ -1109,15 +1812,14 @@ async function importData(file, role) {
 }
 function importMenu() {
   dialog(
-    'Import data',
-    `<p>Open KMZ, KML, WGS 84 GeoJSON, GPX, CSV with latitude and longitude, or a zipped shapefile with .prj.</p>` +
-      action('site', 'Start project from file', 'upload') +
-      action('append', 'Add project features', 'plus') +
+    'Add site data',
+    `<p>KMZ, KML, WGS 84 GeoJSON, GPX, CSV with latitude and longitude, or a zipped shapefile with .prj.</p>` +
+      action('append', p.features.length ? 'Add features from a file' : 'Choose a file', 'upload') +
       action('coordinates', 'Enter coordinates', 'pin') +
-      action('reference', 'Add reference layers', 'layers') +
-      action('template', 'Load template', 'layout') +
-      action('plate', 'Place finished map image', 'map') +
-      action('open', 'Open saved project', 'folder'),
+      '<hr>' +
+      action('site', 'Start a new project from a file', 'plus') +
+      action('open', 'Open saved project', 'folder') +
+      '<p class="fine">For wetlands, habitat and other data to screen, use Add layer.</p>',
   );
 }
 const fileName = (ext, name = p.name) => (name.replace(/[^\w.-]+/g, '_') || 'review') + '.' + ext;
@@ -1194,7 +1896,9 @@ function exportMenu() {
   );
 }
 async function output(key, proceed = false) {
-  const only = modal.open ? $('#exportGroup')?.value : '';
+  const chosen = modal.open ? $('#exportGroup')?.value : '';
+  // Groups can change while the export waits, so remember the group itself.
+  const group = chosen ? result.parts[chosen].id : null;
   modal.close();
   if (key === 'saveTemplate') {
     const sections = p.doc.sections.map(({ heading, kind, text }) => ({ heading, kind, text }));
@@ -1206,6 +1910,7 @@ async function output(key, proceed = false) {
     notify('Template includes section text and figure settings.');
     return;
   }
+  if (refining && p.precise) notify('The export starts when the precise outline is ready.');
   await boundaryReady();
   // The click may come before the redraw that a held button postponed.
   if (stale) figure();
@@ -1214,9 +1919,12 @@ async function output(key, proceed = false) {
     const all = result.parts.map((r) => ({
       name: grouped() ? groupName(p, r.id) : '',
       ringWgs84: r.ringWgs84,
+      holesWgs84: r.holesWgs84,
       stats: { ...r, bufferDisplay: formatDistance(r.effectiveBufferMeters, p.units) },
     }));
-    const one = all[only || 0];
+    const only = group !== null;
+    const one = all[only ? result.parts.findIndex((r) => r.id === group) : 0];
+    if (!one) throw Error('That group no longer has an outline. Export again to choose another.');
     const single = only || all.length < 2;
     const name =
       (p.sample ? 'Sample - ' : '') + p.name + ' Review area' + (only ? ' - ' + one.name : '');
@@ -1382,11 +2090,12 @@ function docs() {
   );
 }
 function featureInfo(feature, meters, i) {
-  const groups = groupsAt(p, result, i, feature);
+  const groups = groupsAt(p, result, i, feature),
+    gap = outlineGap(result, i, feature);
   const fields = Object.entries(feature.attributes || {}).filter(
     ([, v]) => v != null && v !== '' && typeof v !== 'object',
   );
-  return `<details><summary>${esc(feature.name)} · ${meters === 0 ? 'Overlap' : formatDistance(meters, p.units)}${groups ? ' · ' + esc(groups) : ''}</summary>
+  return `<details><summary>${esc(feature.name)} · ${meters ? formatDistance(meters, p.units) : gap === undefined ? 'Overlap' : `Outline only, nearest project feature ${formatDistance(gap, p.units)}`}${groups ? ' · ' + esc(groups) : ''}</summary>
     <dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') || 'No additional attributes'}</dl></details>`;
 }
 const btn = (attr, label, glyph, primary = false) =>
@@ -1402,7 +2111,7 @@ function siteStep(text, primary = false) {
         : text,
     actions: p.features.length
       ? btn('data-act="features"', 'Filter features', 'layers', primary)
-      : btn('data-act="import"', 'Import data', 'upload', primary) +
+      : btn('data-act="import"', 'Add site data', 'upload', primary) +
         btn('data-act="coordinates"', 'Enter coordinates', 'pin'),
   };
 }
@@ -1431,9 +2140,7 @@ function screeningGuide() {
         done: p.layers.length > 0,
         title: 'Add reference layers',
         text: 'Load your own GIS files or download public data for the area. Set each layer’s category so review prompts can find it.',
-        actions:
-          btn('data-act="add"', 'Add layer', 'plus', !!result) +
-          btn('data-act="areas"', 'Download map areas', 'download'),
+        actions: btn('data-act="add"', 'Add layer', 'plus', !!result),
       },
     ],
     'Results for every reference layer appear here once these steps are done, including hidden layers.',
@@ -1609,11 +2316,17 @@ async function act(id) {
       dialog(
         'Project details',
         field('name', 'Project name', p.name, 'required maxlength="90"') +
-          field('location', 'Location', p.location, 'maxlength="100"'),
-        (data) => {
+          field('location', 'Location', p.location, 'maxlength="100"') +
+          `<label>Units<select name="units">${options({ imperial: 'Feet and acres', metric: 'Meters and hectares' }, p.units)}</select></label>`,
+        ({ units, ...data }) => {
           Object.assign(p, data);
           changed('edit project details');
-          render();
+          if (units === p.units) return render();
+          const convert = (n) => Number((n * (units === 'metric' ? METERS_PER_FOOT : 1 / METERS_PER_FOOT)).toFixed(3));
+          p.buffer = convert(p.buffer);
+          p.groups = p.groups.map((g) => (g.buffer === undefined ? g : { ...g, buffer: convert(g.buffer) }));
+          p.units = units;
+          compute(false, true);
         },
       );
       break;
@@ -1691,6 +2404,8 @@ async function act(id) {
     }
     case 'screenCSV':
       if (updateSearch(work, p).pending) return $('#searchDistance').focus();
+      if (refining && p.precise) notify('The CSV downloads when the precise outline is ready.');
+      await boundaryReady();
       download(screeningLog(p, result, hits, near), 'screening.csv', 'text/csv');
       break;
     case 'attachReview': {
@@ -1706,6 +2421,25 @@ async function act(id) {
         [p.doc.sections.findIndex((s) => s.kind === kind)]?.scrollIntoView({ block: 'center' });
       break;
     }
+    case 'style': {
+      const target = id.slice(6);
+      if (view?.kind === 'style' && view.id === target) break;
+      show({ kind: 'style', id: target, back: view?.kind === 'group' ? view : null });
+      break;
+    }
+    case 'plainStyle':
+      styled(view.id).set({});
+      changed('reset map style');
+      render();
+      if (document.activeElement === document.body) panel.querySelector('.panelTitle').focus({ preventScroll: true });
+      break;
+    case 'groupColors':
+    case 'oneColor':
+      p.groups = colorGroups(p.groups, key === 'oneColor');
+      changed(key === 'oneColor' ? 'use one color for all groups' : 'give each group a color');
+      render();
+      panel.querySelector('[data-act=groupColors],[data-act=oneColor]')?.focus({ preventScroll: true });
+      break;
     case 'layer':
       editLayer(i);
       break;
@@ -1714,14 +2448,16 @@ async function act(id) {
       changed('remove layer');
       notify('Removed ' + p.layers.splice(i, 1)[0].name, true);
       refresh();
+      panel.querySelector('[data-act=add]')?.focus({ preventScroll: true });
       break;
     case 'raise':
     case 'lower': {
-      const j = i + (key === 'raise' ? -1 : 1);
+      const j = i + (key === 'raise' ? 1 : -1);
       [p.layers[i], p.layers[j]] = [p.layers[j], p.layers[i]];
       changed('reorder layers');
       refresh();
-      layerPlace(j);
+      menuFor = 'layer:' + j;
+      menuButton()?.focus({ preventScroll: true });
       break;
     }
     case 'include': {
@@ -1740,6 +2476,9 @@ async function act(id) {
       else p[arg] = !p[arg];
       changed('change visible layers');
       render();
+      // The style panel's Show button goes away once the item shows.
+      if (view?.kind === 'style' && document.activeElement === document.body)
+        panel.querySelector('.panelTitle')?.focus({ preventScroll: true });
       break;
     case 'locate':
       if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
@@ -1753,25 +2492,119 @@ async function act(id) {
       break;
     case 'boundary':
       tab = 'boundary';
+      view = null;
       navigate('map');
-      inspector();
+      $('#tab-boundary').focus({ preventScroll: true });
       break;
     case 'features':
-      filters();
+      modal.close();
+      if (page !== 'map') navigate('map');
+      show({ kind: 'filter' });
       break;
+    case 'includeAll':
+      p.features = leave(p.features, () => true, false);
+      changed('put back features');
+      compute();
+      panel.querySelector('.panelTitle')?.focus({ preventScroll: true });
+      break;
+    case 'leaveOut': {
+      const n = picked.size;
+      p.features = leavePicked(p.features, picked);
+      changed('leave out features');
+      compute();
+      notify(`Left ${plural(n, 'feature')} out of the review area.`, true);
+      break;
+    }
+    case 'back':
+      goBack();
+      break;
+    case 'resultDetails':
+      openResult = !openResult;
+      keepFocus(strip, drawStrip);
+      break;
+    case 'exportArea':
+      exportMenu();
+      modal.querySelector('[data-act=shape]')?.focus();
+      break;
+    case 'flag':
+      p[arg] = !p[arg];
+      changed('change map options');
+      render();
+      drawMenu();
+      rowMenu.querySelector(`[data-act="${id}"]`)?.focus();
+      break;
+    case 'zoomTo': {
+      if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
+      const layer = arg === 'layer' && p.layers[id.split(':')[2]];
+      if (layer && !layer.visible) {
+        layer.visible = true;
+        changed('show layer');
+        render();
+      }
+      zoomTo(layer ? coordsOf(layer.features) : arg === 'area' ? result.rings.flat() : coordsOf(p.features.filter(included)));
+      break;
+    }
     case 'sources':
       dialog('Where this data comes from', sourcesHtml());
       break;
     case 'autoGroup':
       applyAutoGroups();
       break;
-    case 'group':
-      editGroup(arg);
+    case 'splitGaps':
+      applyAutoGroups(true);
       break;
+    case 'usePrecise':
+      p.precise = true;
+      changed('use the precise outline');
+      refresh();
+      $('#boundaryResult')?.focus();
+      break;
+    case 'keepClear':
+      p.layers.forEach((l, at) => {
+        if (result?.outlineOnly?.[at]?.size) l.clear = true;
+      });
+      changed('keep the outline off layers');
+      compute(false, true);
+      $('#boundaryResult')?.focus();
+      break;
+    case 'clearVertices': {
+      const vertices = result?.parts.find((r) => r.id === arg)?.clearVertices;
+      if (!vertices) return;
+      if (p.groups.some((g) => g.id === arg)) p.groups = p.groups.map((g) => (g.id === arg ? { ...g, vertices } : g));
+      else p.vertices = vertices;
+      changed('change boundary settings');
+      compute(false, true);
+      $('#boundaryResult')?.focus();
+      break;
+    }
+    case 'group':
+      show({ kind: 'group', id: arg });
+      break;
+    case 'split':
+      show({ kind: 'split' });
+      break;
+    case 'splitHere':
+      groupGap = firstGap() * unitMeters();
+      regrouped(splitAtGaps(p.features, included, groupGap), 'split the site at gaps');
+      break;
+    case 'hideSplit':
+      hiddenGuides.add('split');
+      drawStrip();
+      $('#boundaryResult').focus({ preventScroll: true });
+      break;
+    case 'siteSetting': {
+      setOwn(view.id, arg, undefined);
+      setTimeout(() => panel.querySelector(`[data-own="${arg}"]`)?.focus({ preventScroll: true }));
+      break;
+    }
     case 'groupTool':
     case 'pickGroup':
       if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
       modal.close();
+      if (view?.kind !== 'filter') {
+        tab = 'boundary';
+        view = null;
+      }
       navigate('map');
       if (!p.sites) {
         p.sites = true;
@@ -1785,10 +2618,12 @@ async function act(id) {
         for (const g of ids) pickGroup(p.features, included, g).forEach((k) => picked.add(k));
         showPicked();
       }
+      // The panel that held this button may be gone. The map takes the keys next.
+      if (document.activeElement === document.body) $('#viewport').focus({ preventScroll: true });
       break;
     case 'zoomGroup': {
       const ring = result?.parts.find((r) => r.id === arg)?.ringWgs84;
-      if (!ring) throw Error('This group has no outline yet. Include its features in Filter project features.');
+      if (!ring) throw Error('This group has no outline yet. Include its features under Filter.');
       modal.close();
       const [xs, ys] = [0, 1].map((i) => ring.map((c) => c[i]));
       map.showBox([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], 0.68);
@@ -1820,6 +2655,7 @@ async function act(id) {
       changed('use one outline');
       notify('The site has one outline again.', true);
       compute();
+      panel.querySelector('[data-act=split]')?.focus({ preventScroll: true });
       break;
     case 'point': {
       const f = p.features[i];
@@ -2040,13 +2876,24 @@ document.addEventListener('click', (e) => {
   const d = b.dataset;
   if (page === 'workflow') reviews.click(b);
   if (d.page) navigate(d.page);
+  else if (d.menu) {
+    // The browser has closed the menu by now when its own button was pressed.
+    if (!(menuPressed && e.detail)) openMenu(b);
+  }
   else if (d.tab) {
     tab = d.tab;
+    view = null;
     inspector();
   } else if (d.tool === 'group') act('groupTool').catch((e) => notify(e.message));
   else if (d.tool) setTool(d.tool);
-  else if (d.act || b.id)
+  else if (d.act || b.id) {
+    // Switches keep their menu open, so several can be set at once.
+    if (rowMenu.contains(b) && !d.act.startsWith('flag:')) rowMenu.hidePopover();
     act(d.act || b.id).catch((e) => dialog('Action unavailable', `<p>${esc(e.message)}</p>`));
+  }
+  // After choosing a tool with the mouse, Space belongs to the map and not the button.
+  if (e.detail && (d.tool || ['newGroup', 'moveTo', 'leaveOut', 'clearPicked'].includes(d.act?.split(':')[0])) && !modal.open)
+    $('#viewport').focus({ preventScroll: true });
 });
 document.addEventListener('input', ({ target: t }) => {
   if (t.id === 'searchDistance') updateSearch(work, p);
@@ -2072,7 +2919,10 @@ document.addEventListener('input', ({ target: t }) => {
 document.addEventListener('change', ({ target: t }) => {
   if (!t.dataset.setting) return;
   const [key, arg] = t.dataset.setting.split(':');
-  if (key === 'folder' || key === 'type') {
+  if (key === 'clear') {
+    if (t.checked) p.layers[arg].clear = true;
+    else delete p.layers[arg].clear;
+  } else if (key === 'folder' || key === 'type') {
     const type = key === 'type';
     const list = type ? p.types : p.foldersOff;
     const item = type ? arg : [...new Set(p.features.map((f) => f.folderId))][Number(arg)];
@@ -2081,31 +2931,35 @@ document.addEventListener('change', ({ target: t }) => {
   } else if (t.type === 'checkbox') p[key] = t.checked;
   else if (t.type === 'number') {
     if (!validateBoundary(t)) return;
-    p[key] = Number(t.value);
-  } else {
-    if (key === 'units')
-      p.buffer = Number(
-        (p.buffer * (t.value === 'metric' ? METERS_PER_FOOT : 1 / METERS_PER_FOOT)).toFixed(3),
-      );
-    p[key] = t.value;
-  }
-  const geometry = ['vertices', 'mode', 'buffer', 'units'].includes(key);
+    p[key] = Number(t.value) * (key === 'hollowMin' ? hollowUnit()[0] : 1);
+    // The field holds the applied value now, so redrawing can replace it.
+    t.defaultValue = t.value;
+  } else p[key] = t.value;
+  const geometry = ['vertices', 'mode', 'buffer', 'hollows', 'hollowMin', 'clear'].includes(key);
   changed(
     geometry
       ? 'change boundary settings'
-      : ['folder', 'type', 'hidden'].includes(key)
-        ? 'filter features'
-        : 'change map options',
+      : key === 'precise'
+        ? 'change map options'
+        : 'filter features',
   );
   settling = true;
   setTimeout(() => {
     settling = false;
     letGo();
   });
-  if (['ghost', 'labels', 'excluded', 'names', 'groupNames'].includes(key)) render();
+  if (key === 'precise') refresh();
   else compute(false, geometry);
 });
-document.addEventListener('pointerdown', (e) => (pressing = !!e.target.closest('button,a')), true);
+let menuPressed = false;
+document.addEventListener(
+  'pointerdown',
+  (e) => {
+    pressing = !!e.target.closest('button,a');
+    menuPressed = rowMenu.matches(':popover-open') && e.target.closest('[data-menu]')?.dataset.menu === menuFor;
+  },
+  true,
+);
 for (const type of ['pointerup', 'pointercancel'])
   document.addEventListener(
     type,
@@ -2118,13 +2972,14 @@ for (const type of ['pointerup', 'pointercancel'])
   );
 // The click runs before that timer, and its action may render right away.
 document.addEventListener('click', () => (pressing = false), true);
-const textField = (el) => el.matches?.('textarea,input:not([type=checkbox])');
+const textField = (el) => el.matches?.('textarea,input:not([type=checkbox],[type=radio],[type=color])');
 document.addEventListener('keydown', (e) => {
   const open = document.querySelector('dialog[open]');
-  if (e.key === 'Escape' && !open) setTool('pan');
-  if (e.key === 'Enter' && e.target.id === 'groupCount') {
+  // Escape closes an open row menu first, and keeps the tool.
+  if (e.key === 'Escape' && !open && !rowMenu.matches(':popover-open') && !map.cancel()) setTool('pan');
+  if (e.key === 'Enter' && ['groupCount', 'groupGap'].includes(e.target.id)) {
     e.preventDefault();
-    if (!e.repeat) applyAutoGroups();
+    if (!e.repeat) applyAutoGroups(e.target.id === 'groupGap');
   }
   if (e.key === 'Enter' && e.target.id === 'searchDistance') {
     e.preventDefault();
@@ -2138,12 +2993,11 @@ document.addEventListener('keydown', (e) => {
     if (open || !$('#start').hidden) return;
     // A number still being typed is applied only when its field loses focus.
     const el = document.activeElement;
-    if (el.matches('input[data-setting][type=number]')) {
-      const valid = el.value && el.validity.valid;
+    if (el.matches('input[data-setting][type=number],input[data-own]')) {
       el.blur();
       el.focus();
-      // Keep the attempted number and its inline correction on screen.
-      if (!valid) return;
+      // Keep the attempted value and its inline correction on screen.
+      if (el.getAttribute('aria-invalid') === 'true') return;
     }
     act('save');
   } else if (direction && !open && $('#start').hidden && !textField(e.target)) {

@@ -26,6 +26,11 @@ self.onmessage = (event) => {
       return;
     }
 
+    if (msg.type === 'keepClear') {
+      session?.keepClear(msg.features);
+      return;
+    }
+
     if (msg.type === 'compute') {
       if (!session) {
         self.postMessage({
@@ -35,23 +40,24 @@ self.onmessage = (event) => {
         });
         return;
       }
-      const result = session.compute({
-        mode: msg.mode,
-        targetK: msg.targetK,
-        bufferMeters: msg.bufferMeters,
-        onProgress: (stage) => {
-          self.postMessage({
-            type: 'progress',
-            requestId: msg.requestId,
-            stage,
-          });
-        },
-      });
-      self.postMessage({
-        type: 'result',
-        requestId: msg.requestId,
-        result,
-      });
+      const onProgress = (stage) => {
+        self.postMessage({
+          type: 'progress',
+          requestId: msg.requestId,
+          stage,
+        });
+      };
+      // A large site gets a quick outline first, then the precise one. A convex
+      // hull has only one form.
+      const twice = session.large && Object.values(msg.own).some((o) => o.mode !== 'convex');
+      for (const quick of twice ? [true, false] : [false]) {
+        self.postMessage({
+          type: 'result',
+          requestId: msg.requestId,
+          quick,
+          result: session.compute({ onProgress, quick }, msg.own),
+        });
+      }
     }
   } catch (err) {
     self.postMessage({

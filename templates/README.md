@@ -10,7 +10,7 @@ Give this file and a sample JSON file to a colleague or to an approved internal 
 | [Vicinity](vicinity.template.json) | A live map next to a legend, an optional locator image and the location |
 | [Site plan](site-plan.template.json) | A large drawing with a caption and no generated legend |
 
-1. Open a project first. Choose **Import data → Load template**. Choose **Figure only** to keep existing document sections. **Replace figure and document** replaces those sections.
+1. Open a project first. Choose **Edit figure → Frame, logo and legend → Load template**. Choose **Figure only** to keep existing document sections. **Replace figure and document** replaces those sections.
 2. Under **Edit figure**, set the title, number, date and credit. The sample retains an illustrative-data label. Edit project name and location from the project menu.
 3. Open **Sheet format and templates → Frame, logo and legend**. Choose a PNG or JPEG logo. The vicinity example also offers an inset. Add artwork on the work machine. The logo appears at the start of the document and in the figure’s logo slot.
 4. Pan and zoom inside the frame. To show original site parcels without the enclosing PHS polygon, hide **Review area** and leave **Project features** visible. Toggle reference layers to update the legend.
@@ -25,7 +25,7 @@ UTF-8 JSON. Use the examples as complete starting files. No macros, scripts, net
 ### Figure
 
 - Required strings are `title`, `number`, `date` and `credit`. Use an empty string for a blank field. Set `format` to `letter` (11 × 8.5 in), `portrait` (8.5 × 11 in) or `tabloid` (17 × 11 in). These sizes apply to standalone printing. Word embeds a proportional image in a portrait letter page.
-- Omit `frame` for the standard title block. A custom frame has a `name`, `font`, `accent` and `elements`. Fonts are Arial, Calibri, Georgia, Times New Roman, Verdana or Segoe UI. Use a locally installed font. Accent is a six-digit hex color including #. It applies to custom frame labels and document headings. Optional `siteColor` overrides the color of original project features, for example `#FFFF00` on dark imagery.
+- Omit `frame` for the standard title block. A custom frame has a `name`, `font`, `accent` and `elements`. Fonts are Arial, Calibri, Georgia, Times New Roman, Verdana or Segoe UI. Use a locally installed font. Accent is a six-digit hex color including #. It applies to custom frame labels and document headings. Optional `siteColor` overrides the default color of original project features, for example `#FFFF00` on dark imagery. A color chosen in the project takes precedence.
 - Every element has `type` and `rect`. The rectangle holds **left, top, width, height** as percentages of the full page, with origin at top left. For example, `[4,8,68,75]` starts at 4% from the left, 8% from the top and spans 68% of page width and 75% of page height. Stay inside the page and reserve the bottom 4% for automatic source credits. Maximum 80 elements. Draw background first. The live viewport sits above other artwork.
 - Store optional `logo`, `inset` and `background` assets on `figure` as embedded `data:image/png;base64,…` or `data:image/jpeg;base64,…` strings. Omit them to start. Use the file picker to embed actual images. Limits are 12 MB and 40 megapixels per image. Use crop and scale tools locally before import.
 

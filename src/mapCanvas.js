@@ -4,12 +4,23 @@ import { covers } from './catalog.js';
 /**
  * Interactive HTML5 Canvas spatial viewer for KMZ features & generated bounding polygons.
  * Uses Web Mercator projection, retina DPR scaling, cursor-centered wheel zoom,
- * touch pan/pinch, scale bar, north arrow, vertex coordinate hover tooltips,
- * and bundled sample tiles or a local basemap image.
+ * drag and glide, box zoom, touch pinch, scale bar, north arrow, vertex coordinate
+ * hover tooltips, and bundled sample tiles or a local basemap image.
  */
 
-import { layerColor } from './layers.js';
+import { layerLook } from './layers.js';
+import { areaFill, dashes, drawMarker, inkOf, lookOf, markerRadius, markerReach, strokeWidth } from './symbols.js';
 import { METERS_PER_FOOT, ringList } from './geo.js';
+
+// Draw on the processor. A site can hold thousands of lines, which overloads a
+// weak graphics chip, and a graphics crash would erase the map.
+export const steady = { willReadFrequently: true };
+// Above this many features, draw at half sharpness while the map moves.
+const heavy = 1000;
+const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+
+// The farthest and closest zoom.
+const inRange = (px) => Math.max(256, Math.min(256 * 2 ** 23, px));
 
 const MAX_MERC_LAT = 85.05112878;
 
@@ -49,11 +60,12 @@ function niceRound(val) {
 export class MapCanvas {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {{ onHoverCoords?: Function, onHoverVertex?: Function }} callbacks
+   * @param {object} callbacks onHoverCoords, onHit (which outline is at a spot, or
+   *   -1), onSelect (the id of a clicked outline), onPlace, onLoop and onRender
    */
   constructor(canvas, callbacks = {}) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
+    this.ctx = canvas.getContext('2d', steady);
     this.callbacks = callbacks;
 
     // View state in normalized Web Mercator [0..1]
@@ -67,9 +79,19 @@ export class MapCanvas {
     // One outline for each site group, and the convex shapes to compare.
     this.rings = [];
     this.ghosts = [];
+    // Hollow areas left out of each outline, in the same order.
+    this.holes = [];
     this.ringNames = [];
+    this.ringIds = [];
     this.picked = [];
     this.loop = null;
+    // A rectangle to zoom to, while it is being drawn.
+    this.box = null;
+    // How the site features and each outline look.
+    this.siteLook = lookOf('site');
+    this.ringLooks = [];
+    // Where each outline's name was drawn, so the name can be clicked.
+    this.nameBoxes = [];
 
     // Display options
     this.showVertexNumbers = false;
@@ -82,27 +104,31 @@ export class MapCanvas {
     this.hoveredVertexIdx = -1;
     this.cursorWgs84 = null;
     this.pointers = new Map();
-    this.isDragging = false;
-    this.lastPan = null;
-    this.lastPinchDist = null;
+    this.press = null;
+    this.pinch = null;
+    this.hoverRing = -1;
+    // Space held over the map pans with any tool.
+    this.spaceHeld = false;
+    this._motion = null;
 
     // Only the bundled sample is tiled.
     this.tileCache = new Map();
     this._mercCache = new WeakMap();
     this._boundsCache = new WeakMap();
-    this._hatches = new Map();
+    this._fills = new Map();
     this._rafScheduled = false;
 
     this._bindEvents();
     this.resize(1056, 680);
   }
 
-  setData({ includedFeatures = [], excludedFeatures = [], rings = [], ghosts = [] }) {
+  setData({ includedFeatures = [], excludedFeatures = [], rings = [], ghosts = [], holes = [] }) {
     this.includedFeatures = includedFeatures;
     this.excludedFeatures = excludedFeatures;
     this.rings = ringList(rings);
     this.ghosts = ringList(ghosts);
-    this.hoveredVertexIdx = -1;
+    this.holes = holes;
+    this.hoveredVertexIdx = this.hoverRing = -1;
     this.scheduleRender();
   }
 
@@ -112,29 +138,112 @@ export class MapCanvas {
       this.savedImages?.clear();
     }
     Object.assign(this, opts);
+    if (this.hoverRing >= this.rings.length) this.hoverRing = -1;
+    this._cursor();
     this.scheduleRender();
   }
 
   resize(width, height) {
     this.cssWidth = width;
     this.cssHeight = height;
-    this.dpr = 2;
-    this.canvas.width = width * 2;
-    this.canvas.height = height * 2;
+    this._sharpen(2);
     this.scheduleRender();
+  }
+  _sharpen(dpr) {
+    this.dpr = dpr;
+    this.canvas.width = this.cssWidth * dpr;
+    this.canvas.height = this.cssHeight * dpr;
+  }
+  // Keep a large project smooth while it is dragged or zoomed.
+  _glide() {
+    const drawn = [this.includedFeatures, this.excludedFeatures, ...(this.layers || []).map((l) => l.features)];
+    if (drawn.reduce((n, list) => n + list.length, 0) < heavy) return;
+    this.moving = true;
+    clearTimeout(this._settle);
+    this._settle = setTimeout(() => {
+      this.moving = false;
+      this.scheduleRender();
+    }, 180);
+  }
+
+  // Move the map a little on every frame until `step` returns false. `step`
+  // takes the milliseconds since the last frame.
+  _animate(step) {
+    const running = this._motion;
+    this._motion = step;
+    if (running) return;
+    let last = performance.now();
+    const tick = (now) => {
+      const more = this._motion?.(Math.min(50, Math.max(1, now - last)));
+      last = now;
+      if (!more) {
+        this._motion = null;
+        return this.scheduleRender();
+      }
+      this._glide();
+      this.render();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+  // Anything that sets the view ends a movement that is still under way.
+  stop() {
+    this._motion &&= () => false;
+    this.zoomLeft = 0;
+  }
+  // Zoom smoothly. Steps that arrive while the map still moves add up.
+  glideZoom(factor, anchor = null) {
+    if (reducedMotion?.matches) return this.zoomBy(factor, anchor);
+    if (!this.zoomLeft) this.stop();
+    this.zoomLeft = (this.zoomLeft || 0) + Math.log(factor);
+    this._animate((ms) => {
+      const done = Math.abs(this.zoomLeft) < 0.004;
+      const part = done ? this.zoomLeft : this.zoomLeft * (1 - Math.exp(-ms / 60));
+      const before = this.worldPx;
+      this._zoom(Math.exp(part), anchor);
+      // The closest and farthest zoom end it early.
+      this.zoomLeft = done || this.worldPx === before ? 0 : this.zoomLeft - part;
+      return !!this.zoomLeft;
+    });
+  }
+  // Carry on in the direction of a drag that was released while moving.
+  _fling(trail, now) {
+    const last = trail.at(-1),
+      first = trail.find((t) => last.t - t.t < 90);
+    if (reducedMotion?.matches || !last || now - last.t > 50 || last.t - first.t < 8) return;
+    let [vx, vy] = [last.x - first.x, last.y - first.y].map((d) => d / (last.t - first.t));
+    const speed = Math.hypot(vx, vy);
+    if (speed < 0.25) return;
+    const cap = Math.min(1, 3 / speed);
+    [vx, vy] = [vx * cap, vy * cap];
+    this.stop();
+    this._animate((ms) => {
+      this._panBy(vx * ms, vy * ms);
+      const slow = Math.exp(-ms / 210);
+      [vx, vy] = [vx * slow, vy * slow];
+      return Math.hypot(vx, vy) > 0.02;
+    });
+  }
+  _panBy(dx, dy) {
+    this.centerX -= dx / this.worldPx;
+    this.centerY -= dy / this.worldPx;
   }
 
   showBox(box, pad = 0.93) {
+    this.stop();
     Object.assign(this, fitView(box, this.cssWidth, this.cssHeight, pad));
+    this.worldPx = inRange(this.worldPx);
     this.scheduleRender();
   }
   frameCells(boxes) {
+    this.stop();
     const outer = envelope(boxes);
     if (!covers(boxes, outer)) return this.showBox(outer);
     Object.assign(this, fillView(outer, this.cssWidth, this.cssHeight));
     this.scheduleRender();
   }
   fitToBounds() {
+    this.stop();
     const coords = [];
     for (const f of this.includedFeatures) {
       for (const pl of f.polylines) {
@@ -183,6 +292,11 @@ export class MapCanvas {
   }
 
   zoomBy(factor, anchorPx = null) {
+    this.stop();
+    this._zoom(factor, anchorPx);
+    this.scheduleRender();
+  }
+  _zoom(factor, anchorPx) {
     const cx = anchorPx ? anchorPx.x : this.cssWidth / 2;
     const cy = anchorPx ? anchorPx.y : this.cssHeight / 2;
 
@@ -194,7 +308,6 @@ export class MapCanvas {
 
     this.centerX = beforeMx - (cx - this.cssWidth / 2) / this.worldPx;
     this.centerY = beforeMy - (cy - this.cssHeight / 2) / this.worldPx;
-    this.scheduleRender();
   }
 
   toScreen(lon, lat) {
@@ -226,6 +339,8 @@ export class MapCanvas {
     const w = this.cssWidth;
     const h = this.cssHeight;
     if (!w || !h) return;
+    const dpr = this.moving && !this.exporting ? 1 : 2;
+    if (dpr !== this.dpr) this._sharpen(dpr);
 
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
@@ -262,24 +377,25 @@ export class MapCanvas {
     } else this._drawTiles(ctx, w, h);
     for (const layer of this.layers || []) {
       if (!layer.visible) continue;
-      const color = layerColor(layer);
-      if (!this._hatches.has(color)) this._hatches.set(color, hatch(ctx, color));
-      this._drawFeatures(ctx, layer.features, {
-        stroke: color,
-        fill: this._hatches.get(color),
-        pointFill: color,
-        lineWidth: 1.7,
-      });
+      this._drawFeatures(ctx, layer.features, this._styleOf(layerLook(layer)));
     }
     if (this.showConvexGhost)
       for (const ring of this.ghosts)
         this._drawPolygonOutline(ctx, ring, { stroke: '#465361', lineWidth: 2, dash: [7, 5] });
     if (this.outline) {
-      for (const ring of this.rings)
-        this._drawPolygonOutline(ctx, ring, { stroke: '#fff', lineWidth: 6, fill: '#ff742329' });
+      const looks = this.rings.map((_, i) => this._styleOf(this.ringLooks[i] || lookOf('area')));
+      this.rings.forEach((ring, i) => {
+        const { fill, lineWidth, stroke } = looks[i];
+        // A glow in its own color marks the outline that a click would open.
+        if (i === this.hoverRing && !this.exporting)
+          this._drawPolygonOutline(ctx, ring, { stroke: stroke + '70', lineWidth: lineWidth + 11 }, this.holes[i]);
+        this._drawPolygonOutline(ctx, ring, { stroke: '#fff', lineWidth: lineWidth + 2.1, fill }, this.holes[i]);
+      });
+      this.rings.forEach((ring, i) =>
+        this._drawPolygonOutline(ctx, ring, { ...looks[i], fill: null }, this.holes[i]),
+      );
       let first = 0;
-      for (const ring of this.rings) {
-        this._drawPolygonOutline(ctx, ring, { stroke: '#df4e13', lineWidth: 3.9 });
+      for (const ring of this._allRings()) {
         if (this.showVertexNumbers) this._drawVertices(ctx, ring, first);
         first += ring.length;
       }
@@ -293,16 +409,12 @@ export class MapCanvas {
         dash: [5, 5],
       });
     if (this.sites)
-      this._drawFeatures(ctx, this.includedFeatures, {
-        stroke: this.siteColor,
-        fill: this.siteColor + '18',
-        pointFill: this.siteColor,
-        lineWidth: 3,
-        site: true,
-      });
+      this._drawFeatures(ctx, this.includedFeatures, { ...this._styleOf(this.siteLook), edge: 3 });
+    if (!this.outline) this.nameBoxes = [];
     const taken = this.outline ? this._drawRingNames(ctx) : [];
     if (this.sites && this.showNames) this._drawNames(ctx, this.includedFeatures, taken);
     if (!this.exporting) this._drawPicked(ctx);
+    if (this.box && !this.exporting) this._drawBox(ctx);
     this._drawHud(ctx, w, h);
     if (this.measure?.length && !this.exporting)
       this._drawFeatures(ctx, [{ type: 'line', polylines: [this.measure], points: this.measure }], {
@@ -317,9 +429,40 @@ export class MapCanvas {
     this.callbacks.onRender?.(this);
   }
 
+  // What the drawing functions need for a look. Patterns are made once.
+  _styleOf(look) {
+    const key = [look.kind, look.color, look.fill].join();
+    if (!this._fills.has(key)) {
+      // Dragging through a color picker can make hundreds of these.
+      if (this._fills.size > 60) this._fills.clear();
+      this._fills.set(key, areaFill(this.ctx, look));
+    }
+    const lineWidth = strokeWidth(look);
+    return {
+      stroke: look.color,
+      fill: this._fills.get(key),
+      pointFill: look.color,
+      lineWidth,
+      dash: dashes(look, lineWidth),
+      marker: look.marker,
+      radius: markerRadius(look),
+    };
+  }
+  _drawBox(ctx) {
+    const [a, b] = this.box;
+    const rect = [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y)];
+    ctx.save();
+    ctx.fillStyle = '#0a7d6224';
+    ctx.fillRect(...rect);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#0a7d62';
+    ctx.strokeRect(...rect);
+    ctx.restore();
+  }
   // Name each site group above its outline.
   _drawRingNames(ctx) {
     const taken = [];
+    this.nameBoxes = [];
     ctx.save();
     ctx.font = '700 15px Arial';
     ctx.textBaseline = 'middle';
@@ -339,11 +482,12 @@ export class MapCanvas {
       };
       // Above the outline, then below it, then inside its top edge.
       const y = [top - 15, bottom + 15, Math.max(top, 0) + 17].find(free) ?? Math.max(14, top - 15);
-      taken.push([x - 3, y - 10, x + width + 3, y + 10]);
+      this.nameBoxes[i] = [x - 3, y - 10, x + width + 3, y + 10];
+      taken.push(this.nameBoxes[i]);
       ctx.strokeStyle = '#ffffffee';
       ctx.lineWidth = 5;
       ctx.strokeText(label, x, y);
-      ctx.fillStyle = '#a53407';
+      ctx.fillStyle = inkOf(this.ringLooks[i]?.color || lookOf('area').color);
       ctx.fillText(label, x, y);
     });
     ctx.restore();
@@ -602,18 +746,25 @@ export class MapCanvas {
     if (close) ctx.closePath();
   }
 
-  _drawPolygonOutline(ctx, ringWgs84, style) {
+  // Each outline followed by its hollows.
+  _allRings() {
+    return this.rings.flatMap((ring, i) => [ring, ...(this.holes[i] || [])]);
+  }
+
+  _drawPolygonOutline(ctx, ringWgs84, style, holes = []) {
     ctx.save();
     ctx.beginPath();
-    this._trace(ctx, ringWgs84, true);
+    for (const ring of [ringWgs84, ...holes]) this._trace(ctx, ring, true);
     if (style.fill) {
       ctx.fillStyle = style.fill;
-      ctx.fill();
+      ctx.fill('evenodd');
     }
     if (style.dash) ctx.setLineDash(style.dash);
     ctx.strokeStyle = style.stroke;
     ctx.lineWidth = style.lineWidth;
     ctx.lineJoin = 'round';
+    // Dots are dashes with no length, which only round ends make visible.
+    if (style.marker) ctx.lineCap = 'round';
     ctx.stroke();
     ctx.restore();
   }
@@ -638,8 +789,8 @@ export class MapCanvas {
   // for symbols and line widths that reach in from outside.
   _inView(f) {
     const [west, north, east, south] = this._featureBounds(f);
-    const dx = (this.cssWidth / 2 + 14) / this.worldPx;
-    const dy = (this.cssHeight / 2 + 14) / this.worldPx;
+    const dx = (this.cssWidth / 2 + 24) / this.worldPx;
+    const dy = (this.cssHeight / 2 + 24) / this.worldPx;
     return (
       east >= this.centerX - dx &&
       west <= this.centerX + dx &&
@@ -680,18 +831,14 @@ export class MapCanvas {
       }
 
       if (f.points.length > 0) {
-        ctx.fillStyle = style.pointFill;
+        if (style.marker) ctx.setLineDash([]);
         for (const [lon, lat] of f.points) {
           const { x, y } = this.toScreen(lon, lat);
-          ctx.beginPath();
-          ctx.arc(x, y, style.site ? 8.5 : 5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = style.site ? 3 : 1.4;
-          ctx.stroke();
-          ctx.strokeStyle = style.stroke;
-          ctx.lineWidth = style.lineWidth;
+          drawMarker(ctx, style.marker, x, y, style.radius || 5, style.pointFill, style.edge || 1.4);
         }
+        ctx.setLineDash(style.dash || []);
+        ctx.strokeStyle = style.stroke;
+        ctx.lineWidth = style.lineWidth;
       }
     }
     ctx.restore();
@@ -701,10 +848,12 @@ export class MapCanvas {
   // and is left off when no position is free.
   _drawNames(ctx, features, taken = []) {
     const visible = features.filter((f) => f.name && this._inView(f)).slice(0, 300);
+    // Room for the marker and its white edge.
+    const r = Math.max(9, markerReach(this.siteLook) + 1.5);
     for (const f of visible)
       for (const c of f.points) {
         const { x, y } = this.toScreen(...c);
-        taken.push([x - 9, y - 9, x + 9, y + 9]);
+        taken.push([x - r, y - r, x + r, y + r]);
       }
     ctx.save();
     ctx.font = '600 14px Arial';
@@ -717,10 +866,10 @@ export class MapCanvas {
       const spots =
         f.type === 'point'
           ? [
-              [x + 14, y],
-              [x - 14 - width, y],
-              [x - width / 2, y - 20],
-              [x - width / 2, y + 20],
+              [x + r + 5, y],
+              [x - r - 5 - width, y],
+              [x - width / 2, y - r - 11],
+              [x - width / 2, y + r + 11],
             ]
           : [
               [x - width / 2, y],
@@ -894,122 +1043,142 @@ export class MapCanvas {
       };
     };
 
-    this.canvas.addEventListener('pointerdown', (e) => {
-      this.canvas.setPointerCapture(e.pointerId);
+    const { canvas } = this;
+    const placing = () => this.tool && this.tool !== 'pan';
+
+    // A press becomes a click, a drag of the map, a loop or a zoom box. Nothing is
+    // placed or opened until the button is released without having moved.
+    canvas.addEventListener('pointerdown', (e) => {
+      const grab = e.button === 1 || (e.button === 0 && this.spaceHeld);
+      if ((e.button !== 0 && !grab) || this.pointers.size > 1) return;
+      this.stop();
       const pos = getPos(e);
-      if (this.tool !== 'pan' && this.tool) {
-        // Only a primary click or tap places a point. A right click or a
-        // second finger must not add site geometry.
-        if (!e.isPrimary || e.button !== 0) return;
-        if (this.tool === 'group') this.loop = [this.toWgs84(pos.x, pos.y)];
-        else this.callbacks.onPlace?.(this.toWgs84(pos.x, pos.y));
+      canvas.setPointerCapture(e.pointerId);
+      this.pointers.set(e.pointerId, pos);
+      if (this.pointers.size === 2) {
+        this.press = this.loop = this.box = null;
+        this.pinch = pinchOf(this.pointers);
+        return this._cursor();
+      }
+      const kind = grab ? 'pan' : this.tool === 'group' ? 'loop' : e.shiftKey && !placing() ? 'box' : 'tap';
+      this.press = {
+        id: e.pointerId,
+        kind,
+        at: pos,
+        client: [e.clientX, e.clientY],
+        slop: e.pointerType === 'mouse' ? 4 : 9,
+        moved: false,
+        trail: [],
+        hit: kind === 'tap' && !placing() ? this._hit(pos) : -1,
+      };
+      // Leaving a field in the sidebar can clear the outlines before the button
+      // comes up, so note which one this was.
+      this.press.ringId = this.ringIds[this.press.hit];
+      if (kind === 'loop') this.loop = [this.toWgs84(pos.x, pos.y)];
+      this._cursor();
+    });
+    // Stop the browser's own scrolling mode for the middle button.
+    canvas.addEventListener('mousedown', (e) => e.button === 1 && e.preventDefault());
+
+    canvas.addEventListener('pointermove', (e) => {
+      const pos = getPos(e);
+      const { press } = this;
+      if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, pos);
+      if (this.pointers.size === 2) {
+        const next = pinchOf(this.pointers);
+        this._glide();
+        this._panBy(next.x - this.pinch.x, next.y - this.pinch.y);
+        if (this.pinch.d > 0 && next.d > 0) this._zoom(next.d / this.pinch.d, next);
+        this.pinch = next;
+        return this.scheduleRender();
+      }
+      if (!press) {
+        if (!this.pointers.size && e.pointerType !== 'touch') this._hover(pos, e.shiftKey);
         return;
       }
-      this.pointers.set(e.pointerId, pos);
-      if (this.pointers.size === 1) {
-        this.isDragging = true;
-        this.lastPan = pos;
-        this.canvas.style.cursor = 'grabbing';
-      } else if (this.pointers.size === 2) {
-        this.isDragging = false;
-        const pts = [...this.pointers.values()];
-        this.lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      }
-    });
-
-    this.canvas.addEventListener('pointermove', (e) => {
-      const pos = getPos(e);
-      if (this.loop && e.isPrimary) {
+      if (press.id !== e.pointerId) return;
+      if (press.kind === 'loop') {
         const last = this.toScreen(...this.loop.at(-1));
         if (Math.hypot(last.x - pos.x, last.y - pos.y) < 4) return;
         this.loop.push(this.toWgs84(pos.x, pos.y));
-        this.scheduleRender();
-        return;
+        return this.scheduleRender();
       }
-      if (this.pointers.has(e.pointerId)) {
-        this.pointers.set(e.pointerId, pos);
+      if (!press.moved) {
+        if (Math.hypot(e.clientX - press.client[0], e.clientY - press.client[1]) < press.slop) return;
+        press.moved = true;
+        press.last = press.at;
+        this._point(-1);
+        this._cursor();
       }
-
-      if (this.pointers.size === 2) {
-        const pts = [...this.pointers.values()];
-        const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-        if (this.lastPinchDist && d > 0) {
-          const factor = d / this.lastPinchDist;
-          const mid = {
-            x: 0.5 * (pts[0].x + pts[1].x),
-            y: 0.5 * (pts[0].y + pts[1].y),
-          };
-          this.zoomBy(factor, mid);
-        }
-        this.lastPinchDist = d;
-        return;
+      if (press.kind === 'box') this.box = [press.at, pos];
+      else {
+        this._panBy(pos.x - press.last.x, pos.y - press.last.y);
+        press.last = pos;
+        press.trail.push({ ...pos, t: e.timeStamp });
+        if (press.trail.length > 12) press.trail.shift();
+        this._glide();
       }
-
-      if (this.isDragging && this.lastPan) {
-        const dx = pos.x - this.lastPan.x;
-        const dy = pos.y - this.lastPan.y;
-        this.centerX -= dx / this.worldPx;
-        this.centerY -= dy / this.worldPx;
-        this.lastPan = pos;
-        this.scheduleRender();
-        return;
-      }
-
-      // Hover readout + vertex highlight
-      const [lon, lat] = this.toWgs84(pos.x, pos.y);
-      this.cursorWgs84 = [lon, lat];
-      if (this.callbacks.onHoverCoords) {
-        this.callbacks.onHoverCoords(lat, lon);
-      }
-
-      let foundIdx = -1;
-      if (this.showVertexNumbers) {
-        let bestDist = 11;
-        this.rings.flat().forEach((c, i) => {
-          const v = this.toScreen(...c);
-          const d = Math.hypot(v.x - pos.x, v.y - pos.y);
-          if (d < bestDist) {
-            bestDist = d;
-            foundIdx = i;
-          }
-        });
-      }
-      if (foundIdx !== this.hoveredVertexIdx) {
-        this.hoveredVertexIdx = foundIdx;
-        this.canvas.style.cursor = foundIdx >= 0 ? 'pointer' : 'grab';
-        this.scheduleRender();
-      }
+      this.scheduleRender();
     });
 
     const endPointer = (e) => {
-      if (this.loop && e.isPrimary) {
-        const { loop } = this;
-        this.loop = null;
-        this.scheduleRender();
-        if (e.type === 'pointercancel') return;
-        // A click can wobble by a few pixels.
-        if (loop.length < 4) this.callbacks.onPlace?.(loop[0]);
-        else this.callbacks.onLoop?.(loop.map((c) => this.toScreen(...c)));
-        return;
-      }
-      this.pointers.delete(e.pointerId);
-      if (this.pointers.size < 2) this.lastPinchDist = null;
-      if (this.pointers.size === 1) {
+      if (!this.pointers.delete(e.pointerId)) return;
+      const done = e.type === 'pointerup';
+      const { press, loop, box } = this;
+      this.press = this.loop = this.box = null;
+      if (this.pinch) {
+        this.pinch = null;
         // Continue panning with the finger that stays down after a pinch.
-        this.isDragging = true;
-        this.lastPan = [...this.pointers.values()][0];
+        const [[id, pos] = []] = this.pointers;
+        if (pos) this.press = { id, kind: 'pan', moved: true, last: pos, trail: [] };
+      } else if (press && done) {
+        if (loop) {
+          // A click can wobble by a few pixels.
+          if (loop.length < 4) this.callbacks.onPlace?.(loop[0]);
+          else this.callbacks.onLoop?.(loop.map((c) => this.toScreen(...c)));
+        } else if (box) {
+          const [a, b] = box;
+          if (Math.abs(a.x - b.x) > 5 && Math.abs(a.y - b.y) > 5) {
+            const [w, n] = this.toWgs84(Math.min(a.x, b.x), Math.min(a.y, b.y));
+            const [east, south] = this.toWgs84(Math.max(a.x, b.x), Math.max(a.y, b.y));
+            this.showBox([w, south, east, n], 1);
+          }
+        } else if (press.moved) this._fling(press.trail, e.timeStamp);
+        else if (press.kind === 'tap') {
+          if (placing()) this.callbacks.onPlace?.(this.toWgs84(press.at.x, press.at.y));
+          else if (press.hit >= 0) this.callbacks.onSelect?.(press.ringId);
+        }
       }
-      if (this.pointers.size === 0) {
-        this.isDragging = false;
-        this.lastPan = null;
-        this.canvas.style.cursor = this.hoveredVertexIdx >= 0 ? 'pointer' : 'grab';
-      }
+      this._cursor();
+      this.scheduleRender();
     };
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', endPointer);
+    canvas.addEventListener('pointerenter', () => (this.over = true));
+    canvas.addEventListener('pointerleave', () => {
+      this.over = false;
+      this._hoverAt = null;
+      this._point(-1);
+      this._cursor();
+      this.scheduleRender();
+    });
 
-    this.canvas.addEventListener('pointerup', endPointer);
-    this.canvas.addEventListener('pointercancel', endPointer);
+    // Space belongs to a focused button or field, so it moves the map only when
+    // the keyboard is on the map or on nothing.
+    const hold = (on) => {
+      if (this.spaceHeld === on) return;
+      this.spaceHeld = on;
+      this._cursor();
+    };
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== ' ' || !this.over || ![canvas, document.body].includes(e.target)) return;
+      e.preventDefault();
+      hold(true);
+    });
+    document.addEventListener('keyup', (e) => e.key === ' ' && hold(false));
+    window.addEventListener('blur', () => hold(false));
 
-    this.canvas.addEventListener(
+    canvas.addEventListener(
       'wheel',
       (e) => {
         e.preventDefault();
@@ -1017,7 +1186,10 @@ export class MapCanvas {
         // a trackpad pinch arrives as smaller steps with the Ctrl flag.
         const pixels = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
         const step = Math.max(-300, Math.min(300, pixels));
-        this.zoomBy(Math.exp(-step * (e.ctrlKey ? 0.008 : 0.00166)), getPos(e));
+        if (!step) return;
+        this._glide();
+        if (Math.abs(step) >= 50 && !e.ctrlKey) return this.glideZoom(Math.exp(-step * 0.0026), getPos(e));
+        this.zoomBy(Math.exp(-step * (e.ctrlKey ? 0.008 : 0.002)), getPos(e));
       },
       { passive: false },
     );
@@ -1028,11 +1200,11 @@ export class MapCanvas {
       const placing = this.tool && this.tool !== 'pan';
       if (arrows[e.key]) {
         // Shift takes small steps so a point can be placed precisely.
-        const px = e.shiftKey ? 4 : 80;
-        this.centerX += (arrows[e.key][0] * px) / this.worldPx;
-        this.centerY += (arrows[e.key][1] * px) / this.worldPx;
-      } else if (e.key === '+' || e.key === '=') this.zoomBy(1.4);
-      else if (e.key === '-') this.zoomBy(1 / 1.4);
+        const px = e.shiftKey ? -4 : -80;
+        this.stop();
+        this._panBy(arrows[e.key][0] * px, arrows[e.key][1] * px);
+      } else if (e.key === '+' || e.key === '=') this.glideZoom(1.4);
+      else if (e.key === '-') this.glideZoom(1 / 1.4);
       else if (e.key === '0') this.fitToBounds();
       else if (e.key === 'Enter' && placing) {
         if (!e.repeat) this.callbacks.onPlace?.(this.toWgs84(this.cssWidth / 2, this.cssHeight / 2));
@@ -1045,26 +1217,84 @@ export class MapCanvas {
     this.canvas.addEventListener('blur', () => this.scheduleRender());
 
     this.canvas.addEventListener('dblclick', (e) => {
-      const pos = getPos(e);
-      if (this.tool === 'pan') this.zoomBy(1.6, pos);
+      if (!placing() && !this.spaceHeld) this.glideZoom(2, getPos(e));
     });
+  }
+
+  // Drop a loop or zoom box that is being drawn. Says whether there was one.
+  cancel() {
+    if (!this.box && !this.loop) return false;
+    this.press = this.loop = this.box = null;
+    this._cursor();
+    this.scheduleRender();
+    return true;
+  }
+  _hit(pos) {
+    return this.callbacks.onHit?.(pos) ?? -1;
+  }
+  _point(ring) {
+    if (ring === this.hoverRing) return;
+    this.hoverRing = ring;
+    this.scheduleRender();
+  }
+  // Look at most once a frame, because a site can have many long outlines.
+  _hover(pos, shift) {
+    this.shiftHeld = shift;
+    if (this._hoverAt) {
+      this._hoverAt = pos;
+      return;
+    }
+    this._hoverAt = pos;
+    requestAnimationFrame(() => {
+      const at = this._hoverAt;
+      this._hoverAt = null;
+      if (!at || this.press) return;
+      const [lon, lat] = this.toWgs84(at.x, at.y);
+      this.cursorWgs84 = [lon, lat];
+      this.callbacks.onHoverCoords?.(lat, lon);
+      let found = -1;
+      if (this.showVertexNumbers) {
+        let best = 11;
+        this._allRings()
+          .flat()
+          .forEach((c, i) => {
+            const v = this.toScreen(...c);
+            const d = Math.hypot(v.x - at.x, v.y - at.y);
+            if (d < best) [best, found] = [d, i];
+          });
+      }
+      if (found !== this.hoveredVertexIdx) {
+        this.hoveredVertexIdx = found;
+        this.scheduleRender();
+      }
+      const free = !(this.tool && this.tool !== 'pan') && !this.spaceHeld && !shift;
+      this._point(free ? this._hit(at) : -1);
+      this._cursor();
+    });
+  }
+  _cursor() {
+    const { press } = this;
+    const placing = this.tool && this.tool !== 'pan';
+    const next =
+      press && (press.kind === 'pan' || (press.kind === 'tap' && (press.moved || (!placing && press.hit < 0))))
+        ? 'grabbing'
+        : this.spaceHeld
+          ? 'grab'
+          : placing || press?.kind === 'box'
+            ? 'crosshair'
+            : this.shiftHeld
+              ? 'zoom-in'
+              : this.hoverRing >= 0 || this.hoveredVertexIdx >= 0
+                ? 'pointer'
+                : 'grab';
+    if (this.canvas.style.cursor !== next) this.canvas.style.cursor = next;
   }
 }
 
-const overlap = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
-export function hatch(ctx, color) {
-  const tile = document.createElement('canvas');
-  tile.width = tile.height = 10;
-  const pen = tile.getContext('2d');
-  pen.fillStyle = color + '41';
-  pen.fillRect(0, 0, 10, 10);
-  pen.strokeStyle = color + 'b0';
-  pen.lineWidth = 1.6;
-  pen.beginPath();
-  for (let i = -10; i <= 10; i += 10) {
-    pen.moveTo(i, 10);
-    pen.lineTo(i + 10, 0);
-  }
-  pen.stroke();
-  return ctx.createPattern(tile, 'repeat');
+// The middle of two fingers and the distance between them.
+function pinchOf(pointers) {
+  const [a, b] = pointers.values();
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
 }
+
+const overlap = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];

@@ -15,6 +15,25 @@ function byGroup(p, i, result, inside) {
   );
   return `By group: ${counts.join(', ')}.`;
 }
+// Distance in meters from the nearest project feature, when only the outline
+// reaches a match.
+export const outlineGap = (result, i, feature) => result?.outlineOnly?.[i]?.get(feature);
+function reachNote(p, i, result, inside) {
+  const only = inside.filter((f) => outlineGap(result, i, f) !== undefined);
+  if (!only.length) return '';
+  const nearest = formatDistance(Math.min(...only.map((f) => outlineGap(result, i, f))), p.units);
+  return `${only.length === inside.length ? (only.length > 1 ? 'All of these are' : 'It is') : `${only.length} of these ${only.length > 1 ? 'are' : 'is'}`} touched only by the drawn outline, beyond every project feature and its buffer. The nearest project feature is ${nearest} away.`;
+}
+// Features inside hollows that the nearby search did not already list.
+function hollowNote(i, result, around) {
+  const listed = new Set(around.map(({ feature }) => feature));
+  const n = result.inner?.[i]?.filter((f) => !listed.has(f)).length;
+  return n ? `${n} more ${n > 1 ? 'lie' : 'lies'} inside hollow areas left out of the review area.` : '';
+}
+function nearHollow(i, result, around) {
+  const n = around.filter(({ feature }) => result.inner?.[i]?.includes(feature)).length;
+  return n ? `, ${n === around.length && n > 1 ? 'all' : n} inside hollow areas left out of the review area` : '';
+}
 // One row per outline, for documents about a site with several groups.
 export function groupTable(p, result) {
   if (!(result?.parts?.length > 1)) return [];
@@ -23,8 +42,11 @@ export function groupTable(p, result) {
     String(r.inputCounts.features),
     formatArea(r.areaSqMeters, p.units).primary,
     formatDistance(r.perimeterMeters, p.units),
+    formatDistance(r.effectiveBufferMeters, p.units),
   ]);
-  return [{ rows: [['Site group', 'Features', 'Area', 'Perimeter'], ...rows], widths: [40, 18, 21, 21] }];
+  return [
+    { rows: [['Site group', 'Features', 'Area', 'Perimeter', 'Buffer'], ...rows], widths: [32, 16, 19, 19, 14] },
+  ];
 }
 
 export function summary(p, i, result, hits, near) {
@@ -37,7 +59,11 @@ export function summary(p, i, result, hits, near) {
       ? `${inside.length} of ${layer.features.length} features touch or overlap the review area.`
       : 'No features returned. Check source coverage.',
     byGroup(p, i, result, inside),
-    p.searchMeters ? `${around.length} additional within ${formatDistance(p.searchMeters, p.units)}.` : '',
+    reachNote(p, i, result, inside),
+    hollowNote(i, result, around),
+    p.searchMeters
+      ? `${around.length} additional within ${formatDistance(p.searchMeters, p.units)}${nearHollow(i, result, around)}.`
+      : '',
     leftOut(layer),
     coverageWarning(layer, ringsOf(result), p.searchMeters),
   ]
@@ -54,7 +80,7 @@ export function screeningTable(p, result, hits, near) {
       around = near?.[i] || [];
     const match = (f, how) => `${f.name} (${[how, groupsAt(p, result, i, f)].filter(Boolean).join(', ')})`;
     const matches = [
-      ...inside.map((f) => match(f, 'overlap')),
+      ...inside.map((f) => match(f, outlineGap(result, i, f) === undefined ? 'overlap' : 'outline only')),
       ...around.map(({ feature, meters }) => match(feature, formatDistance(meters, p.units))),
     ];
     return [
@@ -65,7 +91,7 @@ export function screeningTable(p, result, hits, near) {
         .filter(Boolean)
         .join('\n') ||
         (l.features.length ? 'No mapped match' : 'No features returned. Check source coverage.'),
-      [leftOut(l), coverageWarning(l, ringsOf(result), p.searchMeters), l.notes].filter(Boolean).join('\n'),
+      [hollowNote(i, result, around), leftOut(l), coverageWarning(l, ringsOf(result), p.searchMeters), l.notes].filter(Boolean).join('\n'),
     ];
   });
   // Keep the number and its unit on one line in a narrow column.
@@ -183,7 +209,7 @@ export function screeningLog(p, result, hits, near) {
       rows.push([
         ...prefix,
         f.name,
-        'Touches or overlaps',
+        outlineGap(result, i, f) === undefined ? 'Touches or overlaps' : 'Touches the outline only',
         0,
         l.notes,
         JSON.stringify(f.attributes || {}),

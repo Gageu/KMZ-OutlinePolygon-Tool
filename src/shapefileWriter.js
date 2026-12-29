@@ -6,7 +6,7 @@
  */
 
 import { SQ_METERS_PER_ACRE } from './geo.js';
-import { normalizeClosedCcwRing } from './kmlWriter.js';
+import { normalizeClosedCcwRing, vertexCount } from './kmlWriter.js';
 
 const WGS84_PRJ =
   'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]';
@@ -247,13 +247,15 @@ export function generateShapefileZip({
   // Normalize to closed CCW first, then reverse to closed CW per ESRI Shapefile Polygon spec
   const records = parts.map((part) => {
     const ring = normalizeClosedCcwRing(part.ringWgs84).reverse();
+    // Hollow areas are extra parts that wind the other way.
+    const rings = [ring, ...(part.holesWgs84 || []).map(normalizeClosedCcwRing)];
     const xs = ring.map((c) => c[0]);
     const ys = ring.map((c) => c[1]);
     return {
       ...part,
-      ring,
+      rings,
       box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
-      contentBytes: 48 + ring.length * 16,
+      contentBytes: 44 + rings.length * 4 + rings.flat().length * 16,
     };
   });
   const [xmin, ymin] = [0, 1].map((i) => Math.min(...records.map((r) => r.box[i])));
@@ -280,7 +282,7 @@ export function generateShapefileZip({
   xv.setInt32(24, shxBytesLen / 2, false);
 
   let at = 100;
-  records.forEach(({ ring, box, contentBytes }, i) => {
+  records.forEach(({ rings, box, contentBytes }, i) => {
     xv.setInt32(100 + i * 8, at / 2, false); // Record offset in 16-bit words
     xv.setInt32(104 + i * 8, contentBytes / 2, false);
 
@@ -290,12 +292,17 @@ export function generateShapefileZip({
 
     sv.setInt32(at + 8, 5, true); // Shape Type = Polygon
     box.forEach((v, j) => sv.setFloat64(at + 12 + j * 8, v, true));
-    sv.setInt32(at + 44, 1, true); // NumParts = 1
-    sv.setInt32(at + 48, ring.length, true); // NumPoints
-    sv.setInt32(at + 52, 0, true); // Parts[0] = 0
-    ring.forEach(([lon, lat], j) => {
-      sv.setFloat64(at + 56 + j * 16, lon, true);
-      sv.setFloat64(at + 64 + j * 16, lat, true);
+    sv.setInt32(at + 44, rings.length, true); // NumParts
+    sv.setInt32(at + 48, rings.flat().length, true); // NumPoints
+    let first = 0;
+    rings.forEach((ring, j) => {
+      sv.setInt32(at + 52 + j * 4, first, true); // Index of the part's first point
+      first += ring.length;
+    });
+    const coords = at + 52 + rings.length * 4;
+    rings.flat().forEach(([lon, lat], j) => {
+      sv.setFloat64(coords + j * 16, lon, true);
+      sv.setFloat64(coords + 8 + j * 16, lat, true);
     });
     at += 8 + contentBytes;
   });
@@ -303,7 +310,7 @@ export function generateShapefileZip({
   const dbf = buildDbf(
     records.map((r) => ({
       name: r.name,
-      vertexCount: r.ring.length - 1,
+      vertexCount: vertexCount(r.rings),
       areaSqMeters: r.stats?.areaSqMeters ?? 0,
     })),
   );

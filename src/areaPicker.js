@@ -48,7 +48,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
  <optgroup label="Reference layers">${Object.entries(services)
    .map(([k, [name]]) => `<option value="${k}">${name.replace(' · ', ' ')} · ${originOf(k).short}</option>`)
    .join('')}</optgroup></select></label>
- <div class="originSlot"></div>
+ <details class="about"><summary></summary><div></div></details>
  <div class="areaSummary"><b class="selection"></b><button data-do="clear">Clear</button></div>
  <div class="cellList"></div>
  <select class="reuse" aria-label="Reuse downloaded cells" hidden></select>
@@ -61,7 +61,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
  <details class="stored"><summary></summary><div></div></details>
  <div class="areaInfo" role="status"></div>
  <div class="areaBottom">
- <p class="fine">Only selected public cells are requested. Providers see the area and your IP. Project details stay in this browser.</p>
+ <p class="fine">The provider sees the cells you choose and your IP address. Your project stays in this browser.</p>
  <button class="primary wide" data-do="download"></button>
  <button class="outline wide" data-do="save">${icon('save')} Save project file</button>
  </div>
@@ -243,13 +243,14 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
   }
   function update() {
     reuseOptions();
-    if ($('.originSlot').dataset.key !== source.value) {
-      $('.originSlot').dataset.key = source.value;
-      $('.originSlot').innerHTML = originHtml(source.value, esc);
+    if ($('.about').dataset.key !== source.value) {
+      $('.about').dataset.key = source.value;
+      $('.about summary').textContent = originOf(source.value).publisher;
+      $('.about div').innerHTML = originHtml(source.value, esc);
     }
     const count = fresh().length;
     $('.selection').textContent = selected.length + ' selected';
-    $('[data-do=clear]').disabled = !selected.length;
+    $('.areaSummary').hidden = !selected.length;
     const rows = (boxes, old) =>
       boxes
         .map(
@@ -259,7 +260,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
         .join('');
     $('.cellList').innerHTML =
       rows(selected, false) ||
-      '<p>Zoom in to select 0.1° cells. You can also search for a town or center on the project.</p>';
+      '<p>Zoom in on the map and click the cells you need.</p>';
     const cells = saved();
     $('.stored summary').textContent =
       `In this project · ${cells.length} cell${cells.length === 1 ? '' : 's'}`;
@@ -585,6 +586,8 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
           selected = [];
           note('');
           update();
+          // The Clear button is gone with the selection.
+          canvas.focus({ preventScroll: true });
           break;
         case 'save':
           if (await save()) note('Project file saved with all downloaded cells.');

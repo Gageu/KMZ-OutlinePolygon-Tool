@@ -8,7 +8,9 @@
  */
 
 import { triangulate } from './delaunay.js';
+import { lighten, limits } from './thin.js';
 import { LocalProjection } from './geo.js';
+import { KeepClear, checkHollows, findHollows, landTest, shareVertices } from './hollows.js';
 import {
   SpatialIndex,
   convexHull,
@@ -28,7 +30,7 @@ import {
 
 const TWO_PI = Math.PI * 2;
 const GOLDEN_RATIO_INV = (Math.sqrt(5) - 1) / 2;
-export const MAX_VERTICES = 1000;
+export const MAX_VERTICES = 5000;
 
 function normalizeAngle(theta) {
   let a = theta % TWO_PI;
@@ -948,9 +950,16 @@ class MinHeap {
  * Build an O(M log M) Min-Heap linked-list simplification hierarchy from the initial
  * Marching Squares contour down to 3 vertices, recording checkpoints & ops so any
  * targetK in [3, M] can be queried in < 0.2 ms.
+ *
+ * A hollow is a clockwise ring, so the site stays on its left and the same moves
+ * add land there too. `price` is the land in square meters that is worth adding
+ * elsewhere to stay off a `clear` feature. Without a limit, the ring would bulge
+ * for miles to avoid a small one.
  */
-function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
-  const cleanPoly = decimateCollinearSafe(ensureCCW(initialPoly), spatialIndex, rEff);
+function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff, { hollow = false, clear = null, price = 0 } = {}) {
+  const orient = hollow ? (ring) => ring : ensureCCW;
+  const reaches = (a, b, c) => !!clear?.triangle(a, b, c);
+  const cleanPoly = decimateCollinearSafe(orient(initialPoly), spatialIndex, rEff);
   const M = cleanPoly.length;
 
   const xs = new Float64Array(M);
@@ -985,6 +994,7 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
 
   let aliveCount = M;
   let head = 0;
+  const span = Math.max(pMaxX - pMinX, pMaxY - pMinY);
 
   const extractPolygonFromArrays = (cXs, cYs, cNext, cHead) => {
     const out = [];
@@ -993,13 +1003,15 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       out.push({ x: cXs[cur], y: cYs[cur] });
       cur = cNext[cur];
     } while (cur !== cHead && out.length <= M);
-    return ensureCCW(out);
+    return orient(out);
   };
 
   if (M <= 3) {
     const snap = extractPolygonFromArrays(xs, ys, next, head);
     return {
       tightCount: snap.length,
+      tightArea: polygonArea(snap),
+      steps: [],
       getAtK: () => snap,
     };
   }
@@ -1427,13 +1439,22 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       return null;
     }
 
+    // Area alone makes a long thin spike look free. Count its length as well.
+    const added = 0.5 * addedArea2;
+    const base = Math.sqrt(Math.max(distSq(p1, p2), 1e-12));
+    const height = addedArea2 / base;
+    const over = reaches(p1, vStar, p2);
+    // A long needle is worse than reaching a layer.
+    const needle = height > 2 * base && height > span / 200;
     return {
       type: 'merge',
       u: i1,
       uNext: i2,
       vx,
       vy,
-      cost: 0.5 * addedArea2,
+      added,
+      reaches: over,
+      cost: added + height * height + (over ? price : 0) + (needle ? 10 * price : 0),
       v0: ver[i0],
       v1: ver[i1],
       v2: ver[i2],
@@ -1461,10 +1482,15 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
     const consider = (m) => {
       if (m && (!best || m.cost < best.cost)) best = m;
     };
+    const considerCut = (m) => {
+      const over =
+        !m.requireContainment && reaches({ x: ax, y: ay }, { x: bx, y: by }, { x: cx, y: cy });
+      consider({ ...m, added: -0.5 * c, reaches: over, cost: m.cost + (over ? price : 0) });
+    };
 
     if (Math.abs(c) < 1e-6 * Math.max(baseLenSq, 1)) {
       if (canShortcutLinked(u, true)) {
-        consider({
+        considerCut({
           type: 'remove',
           u,
           cost: 0,
@@ -1474,7 +1500,7 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
           vNext: ver[uNext],
         });
       } else if (c <= 0 && canShortcutLinked(u, false)) {
-        consider({
+        considerCut({
           type: 'remove',
           u,
           cost: Math.max(0, -0.5 * c),
@@ -1486,7 +1512,7 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       }
     } else if (c > 0) {
       if (canShortcutLinked(u, true)) {
-        consider({
+        considerCut({
           type: 'remove',
           u,
           cost: -0.5 * c,
@@ -1499,7 +1525,7 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       consider(evaluateConvexEdgeMergeLinked(u));
     } else {
       if (canShortcutLinked(u, false)) {
-        consider({
+        considerCut({
           type: 'remove',
           u,
           cost: -0.5 * c,
@@ -1533,7 +1559,6 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       ys: ys.slice(),
       prev: prev.slice(),
       next: next.slice(),
-      alive: alive.slice(),
       opIndex: ops.length,
     });
   };
@@ -1567,7 +1592,7 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
       }
 
       if (tightSnapshot) {
-        ops.push({ type: 'remove', u });
+        ops.push({ type: 'remove', u, added: m.added, reaches: m.reaches, cost: m.cost });
       }
 
       next[uPrev] = uNext;
@@ -1623,7 +1648,16 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
         saveCheckpoint();
       }
 
-      ops.push({ type: 'merge', u: i1, uNext: i2, vx: recheck.vx, vy: recheck.vy });
+      ops.push({
+        type: 'merge',
+        u: i1,
+        uNext: i2,
+        vx: recheck.vx,
+        vy: recheck.vy,
+        added: recheck.added,
+        reaches: recheck.reaches,
+        cost: recheck.cost,
+      });
 
       removeVertexGrid(i1);
       removeVertexGrid(i2);
@@ -1668,6 +1702,9 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff) {
 
   return {
     tightCount,
+    tightArea: polygonArea(tightSnapshot),
+    // One step for each vertex given up after the tightest ring.
+    steps: ops,
     minReachedCount: aliveCount,
     getAtK: (targetK) => {
       const k = Math.max(3, Math.round(targetK));
@@ -1780,7 +1817,9 @@ function buildVectorConcaveContour(
   obb,
   rEff,
   spatialIndex,
-  onProgress
+  onProgress,
+  onMesh,
+  late = () => false
 ) {
   const maxDim = Math.max(obb.width, obb.height, rEff * 4, 1);
 
@@ -1913,7 +1952,7 @@ function buildVectorConcaveContour(
   const tryAddOuter = (x, y) => {
     const gx = Math.round(x * invDedup);
     const gy = Math.round(y * invDedup);
-    const key = gx * 1048576 + gy;
+    const key = gx * 67108864 + gy;
     if (dedupMap.has(key)) return;
     const pt = { x, y };
     if (!combinedIndex.isSegmentClear(pt, pt, minClear)) return;
@@ -1925,6 +1964,7 @@ function buildVectorConcaveContour(
   const segStep = Math.max(rEff * 4.0, maxDim / 200);
   const segEndpointSet = new Set();
   for (let i = 0; i < combinedSegments.length; i++) {
+    if (i % 512 === 0 && late()) return null;
     const [a, b] = combinedSegments[i];
     if (i < segments.length) {
       segEndpointSet.add(a);
@@ -1973,7 +2013,9 @@ function buildVectorConcaveContour(
 
   const envPts = outerPts;
   const N = envPts.length;
-  if (N < 3 || N > 28000) return null;
+  // Giving up here leaves a wide site with the coarse grid outline, so allow
+  // for a utility network with tens of thousands of segments.
+  if (N < 3 || N > 600000) return null;
 
   // 3. Delaunay Triangulation + Clearance-Guarded Chi-Shape Peeling
   onProgress?.('Carving tight concave boundary…');
@@ -2043,7 +2085,8 @@ function buildVectorConcaveContour(
     }
   }
 
-  while (heap.size > 0) {
+  for (let turn = 1; heap.size > 0; turn++) {
+    if (turn % 1024 === 0 && late()) return null;
     const { e } = heap.pop();
     if (!isStructurallyPeelable(e)) continue;
     if (!isClearancePeelable(e)) continue;
@@ -2111,6 +2154,7 @@ function buildVectorConcaveContour(
     return null;
   }
 
+  onMesh?.({ points: envPts, triangles, halfedges, alive: triAlive, index: combinedIndex });
   const finalPoly = ensureCCW(boundaryPoly);
   const audit = verifyContainment(
     finalPoly,
@@ -2126,7 +2170,7 @@ function buildVectorConcaveContour(
  * Sphere-traced inward pocket carving: probes long boundary edges to find
  * deep empty pockets and inserts 1 reflex vertex to pull the boundary in up to rEff.
  */
-function carveEmptyPockets(initialPoly, spatialIndex, rEff, maxCarves = 120) {
+function carveEmptyPockets(initialPoly, spatialIndex, rEff, late = () => false, maxCarves = 120) {
   const poly = ensureCCW(initialPoly);
   const M0 = poly.length;
   if (M0 < 3) return poly;
@@ -2520,6 +2564,7 @@ function carveEmptyPockets(initialPoly, spatialIndex, rEff, maxCarves = 120) {
 
   const heap = new MaxHeap();
   for (let i = 0; i < M0; i++) {
+    if (i % 256 === 0 && late()) return poly;
     const mv = evaluateEdgeCarve(i);
     if (mv) heap.push(mv);
   }
@@ -2732,6 +2777,10 @@ export class OptimizerSession {
     this.proj = new LocalProjection(rawCoords);
     this.localSegments = [];
     this.localPoints = [];
+    // Land inside an imported area is part of the site, except its own holes.
+    this.areas = [];
+    this.holeSegments = [];
+    this.clear = null;
     const seenPointKeys = new Set();
 
     const addLocalPoint = (pt) => {
@@ -2759,6 +2808,20 @@ export class OptimizerSession {
       for (const [lon, lat] of f.points) {
         addLocalPoint(this.proj.toLocal(lon, lat));
       }
+      if (f.type === 'polygon' || f.type === 'overlay') {
+        f.polylines.forEach((path, i) => {
+          const rings = [path, ...(f.holes?.[i] || [])].map((ring) =>
+            ring.map(([lon, lat]) => this.proj.toLocal(lon, lat))
+          );
+          this.areas.push(rings);
+          for (const ring of rings.slice(1)) {
+            ring.forEach((a, j) => {
+              const b = ring[(j + 1) % ring.length];
+              if (distSq(a, b) > 1e-12) this.holeSegments.push([a, b]);
+            });
+          }
+        });
+      }
     }
 
     this.spatialIndex = new SpatialIndex(this.localSegments, this.localPoints);
@@ -2771,7 +2834,56 @@ export class OptimizerSession {
 
     this._edtCache = {};
     this._hierarchyCache = new Map();
+    // Groups on one site share these, so many groups do not multiply the work
+    // of a quick outline or the results held in memory.
+    this.quickLimit = limits.quick;
+    this.cacheSize = 6;
     this._bufferedHullCache = new Map();
+  }
+
+  // Reference features to keep clear while simplifying. Those far from the
+  // site cannot meet its outline.
+  keepClear(features = []) {
+    this._hierarchyCache.clear();
+    this.clear = null;
+    const box = (pts) => {
+      const b = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const p of pts) {
+        b[0] = Math.min(b[0], p.x);
+        b[1] = Math.min(b[1], p.y);
+        b[2] = Math.max(b[2], p.x);
+        b[3] = Math.max(b[3], p.y);
+      }
+      return b;
+    };
+    const [w, s, e, n] = box(this.h0);
+    const pad = Math.max(e - w, n - s) / 2 + 2000;
+    const near = (pts) => {
+      const b = box(pts);
+      return b[0] <= e + pad && b[2] >= w - pad && b[1] <= n + pad && b[3] >= s - pad;
+    };
+    const local = (path) => path.map(([lon, lat]) => this.proj.toLocal(lon, lat));
+    const segments = [];
+    const points = [];
+    const areas = [];
+    for (const f of features) {
+      for (const p of local(f.points)) if (near([p])) points.push(p);
+      const area = f.type === 'polygon' || f.type === 'overlay';
+      f.polylines.forEach((path, i) => {
+        const rings = [path, ...((area && f.holes?.[i]) || [])].map(local);
+        if (!near(rings[0])) return;
+        if (area) areas.push(rings);
+        for (const ring of rings) {
+          for (let j = area ? 0 : 1; j < ring.length; j++) {
+            const side = [ring.at(j - 1), ring[j]];
+            if (distSq(...side) > 1e-12 && near(side)) segments.push(side);
+          }
+        }
+      });
+    }
+    if (segments.length || points.length || areas.length) {
+      this.clear = new KeepClear(segments, points, areas);
+    }
   }
 
   _getEffectiveBuffer(bufferMeters) {
@@ -2789,29 +2901,48 @@ export class OptimizerSession {
     return hull;
   }
 
-  _getHierarchy(rEff, onProgress = null) {
-    const key = rEff.toFixed(4);
-    if (this._hierarchyCache.has(key)) {
-      return this._hierarchyCache.get(key);
-    }
+  // Whether the quick outline differs from the precise one.
+  get large() {
+    return this.localSegments.length > this.quickLimit;
+  }
 
+  _getHierarchy(rEff, { hollowMin = null, quick = false, deadline = Infinity, onProgress = null } = {}) {
+    quick &&= this.large;
+    const key = [rEff.toFixed(4), hollowMin, quick].join(':');
+    // Try again after running out of time only when there is clearly more of it.
+    const time = deadline - performance.now();
+    const known = this._hierarchyCache.get(key);
+    if (known !== undefined && !(known?.coarse && time > known.time + 1000)) return known;
+    const late = () => performance.now() > deadline;
+
+    // Work from lighter lines on a large site. Their slack joins the buffer here, and
+    // the result is checked against the original lines.
+    const light = lighten(this.localSegments, this.localPoints, rEff, quick ? this.quickLimit : limits.precise);
+    const index = light.slack ? new SpatialIndex(light.segments, light.points) : this.spatialIndex;
+    const reach = rEff + light.slack;
+    const leaveOut = hollowMin !== null;
+    const holes = leaveOut ? this.holeSegments : [];
+    const segments = holes.length ? light.segments.concat(holes) : light.segments;
+    let mesh = null;
     const vecContour = buildVectorConcaveContour(
-      this.localSegments,
-      this.localPoints,
+      segments,
+      light.points,
       this.obb,
-      rEff,
-      this.spatialIndex,
-      onProgress
+      reach,
+      holes.length ? new SpatialIndex(segments, light.points) : index,
+      onProgress,
+      leaveOut ? (found) => (mesh = found) : null,
+      late
     );
 
     onProgress?.('Building distance-field contour…');
     const rasterContour = buildInitialContour(
-      this.localSegments,
-      this.localPoints,
+      light.segments,
+      light.points,
       this.h0,
       this.obb,
-      rEff,
-      this.spatialIndex,
+      reach,
+      index,
       this._edtCache
     );
 
@@ -2827,27 +2958,50 @@ export class OptimizerSession {
 
     if (contourLocal) {
       onProgress?.('Carving remaining empty pockets…');
-      contourLocal = carveEmptyPockets(contourLocal, this.spatialIndex, rEff);
+      contourLocal = carveEmptyPockets(contourLocal, index, reach, late);
     }
 
     onProgress?.('Building progressive vertex hierarchy…');
-    const hierarchy = contourLocal
-      ? buildSimplificationHierarchy(contourLocal, this.spatialIndex, rEff)
-      : null;
+    const { clear } = this;
+    const price = (Math.max(this.obb.width, this.obb.height) / 40) ** 2;
+    // Out of time, so finish from the coarse grid and leave hollows filled.
+    const coarse = !!rasterContour && late();
+    let found = null;
+    if (contourLocal) {
+      const outer = buildSimplificationHierarchy(coarse ? rasterContour : contourLocal, index, reach, {
+        clear,
+        price,
+      });
+      const rings =
+        mesh && !coarse ? findHollows(mesh, reach, Math.max(hollowMin, 1), landTest(this.areas)) : [];
+      const hollows = rings.map((ring) => ({
+        ...buildSimplificationHierarchy(ring, mesh.index, reach, { hollow: true, clear, price }),
+        holdsClear: !!clear?.ring(ring),
+      }));
+      found = { outer, hollows, price, slack: light.slack, coarse, time };
+    }
 
-    if (this._hierarchyCache.size >= 6) {
+    // A large site keeps fewer results, because each holds many copies.
+    const most = found?.outer.tightCount > 8000 ? 2 : this.cacheSize;
+    while (this._hierarchyCache.size >= most) {
       const oldest = this._hierarchyCache.keys().next().value;
       this._hierarchyCache.delete(oldest);
     }
-    this._hierarchyCache.set(key, hierarchy);
-    return hierarchy;
+    this._hierarchyCache.set(key, found);
+    return found;
   }
 
   compute({
     mode = 'concave',
     targetK = 12,
     bufferMeters = 5,
+    // Leave out enclosed open land of at least this many square meters.
+    hollowMin = null,
     onProgress = null,
+    // Draw a large site from lighter lines.
+    quick = false,
+    // When to settle for a coarse outline, as a performance.now() time.
+    deadline = Infinity,
   } = {}) {
     const t0 = performance.now();
     const k = Math.max(3, Math.min(MAX_VERTICES, Math.round(targetK)));
@@ -2860,6 +3014,10 @@ export class OptimizerSession {
     let convexPoly = null;
     let convexArea = 0;
     let maxDetailVertices = null;
+    let holes = [];
+    let clearVertices = null;
+    let slackMeters = 0;
+    let coarse = false;
 
     if (mode === 'convex' || k <= 3 || this.localPoints.length <= 2) {
       onProgress?.('Optimizing convex polygon…');
@@ -2883,9 +3041,20 @@ export class OptimizerSession {
       convexPoly = bufferedHull;
       convexArea = bufferedHullArea;
 
-      const hierarchy = this._getHierarchy(rEff, onProgress);
-      maxDetailVertices = hierarchy ? hierarchy.tightCount : null;
-      const candidate = hierarchy ? hierarchy.getAtK(k) : null;
+      const found = this._getHierarchy(rEff, { hollowMin, quick, deadline, onProgress });
+      slackMeters = found?.slack || 0;
+      coarse = !!found?.coarse;
+      const share = found && shareVertices(found.outer, found.hollows, k, found.price);
+      maxDetailVertices = found
+        ? found.hollows.reduce((n, h) => n + h.tightCount, found.outer.tightCount)
+        : null;
+      clearVertices = share ? share.clearCount : null;
+      const candidate = share ? found.outer.getAtK(share.counts[0]) : null;
+      const cut = share
+        ? found.hollows.flatMap((h, i) => (share.counts[i + 1] ? [h.getAtK(share.counts[i + 1])] : []))
+        : [];
+      const checked = (outer) =>
+        checkHollows(outer, cut, this.spatialIndex, this.localPoints, Math.max(0, rEff - 2e-2));
 
       if (candidate && candidate.length <= k) {
         onProgress?.('Verifying 100% containment…');
@@ -2897,18 +3066,22 @@ export class OptimizerSession {
           Math.max(0, rEff - 1e-2),
           this.spatialIndex
         );
-        if (audit.valid && candArea < bufferedHullArea) {
+        // The hull can be smaller but still reach what this ring stays off.
+        if (audit.valid && (candArea < bufferedHullArea || (this.clear && clearVertices === null))) {
           finalLocal = candidate;
           finalVerification = audit;
+          holes = checked(finalLocal);
         }
       }
 
       if (!finalLocal) {
-        const convexSafe = computeConvexEnclosingKgon(this.localPoints, buf, k, {
+        const outerK = cut.length ? Math.max(3, share.counts[0]) : k;
+        const convexSafe = computeConvexEnclosingKgon(this.localPoints, buf, outerK, {
           h0: this.h0,
           obb: this.obb,
         });
         finalLocal = convexSafe.poly;
+        holes = checked(finalLocal);
         convexPoly = convexSafe.poly;
         convexArea = convexSafe.area;
         finalVerification = verifyContainment(
@@ -2924,8 +3097,11 @@ export class OptimizerSession {
 
     const ringWgs84 = finalLocal.map((p) => this.proj.toWgs84(p.x, p.y));
     const convexRingWgs84 = convexPoly.map((p) => this.proj.toWgs84(p.x, p.y));
-    const areaSqMeters = polygonArea(finalLocal);
-    const perimeterMeters = polygonPerimeter(finalLocal);
+    const total = (read) => holes.reduce((n, ring) => n + read(ring), 0);
+    const hollowSqMeters = total(polygonArea);
+    const areaSqMeters = polygonArea(finalLocal) - hollowSqMeters;
+    const perimeterMeters = polygonPerimeter(finalLocal) + total(polygonPerimeter);
+    finalVerification.vertexCount += total((ring) => ring.length);
     const savingsPercent =
       convexArea > 0
         ? Math.max(0, ((convexArea - areaSqMeters) / convexArea) * 100)
@@ -2939,6 +3115,13 @@ export class OptimizerSession {
       effectiveBufferMeters: rEff,
       ringLocal: finalLocal,
       ringWgs84,
+      holesWgs84: holes.map((ring) => ring.map((p) => this.proj.toWgs84(p.x, p.y))),
+      hollowSqMeters,
+      // Vertices needed to stay off keep-clear layers, when the limit is lower.
+      clearVertices,
+      // How far lines were thinned on a large site, and whether time ran out.
+      slackMeters,
+      coarse,
       convexRingWgs84,
       areaSqMeters,
       perimeterMeters,
