@@ -1,7 +1,7 @@
 import { credit as offlineCredit } from './cells.js';
 import { rectangle, drawFrame } from './frames.js';
 import { layerColor, services, symbolOf } from './layers.js';
-import { hatch } from './mapCanvas.js';
+import { hatch, steady } from './mapCanvas.js';
 
 export const formats = {
   letter: ['Letter landscape', 1100, 850],
@@ -52,7 +52,7 @@ export function renderSheet(page, map, p, images = {}) {
   paper.style.setProperty('--ratio', w / h);
   paper.style.aspectRatio = `${w}/${h}`;
   paper.style.width = `min(100cqw, ${(100 * w) / h}cqh)`;
-  const c = page.getContext('2d');
+  const c = page.getContext('2d', steady);
   c.scale(2, 2);
   c.fillStyle = '#fff';
   c.fillRect(0, 0, w, h);

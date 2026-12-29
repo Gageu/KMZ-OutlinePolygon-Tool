@@ -4,6 +4,7 @@ import { landTest } from './hollows.js';
 import { LocalProjection, METERS_PER_FOOT } from './geo.js';
 import { SpatialIndex, pointInPolygon, pointToSegmentDistSq, segmentToSegmentDistSq } from './geometry.js';
 import { MAX_VERTICES, OptimizerSession } from './polygonOptimizer.js';
+import { limits } from './thin.js';
 
 export const maxGroups = 20;
 // Settle for coarse outlines after this many milliseconds on a slow computer.
@@ -344,6 +345,13 @@ function touching(a, b) {
 export class GroupedSession {
   constructor(sets) {
     this.sessions = sets.map(({ id, features }) => [id, new OptimizerSession(features)]);
+    const total = this.sessions.reduce((n, [, s]) => n + s.localSegments.length, 0);
+    if (total <= limits.quick || sets.length < 2) return;
+    for (const [, s] of this.sessions) {
+      s.quickLimit = Math.max(300, Math.round((limits.quick * s.localSegments.length) / total));
+      // Room for the quick and the precise result.
+      s.cacheSize = 2;
+    }
   }
   get large() {
     return this.sessions.some(([, session]) => session.large);

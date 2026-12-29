@@ -11,6 +11,12 @@ import { covers } from './catalog.js';
 import { layerColor } from './layers.js';
 import { METERS_PER_FOOT, ringList } from './geo.js';
 
+// Draw on the processor. A site can hold thousands of lines, which overloads a
+// weak graphics chip, and a graphics crash would erase the map.
+export const steady = { willReadFrequently: true };
+// Above this many features, draw at half sharpness while the map moves.
+const heavy = 1000;
+
 const MAX_MERC_LAT = 85.05112878;
 
 function lonToMercX(lon) {
@@ -53,7 +59,7 @@ export class MapCanvas {
    */
   constructor(canvas, callbacks = {}) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
+    this.ctx = canvas.getContext('2d', steady);
     this.callbacks = callbacks;
 
     // View state in normalized Web Mercator [0..1]
@@ -121,10 +127,24 @@ export class MapCanvas {
   resize(width, height) {
     this.cssWidth = width;
     this.cssHeight = height;
-    this.dpr = 2;
-    this.canvas.width = width * 2;
-    this.canvas.height = height * 2;
+    this._sharpen(2);
     this.scheduleRender();
+  }
+  _sharpen(dpr) {
+    this.dpr = dpr;
+    this.canvas.width = this.cssWidth * dpr;
+    this.canvas.height = this.cssHeight * dpr;
+  }
+  // Keep a large project smooth while it is dragged or zoomed.
+  _glide() {
+    const drawn = [this.includedFeatures, this.excludedFeatures, ...(this.layers || []).map((l) => l.features)];
+    if (drawn.reduce((n, list) => n + list.length, 0) < heavy) return;
+    this.moving = true;
+    clearTimeout(this._settle);
+    this._settle = setTimeout(() => {
+      this.moving = false;
+      this.scheduleRender();
+    }, 180);
   }
 
   showBox(box, pad = 0.93) {
@@ -229,6 +249,8 @@ export class MapCanvas {
     const w = this.cssWidth;
     const h = this.cssHeight;
     if (!w || !h) return;
+    const dpr = this.moving && !this.exporting ? 1 : 2;
+    if (dpr !== this.dpr) this._sharpen(dpr);
 
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
@@ -950,6 +972,7 @@ export class MapCanvas {
             x: 0.5 * (pts[0].x + pts[1].x),
             y: 0.5 * (pts[0].y + pts[1].y),
           };
+          this._glide();
           this.zoomBy(factor, mid);
         }
         this.lastPinchDist = d;
@@ -962,6 +985,7 @@ export class MapCanvas {
         this.centerX -= dx / this.worldPx;
         this.centerY -= dy / this.worldPx;
         this.lastPan = pos;
+        this._glide();
         this.scheduleRender();
         return;
       }
@@ -1028,6 +1052,7 @@ export class MapCanvas {
         // a trackpad pinch arrives as smaller steps with the Ctrl flag.
         const pixels = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
         const step = Math.max(-300, Math.min(300, pixels));
+        this._glide();
         this.zoomBy(Math.exp(-step * (e.ctrlKey ? 0.008 : 0.00166)), getPos(e));
       },
       { passive: false },
@@ -1066,7 +1091,7 @@ const overlap = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[
 export function hatch(ctx, color) {
   const tile = document.createElement('canvas');
   tile.width = tile.height = 10;
-  const pen = tile.getContext('2d');
+  const pen = tile.getContext('2d', steady);
   pen.fillStyle = color + '41';
   pen.fillRect(0, 0, 10, 10);
   pen.strokeStyle = color + 'b0';

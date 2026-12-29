@@ -4,7 +4,7 @@
 import { pointToSegDistSqXY } from './geometry.js';
 
 // Most line segments used for the quick outline and for the precise one.
-export const limits = { quick: 4000, precise: 60000 };
+export const limits = { quick: 12000, precise: 60000 };
 const keyOf = (p) => Math.round(p.x * 1e3) + ',' + Math.round(p.y * 1e3);
 
 // Join segments that meet end to end, stopping where three or more meet.

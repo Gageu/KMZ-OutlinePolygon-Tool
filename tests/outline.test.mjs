@@ -147,8 +147,8 @@ test('grouping keeps a building with its parcel, and a merged site keeps its buf
 });
 
 test('a large site gets a verified quick outline and a closer precise one', () => {
-  // About 9,000 short wiggling segments over 20 km.
-  const roads = Array.from({ length: 30 }, (_, r) =>
+  // About 13,500 short wiggling segments over 20 km.
+  const roads = Array.from({ length: 45 }, (_, r) =>
     line(...Array.from({ length: 301 }, (_, i) => (r ? [r * 650 + 6 * Math.sin(i), i * 12] : [i * 65, 5 * Math.sin(i)]))),
   );
   const session = new GroupedSession([{ id: '', features: roads }]);
@@ -160,6 +160,13 @@ test('a large site gets a verified quick outline and a closer precise one', () =
   }
   assert.ok(quick.slackMeters > 0 && precise.slackMeters === 0);
   assert.ok(precise.areaSqMeters < quick.areaSqMeters);
+  // Screening may rely on the quick outline, so many groups must not loosen it.
+  const split = new GroupedSession(Array.from({ length: 9 }, (_, i) => ({ id: 'g' + i, features: roads.slice(i * 5, i * 5 + 5) })));
+  const [rough, close] = [true, false].map((quick) => split.compute({ ...params, quick }));
+  assert.ok(rough.verification.valid && rough.areaSqMeters < 1.5 * close.areaSqMeters);
+  // Changing settings again and again must not pile up results in memory.
+  for (const bufferMeters of [2, 3, 4]) split.compute({ ...params, bufferMeters, quick: true });
+  assert.ok(split.sessions.every(([, s]) => s._hierarchyCache.size <= 2));
   // Out of time, it still returns a verified outline and says it is coarse.
   const late = new GroupedSession([{ id: '', features: roads }]).compute({ ...params, deadline: 0 });
   assert.ok(late.coarse && late.verification.valid);

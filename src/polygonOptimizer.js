@@ -1559,7 +1559,6 @@ function buildSimplificationHierarchy(initialPoly, spatialIndex, rEff, { hollow 
       ys: ys.slice(),
       prev: prev.slice(),
       next: next.slice(),
-      alive: alive.slice(),
       opIndex: ops.length,
     });
   };
@@ -2835,6 +2834,10 @@ export class OptimizerSession {
 
     this._edtCache = {};
     this._hierarchyCache = new Map();
+    // Groups on one site share these, so many groups do not multiply the work
+    // of a quick outline or the results held in memory.
+    this.quickLimit = limits.quick;
+    this.cacheSize = 6;
     this._bufferedHullCache = new Map();
   }
 
@@ -2900,7 +2903,7 @@ export class OptimizerSession {
 
   // Whether the quick outline differs from the precise one.
   get large() {
-    return this.localSegments.length > limits.quick;
+    return this.localSegments.length > this.quickLimit;
   }
 
   _getHierarchy(rEff, { hollowMin = null, quick = false, deadline = Infinity, onProgress = null } = {}) {
@@ -2914,7 +2917,7 @@ export class OptimizerSession {
 
     // Work from lighter lines on a large site. Their slack joins the buffer here, and
     // the result is checked against the original lines.
-    const light = lighten(this.localSegments, this.localPoints, rEff, quick ? limits.quick : limits.precise);
+    const light = lighten(this.localSegments, this.localPoints, rEff, quick ? this.quickLimit : limits.precise);
     const index = light.slack ? new SpatialIndex(light.segments, light.points) : this.spatialIndex;
     const reach = rEff + light.slack;
     const leaveOut = hollowMin !== null;
@@ -2979,7 +2982,7 @@ export class OptimizerSession {
     }
 
     // A large site keeps fewer results, because each holds many copies.
-    const most = found?.outer.tightCount > 8000 ? 2 : 6;
+    const most = found?.outer.tightCount > 8000 ? 2 : this.cacheSize;
     while (this._hierarchyCache.size >= most) {
       const oldest = this._hierarchyCache.keys().next().value;
       this._hierarchyCache.delete(oldest);
