@@ -12,7 +12,8 @@ import {
   latitude,
   longitude,
 } from './cells.js';
-import { gridBounds, services, regions, publicBounds, portals } from './catalog.js';
+import { gridBounds, services, regions, publicBounds, portals, originOf } from './catalog.js';
+import { originHtml } from './origins.js';
 import { requestLayer, queryURL, serviceLayer } from './layers.js';
 import { icon } from './icons.js';
 import { parseCoordinates } from './gis.js';
@@ -42,11 +43,12 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
  <div class="areaSide">
  <label>Download source<select class="source">
  <optgroup label="Basemaps">${Object.entries(products)
-   .map(([k, name]) => `<option value="${k}">${name}</option>`)
+   .map(([k, name]) => `<option value="${k}">${name} · ${originOf(k).short}</option>`)
    .join('')}</optgroup>
  <optgroup label="Reference layers">${Object.entries(services)
-   .map(([k, [name]]) => `<option value="${k}">${name}</option>`)
+   .map(([k, [name]]) => `<option value="${k}">${name.replace(' · ', ' ')} · ${originOf(k).short}</option>`)
    .join('')}</optgroup></select></label>
+ <div class="originSlot"></div>
  <div class="areaSummary"><b class="selection"></b><button data-do="clear">Clear</button></div>
  <div class="cellList"></div>
  <select class="reuse" aria-label="Reuse downloaded cells" hidden></select>
@@ -93,7 +95,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
   const exists = (box) => saved().some((b) => same(b, box));
   const fresh = () => selected.filter((b) => !exists(b));
   const siteBox = site?.length
-    ? site.reduce(
+    ? site.flat().reduce(
         ([w, s, e, n], [x, y]) => [Math.min(w, x), Math.min(s, y), Math.max(e, x), Math.max(n, y)],
         [180, 90, -180, -90],
       )
@@ -180,8 +182,10 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
       ctx.beginPath();
       if ((e - w) * 10 * size < 8 && (n - s) * 10 * size < 8) ctx.arc(x, y, 4.5, 0, Math.PI * 2);
       else {
-        site.forEach(([a, b], i) => (i ? ctx.lineTo(...xy(a, b)) : ctx.moveTo(...xy(a, b))));
-        ctx.closePath();
+        for (const ring of site) {
+          ring.forEach(([a, b], i) => (i ? ctx.lineTo(...xy(a, b)) : ctx.moveTo(...xy(a, b))));
+          ctx.closePath();
+        }
       }
       ctx.strokeStyle = '#fff';
       ctx.lineWidth = 4;
@@ -239,6 +243,10 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
   }
   function update() {
     reuseOptions();
+    if ($('.originSlot').dataset.key !== source.value) {
+      $('.originSlot').dataset.key = source.value;
+      $('.originSlot').innerHTML = originHtml(source.value, esc);
+    }
     const count = fresh().length;
     $('.selection').textContent = selected.length + ' selected';
     $('[data-do=clear]').disabled = !selected.length;

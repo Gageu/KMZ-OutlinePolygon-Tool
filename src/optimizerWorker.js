@@ -1,9 +1,9 @@
 /**
- * Web Worker running OptimizerSession off the main UI thread so slider drags,
+ * Web Worker running one OptimizerSession per site group off the main UI thread so slider drags,
  * pan/zoom, and large 10,000+ point files stay 60fps responsive.
  */
 
-import { OptimizerSession } from './polygonOptimizer.js';
+import { GroupedSession } from './groups.js';
 
 let session = null;
 
@@ -19,8 +19,8 @@ self.onmessage = (event) => {
         stage: 'Indexing site geometry…',
       });
       session =
-        msg.features && msg.features.length > 0
-          ? new OptimizerSession(msg.features)
+        msg.sets && msg.sets.length > 0
+          ? new GroupedSession(msg.sets)
           : null;
       self.postMessage({ type: 'featuresReady', requestId: msg.requestId });
       return;

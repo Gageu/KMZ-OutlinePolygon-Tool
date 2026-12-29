@@ -3,7 +3,7 @@ import { services, guessCategory } from './catalog.js';
 export { services };
 import { csvData, gpxData, shapes } from './gis.js';
 import { decodeXml, extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
-import { LocalProjection } from './geo.js';
+import { LocalProjection, ringList } from './geo.js';
 import { pointInPolygon, segmentToSegmentDistSq, pointToSegmentDistSq } from './geometry.js';
 
 export const colors = {
@@ -280,8 +280,31 @@ export function screen(ring, layers) {
 
 // All distances are from the verified query polygon, including its interior.
 // Reject distant edges using an expanded local envelope before exact checks.
-export function assess(ring, layers, radius) {
-  if (!ring) return [];
+// With several rings, a feature counts once at its shortest distance. `where`
+// lists the rings behind each match.
+export function assess(rings, layers, radius) {
+  const rows = ringList(rings).map((ring) => assessRing(ring, layers, radius));
+  if (rows.length < 2) return rows[0] || [];
+  return layers.map((layer, i) => {
+    const hits = [],
+      near = [],
+      where = new Map();
+    const inside = rows.map((r) => new Set(r[i].hits)),
+      around = rows.map((r) => new Map(r[i].near.map((n) => [n.feature, n.meters])));
+    const having = (feature, sets) => sets.flatMap((s, at) => (s.has(feature) ? [at] : []));
+    for (const feature of layer.features) {
+      const overlap = having(feature, inside),
+        close = having(feature, around);
+      if (overlap.length) hits.push(feature);
+      else if (close.length)
+        near.push({ feature, meters: Math.min(...close.map((at) => around[at].get(feature))) });
+      else continue;
+      where.set(feature, overlap.length ? overlap : close);
+    }
+    return { hits, near: near.sort((a, b) => a.meters - b.meters), where };
+  });
+}
+function assessRing(ring, layers, radius) {
   const plane = new LocalProjection(ring);
   const project = ([x, y]) => plane.toLocal(x, y);
   const area = ring.map(project);

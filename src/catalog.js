@@ -1,3 +1,5 @@
+import { ringList } from './geo.js';
+
 // Public source metadata. No endpoints or external URLs come from project files.
 export const portals = {
   federal: [
@@ -107,6 +109,79 @@ export const services = {
     'USFWS',
   ],
 };
+// Who publishes each download and what it holds, following the provider's own
+// service page where it says. Read those again before changing this text.
+export const originsChecked = 'December 29, 2026';
+const nationalMap = 'https://basemap.nationalmap.gov/arcgis/rest/services/';
+const origins = {
+  topo: [
+    'USGS',
+    'U.S. Geological Survey, The National Map',
+    'Topographic base map that USGS compiles from The National Map and other public-domain data.',
+  ],
+  aerial: [
+    'USGS',
+    'U.S. Geological Survey, The National Map',
+    'Aerial orthoimagery from USDA and USGS. Image dates vary by place.',
+  ],
+  federal: [
+    'Esri',
+    'Esri, from BLM, DoD, NPS, USFWS and USFS data',
+    'Federal land areas compiled by Esri, a mapping company. It is not an agency’s own service.',
+  ],
+  cleanup: [
+    'WA Ecology',
+    'Washington Department of Ecology, Toxics Cleanup Program',
+    'Contaminated sites that Ecology tracks, shown as approximate points.',
+  ],
+  historic: [
+    'NPS',
+    'National Park Service, Cultural Resources GIS',
+    'Listed National Register properties as points. Sensitive and restricted properties are left out.',
+  ],
+  districts: [
+    'NPS',
+    'National Park Service, Cultural Resources GIS',
+    'Listed National Register properties and districts as areas. Sensitive and restricted properties are left out.',
+  ],
+  wilderness: [
+    'Wilderness Connect',
+    'Wilderness Institute, University of Montana (Wilderness Connect)',
+    'Designated wilderness managed by BLM, USFWS, USFS and NPS.',
+  ],
+  river: [
+    'USFS',
+    'U.S. Forest Service, with NPS, BLM and USFWS',
+    'Designated Wild and Scenic River segments as lines, not corridor boundaries.',
+  ],
+  habitat: ['USFWS', 'U.S. Fish and Wildlife Service', 'Final critical habitat mapped as areas.'],
+  streams: ['USFWS', 'U.S. Fish and Wildlife Service, ECOS', 'Final critical habitat mapped as lines.'],
+  proposed: [
+    'USFWS',
+    'U.S. Fish and Wildlife Service',
+    'Proposed critical habitat mapped as areas. These are not final designations.',
+  ],
+  wetland: [
+    'USFWS',
+    'U.S. Fish and Wildlife Service, National Wetlands Inventory',
+    'Mapped wetlands and deepwater habitat. The service runs on a usgs.gov address.',
+  ],
+};
+export function originOf(key) {
+  const [short, publisher, about] = origins[key];
+  const url =
+    services[key]?.[1] || nationalMap + (key === 'aerial' ? 'USGSImageryOnly' : 'USGSTopo') + '/MapServer';
+  const host = new URL(url).hostname;
+  return {
+    short,
+    publisher,
+    about,
+    url,
+    host,
+    cloud: host.endsWith('.arcgis.com'),
+    portal: services[key] && portals[services[key][2]],
+  };
+}
 export const categories = {
   wetland: 'Wetlands',
   habitat: 'Habitat',
@@ -178,8 +253,13 @@ export function covers(boxes, [west, south, east, north]) {
     return false;
   });
 }
-export function coverageWarning(layer, ring, meters = 0) {
-  if ((!layer.bounds && !layer.cells?.length) || !ring?.length) return '';
+export function coverageWarning(layer, rings, meters = 0) {
+  if (!layer.bounds && !layer.cells?.length) return '';
+  return ringList(rings).every((ring) => reaches(layer, ring, meters))
+    ? ''
+    : 'The selected search extends outside this download. Coverage is incomplete.';
+}
+function reaches(layer, ring, meters) {
   const x = ring.map((p) => p[0]),
     y = ring.map((p) => p[1]);
   const dy = meters / 110000,
@@ -189,9 +269,7 @@ export function coverageWarning(layer, ring, meters = 0) {
     Math.min(...y) - dy,
     Math.max(...x) + dx,
     Math.max(...y) + dy,
-  ])
-    ? ''
-    : 'The selected search extends outside this download. Coverage is incomplete.';
+  ]);
 }
 export function gridBounds(west, south) {
   const w = Number(west),

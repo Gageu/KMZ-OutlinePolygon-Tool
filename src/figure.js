@@ -12,7 +12,7 @@ const margin = 22;
 export function renderSheet(page, map, p, images = {}) {
   const [, w, h] = formats[p.figure.format];
   const entries = [];
-  if (p.outline && map.polygonWgs84) entries.push(['Review area', 'outline']);
+  if (p.outline && map.rings.length) entries.push(['Review area', 'outline']);
   if (p.sites && map.includedFeatures.length)
     entries.push([
       map.includedFeatures.every((f) => f.type === 'point') ? 'Points of interest' : 'Project features',
@@ -27,7 +27,7 @@ export function renderSheet(page, map, p, images = {}) {
         { color: layerColor(l), width: 1.7 },
       ]);
   if (map.showExcluded && map.excludedFeatures.length) entries.push(['Excluded features', 'excluded']);
-  if (map.showConvexGhost && map.convexGhostWgs84) entries.push(['Convex outline', 'ghost']);
+  if (map.showConvexGhost && map.ghosts.length) entries.push(['Convex outline', 'ghost']);
   const frame = p.figure.frame;
   if (p.figure.legend === false || images.plate) entries.length = 0;
   const cols = w < 1000 ? 1 : 2;

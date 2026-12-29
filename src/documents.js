@@ -4,7 +4,7 @@ import { buildStoredZip } from './shapefileWriter.js';
 import { formatArea, formatDistance } from './geo.js';
 import { formats } from './figure.js';
 import { paths, reviewSections } from './workflows.js';
-import { screeningTable } from './evidence.js';
+import { groupTable, screeningTable } from './evidence.js';
 
 export const kinds = {
   text: 'Narrative',
@@ -114,8 +114,12 @@ export function compile(p, result, hits, near = []) {
     perimeter: result ? formatDistance(result.perimeterMeters, p.units) : 'Unavailable',
   };
   const expand = (s) => s.replace(/\{\{(\w+)\}\}/g, (raw, k) => (Object.hasOwn(vars, k) ? vars[k] : raw));
+  const groups =
+    result?.parts?.length > 1
+      ? `The site has ${result.parts.length} separate outlines. Area and perimeter are totals.${result.overlaps.length ? ' Some outlines overlap, so the total area counts shared land more than once.' : ''} `
+      : '';
   const method = result
-    ? `${p.mode === 'convex' ? 'Convex' : 'Tight'} fit · ${formatDistance(result.effectiveBufferMeters, p.units)} effective buffer. All reference layers screened, including hidden layers. A map match does not establish an impact. No match cannot establish absence.`
+    ? `${p.mode === 'convex' ? 'Convex' : 'Tight'} fit · ${formatDistance(result.effectiveBufferMeters, p.units)} effective buffer. ${groups}All reference layers screened, including hidden layers. A map match does not establish an impact. No match cannot establish absence.`
     : 'No verified boundary. Screening unavailable.';
   const auto = {
     results: result && !p.layers.length ? method + '\nNo reference layers loaded.' : method,
@@ -160,7 +164,7 @@ export function compile(p, result, hits, near = []) {
                 s.kind === 'map' && !s.frozen
                   ? `Map figure ${p.figure.number}, ${p.figure.title}, for ${p.name}${p.location ? ', ' + p.location : ''}`
                   : `Saved map figure, ${expand(s.heading)}`,
-              tables: s.kind === 'results' ? screeningTable(p, result, hits, near) : [],
+              tables: s.kind === 'results' ? [...groupTable(p, result), ...screeningTable(p, result, hits, near)] : [],
               text: [auto[s.kind], expand(s.text)].filter(Boolean).join('\n'),
             },
           ],
