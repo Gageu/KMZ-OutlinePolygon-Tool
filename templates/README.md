@@ -10,7 +10,7 @@ Give this file and a sample JSON file to a colleague or to an approved internal 
 | [Vicinity](vicinity.template.json) | A live map next to a legend, an optional locator image and the location |
 | [Site plan](site-plan.template.json) | A large drawing with a caption and no generated legend |
 
-1. Open a project first. Choose **Import data → Load template**. Choose **Figure only** to keep existing document sections. **Replace figure and document** replaces those sections.
+1. Open a project first. Choose **Edit figure → Frame, logo and legend → Load template**. Choose **Figure only** to keep existing document sections. **Replace figure and document** replaces those sections.
 2. Under **Edit figure**, set the title, number, date and credit. The sample retains an illustrative-data label. Edit project name and location from the project menu.
 3. Open **Sheet format and templates → Frame, logo and legend**. Choose a PNG or JPEG logo. The vicinity example also offers an inset. Add artwork on the work machine. The logo appears at the start of the document and in the figure’s logo slot.
 4. Pan and zoom inside the frame. To show original site parcels without the enclosing PHS polygon, hide **Review area** and leave **Project features** visible. Toggle reference layers to update the legend.

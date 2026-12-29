@@ -1,9 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { autoGroup, groupSets, GroupedSession, moveToGroup, pickInside, countPieces } from '../src/groups.js';
+import {
+  autoGroup,
+  countPieces,
+  gapGroups,
+  groupSets,
+  leavePicked,
+  GroupedSession,
+  moveToGroup,
+  pickInside,
+  siteGaps,
+  splitAtGaps,
+} from '../src/groups.js';
 import { assess, geoFeatures, point, readLayer } from '../src/layers.js';
 import { screeningLog, summary } from '../src/evidence.js';
-import { createProject, readProject } from '../src/project.js';
+import { createProject, matches, readProject, selected } from '../src/project.js';
 import { generateShapefileZip } from '../src/shapefileWriter.js';
 import { originOf, services } from '../src/catalog.js';
 import { products } from '../src/cells.js';
@@ -91,4 +102,63 @@ test('every download names its publisher and server', () => {
     const origin = originOf(key);
     assert.ok(origin.publisher && origin.about && origin.url.includes(origin.host), key);
   }
+});
+
+test('the widest gaps say where a site splits in two and in three', () => {
+  const step = 0.001; // About 111 m of latitude.
+  const line = [0, 1, 5, 7].map((n) => point([-121.9, 47.5 + n * step], 'P' + n));
+  const { wide, next } = siteGaps(line, () => true);
+  assert.ok(wide > 440 && wide < 450, `wide ${wide}`);
+  assert.ok(next > 220 && next < 225, `next ${next}`);
+  assert.equal(splitAtGaps(line, () => true, (wide + next) / 2).groups.length, 2);
+  assert.equal(gapGroups(line, () => true, 1).length, 4);
+  assert.throws(() => splitAtGaps(line, () => true, wide + 1), /No gap is that wide/);
+  // Features that are left out do not count, and one place has no gap.
+  assert.ok(Math.abs(siteGaps(line, (f) => f.name !== 'P7').next - 111) < 2);
+  assert.deepEqual(siteGaps(line.slice(0, 1), () => true), { wide: 0, next: 0 });
+  // Sites far apart are measured too.
+  const far = [point([-121.9, 47.5], 'A'), point([-117.4, 47.6], 'B')];
+  assert.ok(siteGaps(far, () => true).wide > 300000);
+});
+
+test('a feature left out by hand stays out of the outline after saving', () => {
+  const p = createProject({ features: sites() });
+  assert.ok(p.features.every((f) => selected(p, f)));
+  p.features = p.features.map((f) => (f.name === 'North' ? { ...f, off: true } : f));
+  const read = readProject(JSON.parse(JSON.stringify(p)));
+  const north = read.features.find((f) => f.name === 'North');
+  assert.equal(selected(read, north), false);
+  // The filters still let it through, so it can be put back.
+  assert.equal(matches(read, north), true);
+  assert.equal(read.features.filter((f) => selected(read, f)).length, p.features.length - 1);
+  const bad = structuredClone(p);
+  bad.features[0].off = 'yes';
+  assert.throws(() => readProject(bad), /Invalid project features/);
+});
+
+test('leaving out one picked piece keeps the rest of its feature', () => {
+  const square = (x) => [
+    [x, 47.5],
+    [x + 0.001, 47.5],
+    [x + 0.001, 47.501],
+    [x, 47.501],
+    [x, 47.5],
+  ];
+  const [parcels] = geoFeatures({
+    type: 'Feature',
+    properties: { name: 'Parcels' },
+    geometry: { type: 'MultiPolygon', coordinates: [[square(-121.9)], [square(-121.89)], [square(-121.88)]] },
+  });
+  const other = point([-121.87, 47.5], 'Well');
+  const next = leavePicked([parcels, other], new Set(['0:1']));
+  assert.equal(next.length, 3);
+  assert.deepEqual(next[0].polylines, [parcels.polylines[0], parcels.polylines[2]]);
+  assert.deepEqual(next[1].polylines, [parcels.polylines[1]]);
+  assert.deepEqual(
+    next.map((f) => !!f.off),
+    [false, true, false],
+  );
+  assert.equal(next[2], other);
+  // Every piece picked leaves the feature whole.
+  assert.deepEqual(leavePicked([parcels], new Set(['0:0', '0:1', '0:2'])), [{ ...parcels, off: true }]);
 });

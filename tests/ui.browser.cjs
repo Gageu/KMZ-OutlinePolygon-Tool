@@ -111,6 +111,59 @@ test('CSV uses the applied distance and rejected boundary edits stay visible', a
   assert.match(await page.innerText('#bufferError'), /420 ft/);
 });
 
+test('the sidebar splits a site, edits one group in place and leaves features out', async (t) => {
+  const page = await newPage(t);
+  await page.goto(base);
+  await page.click('#start [data-act=sample]');
+  await page.click('#project');
+  await page.click('#modal [data-act="example:2"]');
+  await page.click('[data-tab=boundary]');
+  // The solar parcels sit either side of one wide gap.
+  await page.click('[data-act=splitHere]');
+  await page.waitForFunction(() => /2 outlines/.test(document.querySelector('.total')?.textContent));
+  await page.locator('.groups button').first().click();
+  assert.ok(await page.isVisible('#groupMark'));
+  const facts = await page.innerText('.groupFacts');
+  await page.fill('[data-own=buffer]', '60');
+  await page.press('[data-own=buffer]', 'Tab');
+  await page.waitForFunction((was) => {
+    const now = document.querySelector('.groupFacts').innerText;
+    return / ac/.test(now) && now !== was;
+  }, facts);
+  await page.fill('[data-own=name]', '');
+  await page.press('[data-own=name]', 'Tab');
+  assert.match(await page.innerText('#ownError'), /Enter a group name/);
+  await page.click('[data-act=back]');
+  assert.ok(await page.isVisible('.groups button:focus'));
+  await page.click('[data-act=oneOutline]');
+  await page.click('[data-act=features]');
+  const total = await page.locator('[data-feature]').count();
+  await page.uncheck('[data-feature="0"]');
+  assert.match(await page.innerText('.groupFacts'), new RegExp(`^${total - 1} of ${total}`));
+  await page.click('[data-act=includeAll]');
+  assert.match(await page.innerText('.groupFacts'), new RegExp(`^${total} of ${total}`));
+});
+
+test('row menus work from the keyboard and return focus', async (t) => {
+  const page = await newPage(t);
+  await page.goto(base);
+  await page.click('#start [data-act=sample]');
+  await page.focus('[data-menu="layer:0"]');
+  await page.keyboard.press('Enter');
+  assert.ok(await page.isVisible('#rowMenu [data-act="zoomTo:layer:0"]:focus'));
+  await page.keyboard.press('Escape');
+  assert.ok(await page.isVisible('[data-menu="layer:0"]:focus'));
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  // A second press of the same button closes the menu.
+  await page.click('[data-menu="layer:0"]');
+  await page.click('[data-menu="layer:0"]');
+  assert.ok(!(await page.isVisible('#rowMenu')));
+  await page.click('[data-menu="layer:0"]');
+  await page.click('#rowMenu [data-act="raise:0"]');
+  assert.ok(await page.isVisible('[data-menu="layer:1"]:focus'));
+});
+
 test('Word and print warn before output and link to the changed citation', async (t) => {
   const page = await sample(t);
   const downloads = [];

@@ -134,9 +134,9 @@ export function autoGroup(features, included, k) {
   };
 }
 
-// Split the site wherever features are more than `gap` meters apart. Every
-// stretch of connected features becomes a group, whatever its shape or size.
-export function splitAtGaps(features, included, gap) {
+// The stretches of features that stay connected when everything closer than
+// `gap` meters is joined.
+function stretches(features, included, gap) {
   if (!(gap > 0)) throw Error('Enter a gap wider than 0.');
   const site = features.filter(included);
   if (!site.length) throw Error('Include site features before grouping them.');
@@ -227,11 +227,37 @@ export function splitAtGaps(features, included, gap) {
     if (!parts.has(root)) parts.set(root, []);
     parts.get(root).push(piece);
   });
-  if (parts.size < 2) throw Error('No gap is that wide, so this is one group. Enter a smaller gap.');
-  if (parts.size > maxGroups)
-    throw Error(`That makes ${parts.size} groups, and a project holds ${maxGroups}. Enter a wider gap.`);
+  return { parts: [...parts.values()], used, plane };
+}
+export const gapGroups = (features, included, gap) => stretches(features, included, gap).parts;
+// The widest gap that still splits the site in two, and in three. Zero when no
+// gap does.
+export function siteGaps(features, included) {
+  if (countPieces(features.filter(included)) < 2) return { wide: 0, next: 0 };
+  const count = (gap) => gapGroups(features, included, gap).length;
+  const widest = (n, high) => {
+    let low = 0.01;
+    if (count(low) < n) return 0;
+    while (count(high) >= n) [low, high] = [high, high * 4];
+    while (high - low > Math.max(0.01, low * 1e-4)) {
+      const mid = (low + high) / 2;
+      if (count(mid) >= n) low = mid;
+      else high = mid;
+    }
+    return low;
+  };
+  const wide = widest(2, 1000);
+  return { wide, next: wide && widest(3, wide * 1.001) };
+}
+// Split the site wherever features are more than `gap` meters apart. Every
+// stretch of connected features becomes a group, whatever its shape or size.
+export function splitAtGaps(features, included, gap) {
+  const { parts, used, plane } = stretches(features, included, gap);
+  if (parts.length < 2) throw Error('No gap is that wide, so this is one group. Enter a smaller gap.');
+  if (parts.length > maxGroups)
+    throw Error(`That makes ${parts.length} groups, and a project holds ${maxGroups}. Enter a wider gap.`);
   // Largest first, so the main site is Group 1.
-  const ordered = [...parts.values()].sort((a, b) => b.length - a.length);
+  const ordered = parts.sort((a, b) => b.length - a.length);
   const ids = new Map(ordered.flatMap((list, i) => list.map(({ key }) => [key, 'g' + (i + 1)])));
   const spots = used.map(({ key, path }) => [ids.get(key), path[0]]);
   return {
@@ -272,6 +298,17 @@ export function moveToGroup({ features, groups }, picked, id) {
   if (!next.groups.length)
     for (const key of ['vertices', 'buffer', 'hollows']) if (added[key] !== undefined) next[key] = added[key];
   return { ...next, group: added };
+}
+// Leave picked pieces out of the review area. A feature is split only when some
+// of its pieces stay in.
+export function leavePicked(features, picked) {
+  return features.flatMap((f, at) => {
+    const [chosen, rest] = [[], []];
+    for (let i = 0; i < pieceCount(f); i++) (picked.has(keyOf(at, i)) ? chosen : rest).push(i);
+    if (!chosen.length) return [f];
+    if (!rest.length) return [{ ...f, off: true }];
+    return [piece(f, rest), { ...piece(f, chosen), off: true }];
+  });
 }
 // Drop groups that lost every feature. One remaining group is one outline.
 export function tidy({ features, groups }) {

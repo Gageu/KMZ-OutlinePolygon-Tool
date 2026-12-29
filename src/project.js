@@ -112,6 +112,7 @@ export function readProject(data) {
   )
     throw Error('Invalid project file.');
   data.features.forEach(validateFeature);
+  if (data.features.some((f) => ![undefined, true, false].includes(f.off))) throw Error('Invalid project features.');
   if (data.groups !== undefined) validateGroups(data.groups);
   for (const l of data.layers) {
     if (l.cells !== undefined && (!Array.isArray(l.cells) || !l.cells.length || !l.cells.every(fixedCell)))
@@ -140,6 +141,9 @@ export function readProject(data) {
         : 'grid',
   });
 }
-export function selected(p, f) {
+// Whether the type, folder and visibility filters let a feature through.
+export function matches(p, f) {
   return (p.hidden || f.visible) && p.types.includes(f.type) && !p.foldersOff.includes(f.folderId);
 }
+// Someone can also leave single features out of the review area.
+export const selected = (p, f) => !f.off && matches(p, f);

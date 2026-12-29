@@ -10,6 +10,7 @@
     />
     <title>NEPA / SEPA Review Tool</title>
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./sidebar.css" />
     <link rel="stylesheet" href="./review.css" />
     <link rel="stylesheet" href="./areas.css" />
     <link rel="stylesheet" href="./start.css" />
@@ -49,19 +50,22 @@
     <main>
       <aside>
         <section class="project">
-          <div class="line">
-            <h3>Project</h3>
+          <button id="project"><span></span><i data-i="down"></i></button>
+          <div class="projectMeta">
+            <button class="location" data-act="details"><i data-i="pin"></i><span id="location"></span></button>
             <span id="sample">Sample</span>
           </div>
-          <button id="project"><span></span><i data-i="down"></i></button>
-          <div class="location"><i data-i="pin"></i><span id="location"></span></div>
-          <button id="import" class="outline wide"><i data-i="upload"></i>Import data</button>
         </section>
-        <div class="tabs">
-          <button data-tab="layers"><i data-i="layers"></i>Layers</button>
-          <button data-tab="boundary"><i data-i="polygon"></i>Boundary</button>
+        <div class="tabs" role="tablist" aria-label="Sidebar">
+          <button role="tab" id="tab-layers" data-tab="layers" aria-controls="inspector"><i data-i="layers"></i>Layers</button>
+          <button role="tab" id="tab-boundary" data-tab="boundary" aria-controls="inspector"><i data-i="polygon"></i>Boundary</button>
         </div>
         <div id="inspector"></div>
+        <section id="resultStrip" aria-label="Review area result" hidden>
+          <div id="resultNotes" role="status"></div>
+          <div id="boundaryResult" role="status" tabindex="-1"></div>
+          <div id="resultMore"></div>
+        </section>
         <button id="basemap"></button>
       </aside>
       <article id="mapPage">
@@ -72,7 +76,7 @@
             <button data-tool="pan" title="Pan map"><i data-i="hand"></i></button>
             <button data-tool="point" title="Add site point"><i data-i="point"></i></button>
             <button data-tool="measure" title="Measure distance"><i data-i="ruler"></i></button>
-            <button data-tool="group" title="Pick site groups"><i data-i="lasso"></i></button>
+            <button data-tool="group" title="Pick features on the map"><i data-i="lasso"></i></button>
             <b></b>
             <button id="minus" title="Zoom out"><i data-i="minus"></i></button>
             <button id="plus" title="Zoom in"><i data-i="plus"></i></button>
@@ -96,6 +100,7 @@
               role="application"
               aria-label="Interactive map. Arrow keys pan, Shift and arrow keys pan slowly, plus and minus zoom, 0 fits the project. With the point, measure or group tool, Enter uses the center of the map."
             ></canvas>
+            <svg id="groupMark" aria-hidden="true" hidden></svg>
           </div>
           <div id="hint" hidden></div>
         </div>
@@ -103,6 +108,7 @@
       </article>
       <article id="workspace" hidden></article>
     </main>
+    <div id="rowMenu" popover role="menu"></div>
     <dialog id="modal" aria-labelledby="modalTitle"></dialog>
     <input type="file" id="file" hidden />
     <div id="toast" role="status" hidden></div>
