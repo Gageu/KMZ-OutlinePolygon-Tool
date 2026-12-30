@@ -3,12 +3,12 @@
   src: url('./vendor/body.woff');
 }
 body {
-  background: #f1f4f4;
+  background: var(--paper);
   height: 100dvh;
   min-width: 340px;
 }
 header {
-  background: white;
+  background: var(--white);
   padding: 0 20px;
   gap: 16px;
 }
@@ -43,8 +43,8 @@ small,
 }
 #alert,
 .warning:not(:empty) {
-  background: #fff2d8;
-  color: #7d4c00;
+  background: var(--caution-wash);
+  color: var(--alert-ink);
   padding: 9px 13px;
   font-size: 13px;
   overflow-wrap: anywhere;
@@ -85,11 +85,11 @@ small,
 .scroll > .scanPage,
 .scroll > svg {
   box-shadow:
-    0 1px 4px #16343826,
-    0 5px 16px #1634380c;
+    0 1px 4px var(--shadow-soft),
+    0 5px 16px var(--shadow-faint);
   display: block;
   width: var(--zoom, 100%);
-  background: white;
+  background: var(--white);
 }
 .scroll > .scanPage {
   margin-bottom: 15px;
@@ -126,7 +126,7 @@ small,
   flex-direction: column;
 }
 #queue {
-  background: white;
+  background: var(--white);
   padding: 10px 18px;
   border-bottom: 1px solid var(--line);
   gap: 6px;
@@ -179,13 +179,13 @@ small,
   border-top: 1px solid var(--line);
 }
 .pane {
-  border-right: 1px solid #cfdada;
-  background: #e6ebeb;
+  border-right: 1px solid var(--field-edge);
+  background: var(--desk);
 }
 .paneHead {
   padding: 0 17px;
   height: 45px;
-  background: #f9fbfb;
+  background: var(--paper);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -215,9 +215,9 @@ small,
 }
 .draftNotice,
 .draftBanner {
-  background: #fff8eb;
-  border: 1px solid #e5c58a;
-  color: #7d4c00;
+  background: var(--draft-wash);
+  border: 1px solid var(--draft-edge);
+  color: var(--alert-ink);
   border-radius: 6px;
   padding: 12px 14px;
   font-size: 13px;
@@ -241,18 +241,25 @@ small,
   cursor: crosshair;
 }
 [data-row]:hover rect {
-  fill: #dcf2e5;
+  fill: var(--mark-wash);
 }
 [data-index] {
   cursor: pointer;
 }
 #review {
-  background: #fff;
+  background: var(--white);
 }
 #details {
   overflow: auto;
   padding: 18px;
   scrollbar-width: thin;
+}
+/* A faded green reads as broken, so an unavailable main action turns grey. */
+.primary:disabled {
+  opacity: 1;
+  background: var(--desk);
+  border-color: var(--field-edge);
+  color: var(--muted);
 }
 #details > label {
   margin: 15px 0 6px;
@@ -320,8 +327,8 @@ small,
   padding: 2px 6px;
   font-size: 11px;
   font-weight: 600;
-  background: #fff0d5;
-  color: #93570c;
+  background: var(--caution-wash);
+  color: var(--flag-ink);
 }
 .partRow select {
   width: 100%;
@@ -364,8 +371,8 @@ small,
   align-items: center;
 }
 .partError {
-  color: #93570c;
-  background: #fff2d8;
+  color: var(--flag-ink);
+  background: var(--caution-wash);
   padding: 5px 8px;
   border-radius: 4px;
   font-size: 12px;
@@ -381,7 +388,7 @@ small,
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: #fbfcfc;
+  background: var(--paper);
   font:
     13px/1.55 Comment,
     sans-serif;
@@ -389,7 +396,7 @@ small,
   user-select: text;
 }
 #wordBody mark {
-  background: #dcf2e5;
+  background: var(--mark-wash);
   color: inherit;
   border-radius: 2px;
 }
@@ -410,8 +417,8 @@ small,
 .badge[data-status='flagged'],
 .badge[data-status='error'],
 .badge[data-status='unpaired'] {
-  background: #fff0d5;
-  color: #93570c;
+  background: var(--caution-wash);
+  color: var(--flag-ink);
 }
 .entry {
   display: grid;
@@ -421,8 +428,8 @@ small,
   border-bottom: 1px solid var(--line);
 }
 .entry.active {
-  background: #ebf6f2;
-  box-shadow: 0 0 0 5px #ebf6f2;
+  background: var(--band);
+  box-shadow: 0 0 0 5px var(--band);
 }
 .numbers .entry {
   grid-template-columns: 1fr 1fr 1.3fr 23px;
@@ -445,7 +452,7 @@ small,
 .entry button {
   min-height: 28px;
   padding: 1px;
-  color: #59706f;
+  color: var(--muted);
   font-size: 12px;
   align-self: end;
 }

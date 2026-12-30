@@ -11,6 +11,7 @@
     <title>NEPA / SEPA Review Tool</title>
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./sidebar.css" />
+    <link rel="stylesheet" href="./figures.css" />
     <link rel="stylesheet" href="./review.css" />
     <link rel="stylesheet" href="./areas.css" />
     <link rel="stylesheet" href="./start.css" />
@@ -57,8 +58,6 @@
           </div>
         </section>
         <div class="tabs" role="tablist" aria-label="Sidebar">
-          <button role="tab" id="tab-layers" data-tab="layers" aria-controls="inspector"><i data-i="layers"></i>Layers</button>
-          <button role="tab" id="tab-boundary" data-tab="boundary" aria-controls="inspector"><i data-i="polygon"></i>Boundary</button>
         </div>
         <div id="inspector"></div>
         <section id="resultStrip" aria-label="Review area result" hidden>
@@ -69,9 +68,14 @@
         <button id="basemap"></button>
       </aside>
       <article id="mapPage">
-        <h1 class="sr">Map figure</h1>
+        <h1 class="sr">Map and figures</h1>
+        <div id="places">
+          <button type="button" id="placeMenu" class="outline" data-menu="places" aria-haspopup="menu"></button>
+          <div id="placeTabs" role="tablist" aria-label="Map and figures"></div>
+          <button type="button" id="allPlaces" data-menu="places" aria-haspopup="menu" title="All figures" hidden><i data-i="down"></i></button>
+          <button type="button" class="outline" data-act="newFigure"><i data-i="plus"></i>New figure</button>
+        </div>
         <div class="toolbar">
-          <span id="plateLabel" hidden>Finished map image</span>
           <div class="tools">
             <button data-tool="pan" title="Pan map (drag to move, scroll to zoom, Shift-drag to zoom to an area)"><i data-i="hand"></i></button>
             <button data-tool="point" title="Add site point"><i data-i="point"></i></button>
@@ -82,16 +86,12 @@
             <button id="plus" title="Zoom in"><i data-i="plus"></i></button>
             <button id="fit" title="Fit project"><i data-i="fit"></i></button>
           </div>
-          <div class="figureControls">
-            <button id="layout" title="Sheet format and templates">
-              <i data-i="layout"></i><span></span><i data-i="down"></i>
-            </button>
-            <button id="edit" class="outline"><i data-i="edit"></i>Edit figure</button>
-          </div>
+          <div id="figureTools" hidden></div>
+          <div id="editorTools" hidden></div>
         </div>
         <section id="groupBar" aria-label="Site groups" hidden></section>
         <section id="mapGuide" aria-label="Next step" hidden></section>
-        <div id="stage">
+        <div id="stage" role="tabpanel" aria-label="Map or figure">
           <div id="paper">
             <canvas id="sheet"></canvas>
             <canvas
@@ -100,7 +100,10 @@
               role="application"
               aria-label="Interactive map. Arrow keys pan, Shift and arrow keys pan slowly, plus and minus zoom, 0 fits the project. With the point, measure or group tool, Enter uses the center of the map."
             ></canvas>
+            <canvas id="over" aria-hidden="true"></canvas>
             <svg id="groupMark" aria-hidden="true" hidden></svg>
+            <div id="handles"></div>
+            <div id="placer" hidden></div>
           </div>
           <div id="hint" hidden></div>
         </div>

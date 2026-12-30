@@ -1,5 +1,5 @@
 import { regions, publicBounds, gridBounds } from './catalog.js';
-import { checkImage } from './frames.js';
+import { checkImage } from './images.js';
 
 export const products = { topo: 'USGS Topo', aerial: 'USGS imagery' };
 export const zoom = 14,
@@ -111,11 +111,11 @@ export function legacy(p, kind) {
   const id = kind === 'topo' ? 'USGSTopo' : 'USGSImageryOnly';
   return p.raster?.source?.startsWith(id + ' ·') ? p.raster : null;
 }
-export function credit(p) {
-  const set = p.offline?.[p.base];
+export function credit(p, base = p.base) {
+  const set = p.offline?.[base];
   if (!set) return '';
   return (
-    products[p.base] +
+    products[base] +
     ' · U.S. Geological Survey, National Geospatial Program · ' +
     set.cells.length +
     (set.cells.length === 1 ? ' cell' : ' cells') +

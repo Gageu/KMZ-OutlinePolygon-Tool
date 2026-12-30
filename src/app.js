@@ -1,7 +1,25 @@
 import { setupStart, guide } from './start.js';
 import { MapCanvas } from './mapCanvas.js';
-import { reportFrame, readImage, decodeImages } from './frames.js';
-let images = {};
+import {
+  dataBehind,
+  dataChanged,
+  figureOf,
+  forgetLayer,
+  identify,
+  mapSlot,
+  namesOf,
+  repairBases,
+  templateOf,
+  viewAround,
+  viewOf,
+} from './figures.js';
+import { figureUI } from './figureUI.js';
+import { figureExport } from './figureExport.js';
+import { layoutEditor } from './layoutEditor.js';
+import { figureRenderer } from './renderer.js';
+import { createStage } from './stage.js';
+import { fonts, sheetName, templateFormat } from './templates.js';
+import { decode, decodeProject, picture, readImage } from './images.js';
 import { formatArea, formatDistance, LocalProjection, METERS_PER_FOOT, SQ_METERS_PER_ACRE } from './geo.js';
 import {
   GroupedSession,
@@ -9,7 +27,9 @@ import {
   countPieces,
   groupName,
   groupSets,
+  tidy,
   leavePicked,
+  carryOver,
   maxGroups,
   moveToGroup,
   pickAt,
@@ -46,18 +66,17 @@ import {
 import { areaLook, choices, colorGroups, lookOf, palette, sample, siteLook } from './symbols.js';
 import { categories, mapSites, coverageWarning, covers, originOf, originsChecked } from './catalog.js';
 import { originHtml } from './origins.js';
-import { products, legacy } from './cells.js';
+import { products } from './cells.js';
 import { areaPicker } from './areaPicker.js';
 import { envelope, usa } from './overview.js';
 import { reviewUI } from './reviewUI.js';
 import { paths } from './workflows.js';
 import { groupsAt, outlineGap, screeningLog, summary } from './evidence.js';
 import { parseCoordinates } from './gis.js';
-import { createProject, readProject, matches, selected, onWorld } from './project.js';
-import { renderSheet, snapshot, formats } from './figure.js';
+import { createProject, readProject, matches, selected, onWorld, withoutSpareImages } from './project.js';
 import { resources, followup, lawChecked } from './resources.js';
-import { compile, draft, wordFile, kinds, validateTemplate } from './documents.js';
-import { History, sameBoundary, clearLayers } from './history.js';
+import { compile, documentTemplate, draft, readDocumentTemplate, wordFile, kinds } from './documents.js';
+import { History, copyProject, sameBoundary, clearLayers } from './history.js';
 import { keepFocus, remember } from './focus.js';
 import { searchControls, searchState, updateSearch, validateBoundary } from './numberFields.js';
 import { citationLinks, draftChecks, trackingControl } from './draftChecks.js';
@@ -74,8 +93,7 @@ const modal = $('#modal'),
   panel = $('#inspector'),
   work = $('#workspace'),
   strip = $('#resultStrip'),
-  rowMenu = $('#rowMenu'),
-  sheet = $('#sheet');
+  rowMenu = $('#rowMenu');
 all('[data-i]').forEach((el) => (el.outerHTML = icon(el.dataset.i)));
 // Name icon-only controls from their tooltip. Controls with visible text keep
 // that text as their name so speech input users can say what they see.
@@ -88,6 +106,8 @@ let p,
   near = [],
   worker,
   page = 'map',
+  // What the map screen shows: 'map', 'figure:ID' or 'template:ID' for its layout.
+  place = 'map',
   tab = 'layers',
   // What the sidebar shows in place of a tab: a group, the feature filter, or
   // the ways to split the site. `from` is the tab that Back returns to.
@@ -122,6 +142,20 @@ const map = new MapCanvas($('#viewport'), {
   onRender: () => {
     updateHint();
     highlight();
+    if (!!map.missing !== hadGaps) {
+      hadGaps = !!map.missing;
+      mapGuide();
+    }
+  },
+  onMove: () => {
+    const f = shownFigure();
+    if (!f || !stage.job?.live || !figures.isAdjusting()) return;
+    f.view = stage.figureView();
+    stage.follow();
+    figures.handles();
+    movedFigure = f.id;
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(commitView, 250);
   },
   onHit: outlineAt,
   onSelect: (id) => {
@@ -149,26 +183,45 @@ const map = new MapCanvas($('#viewport'), {
   },
 });
 const included = (f) => selected(p, f);
+// The framing of a figure is kept once the map comes to rest.
+let movedFigure = '',
+  moveTimer,
+  hadGaps = false;
+function commitView() {
+  if (!movedFigure) return;
+  clearTimeout(moveTimer);
+  changed('adjust figure view', 'view:' + movedFigure);
+  movedFigure = '';
+}
 const toCanvas = (lon, lat) => map.toScreen(lon, lat);
 const grouped = () => result?.parts.length > 1;
 // The outline under the mouse. The inside of a group counts. A single outline
 // fills most of the map, so there only its line does.
 function outlineAt(at) {
-  if (!result || !p.outline || images.plate) return -1;
+  if (!result || !p.outline || place !== 'map') return -1;
   const named = map.nameBoxes.findIndex((b) => b && at.x >= b[0] && at.x <= b[2] && at.y >= b[1] && at.y <= b[3]);
   if (named >= 0) return named;
   return ringsAt(map.rings, map.holes, toCanvas, at, !p.groups.length)[0] ?? -1;
 }
-// Pass undoable for a removal so the message offers a way back.
-function notify(msg, undoable = false) {
+// Pass undoable for a removal so the message offers a way back. `extra` is another
+// button for what to do next.
+function notify(msg, undoable = false, extra = '') {
   clearTimeout(toastTimer);
-  $('#toast').innerHTML = esc(msg) + (undoable ? '<button type="button" data-act="undo">Undo</button>' : '');
+  // Nothing outside an open dialog can be clicked.
+  if (modal.open) modal.append($('#toast'));
+  else freeToast();
+  $('#toast').innerHTML = esc(msg) + extra + (undoable ? '<button type="button" data-act="undo">Undo</button>' : '');
   $('#toast').hidden = false;
   // Longer messages stay long enough to read.
   toastTimer = setTimeout(
     () => ($('#toast').hidden = true),
-    Math.max(undoable ? 9000 : 5000, msg.length * 70),
+    Math.max(undoable || extra ? 9000 : 5000, msg.length * 70),
   );
+}
+
+const toastHome = $('#toast').parentElement;
+function freeToast() {
+  if ($('#toast').parentElement !== toastHome) toastHome.append($('#toast'));
 }
 
 // Record an edit once the current handler finishes, so callers can report it
@@ -181,10 +234,20 @@ function changed(label, key) {
 }
 function recordEdit() {
   if (!edit) return;
-  history.record(p, images, edit.label, edit.key);
+  if (p.figures.length) {
+    // Tell the figures whose data this changed. One on screen is in plain sight.
+    const now = dataBehind(p),
+      open = shownFigure();
+    const stale = p.figures.filter((f) => f !== open && !f.changed && mapSlot(templateOf(p, f)) && dataChanged(f, behind, now));
+    for (const f of stale) f.changed = true;
+    behind = now;
+    if (stale.length) figures.tabs();
+  } else behind = dataBehind(p);
+  history.record(p, page === 'map' ? place : '', edit.label, edit.key);
   edit = null;
   showHistory();
 }
+let behind = null;
 function showHistory() {
   for (const key of ['undo', 'redo']) {
     const label = history[key + 'Label'];
@@ -201,19 +264,116 @@ function showHistory() {
   // Titles reach browser history, so this never includes the project name.
   document.title = (dirty ? '• ' : '') + 'NEPA / SEPA Review Tool';
 }
+// Take back a change that cannot be kept, before it reaches the history.
+function revert() {
+  const { view } = p;
+  p = { ...copyProject(history.current.project), view };
+  render();
+}
 function step(direction) {
+  commitView();
   recordEdit();
   const state = history[direction]();
   if (!state) return;
   // Its commands name layers by position, which this can change.
   if (rowMenu.matches(':popover-open')) rowMenu.hidePopover();
   const before = p;
-  p = state.project;
-  images = state.art;
+  // Moving around on Map is not an edit, so its view stays.
+  p = { ...state.project, view: before.view };
+  behind = dataBehind(p);
   showHistory();
+  // Show what the step changed.
+  // Redoing a new figure opens it, since it was made somewhere else.
+  const made = direction === 'redo' && state.place && ['figures', 'templates'].map((k) => p[k].find((x) => !before[k].some((y) => y.id === x.id))?.id);
+  const next = [made?.[0] && 'figure:' + made[0], made?.[1] && kindOf(state.place) !== 'figure' && 'template:' + made[1], state.place, place, 'map'].find((x) => x && placeExists(x));
+  if (state.place && page !== 'map') navigate('map');
+  if (next !== place) setPlace(next);
   if (sameBoundary(before, p)) refresh();
   else compute();
+  figures.revealTab();
   notify(`${direction === 'undo' ? 'Undone' : 'Redone'}: ${state.label}`);
+}
+
+// Map, a figure and a layout share the stage. Each has its own sidebar tabs, and
+// Map's view waits here while something else is open.
+const kindOf = (x) => x.split(':')[0];
+const sides = {};
+// The other pages show the project's layers, so a figure's panel waits until its
+// return to the map screen.
+const side = () => (page === 'map' ? kindOf(place) : 'map');
+const shownFigure = () => (page === 'map' ? figures.current() : null);
+let aside = null;
+const sideTabs = {
+  map: [
+    ['layers', 'Layers', 'layers'],
+    ['boundary', 'Boundary', 'polygon'],
+  ],
+  figure: [
+    ['figure', 'Figure', 'layout'],
+    ['shown', 'Layers shown', 'layers'],
+  ],
+  template: [['template', 'Template', 'layout']],
+};
+function placeExists(x) {
+  const [kind, id] = x.split(':');
+  return kind === 'map' || (kind === 'figure' ? !!figureOf(p, id) : p.templates.some((t) => t.id === id));
+}
+let ground = null,
+  // Map comes back to its view, or fits data that arrived while it was away.
+  returning = false,
+  fitDue = false,
+  settled = null;
+const viewKey = () => [map.centerX, map.centerY, map.worldPx].join();
+const mapView = () =>
+  place === 'map'
+    ? viewOf(map, map.cssWidth, map.cssHeight)
+    : ground || viewAround(p.features.filter(included).flatMap((f) => [...f.points, ...f.polylines.flat()])) || [0.16, 0.35, 0.03, 0.03];
+// Frame something, and frame it again if the window changes before anyone moves it.
+function settleView(fit) {
+  fit();
+  settled = { fit, key: viewKey() };
+}
+function fitMap() {
+  if (place === 'map') settleView(() => map.fitToBounds());
+  else fitDue = true;
+}
+function setPlace(next, adjust = false) {
+  if (place === 'map') {
+    ground = mapView();
+    p.view = [map.centerX, map.centerY, map.worldPx];
+  }
+  if (kindOf(next) === 'template' && kindOf(place) !== 'template') editor.enter(place);
+  if (kindOf(place) === 'template' && next !== place) editor.leave();
+  if (page === 'map') sides[kindOf(place)] = tab;
+  if (next !== 'map' && tool !== 'pan') setTool('pan');
+  place = next;
+  aside = null;
+  if (page === 'map') {
+    tab = sides[kindOf(next)] || sideTabs[kindOf(next)][0][0];
+    view = null;
+  }
+  returning = next === 'map';
+  figures.leave(adjust);
+}
+function openPlace(next, adjust = false) {
+  if (!placeExists(next)) next = 'map';
+  if (page !== 'map') navigate('map');
+  if (next !== place) {
+    commitView();
+    recordEdit();
+    history.seal();
+    setPlace(next, adjust);
+  }
+  render();
+  figures.revealTab();
+}
+// For actions that only make sense on the working map.
+const showMap = () => openPlace('map');
+const baseNow = () => shownFigure()?.show.base ?? p.base;
+function setBase(base) {
+  const f = shownFigure();
+  if (f) f.show.base = base;
+  else p.base = base;
 }
 // The control that opened a dialog may be redrawn before the dialog closes.
 function focused() {
@@ -224,14 +384,22 @@ function focused() {
 let opener = null;
 modal.addEventListener('close', () => {
   if (modal.open) return;
+  freeToast();
   // Until the next frame, focus can still be on a button in the closed dialog.
   const el = document.activeElement;
   if (el === document.body || modal.contains(el)) opener?.()?.focus({ preventScroll: true });
   opener = null;
 });
-function dialog(title, content, submit) {
+function dialog(title, content, submit, label = 'Apply') {
+  modal.className = '';
+  freeToast();
   modal.innerHTML = `<form><div class="line"><h2 id="modalTitle">${esc(title)}</h2><button type="button" data-act="close" aria-label="Close">${icon('x')}</button></div>${content}
-    ${submit ? '<p class="formError warning" role="alert" hidden></p><div class="end"><button type="button" data-act="close">Cancel</button><button class="primary">Apply</button></div>' : ''}</form>`;
+    ${submit ? '<p class="formError warning" role="alert" hidden></p><div class="end"><button type="button" data-act="close">Cancel</button><button class="primary">' + label + '</button></div>' : ''}</form>`;
+  // An error is about what was submitted, so a change to the form clears it.
+  modal.querySelector('form').oninput = () => {
+    const alert = modal.querySelector('.formError');
+    if (alert) alert.hidden = true;
+  };
   modal.querySelector('form').onsubmit = (e) => {
     e.preventDefault();
     if (submit) {
@@ -283,21 +451,122 @@ const reviews = reviewUI({
   changed,
   intro: () => reviewGuide(),
 });
-function loadProject(data, art = {}) {
+const siteData = () => ({ included: map.includedFeatures, excluded: map.excludedFeatures, result });
+const renderer = figureRenderer(() => ({ p, ...siteData() }));
+const stage = createStage({ map, stage: $('#stage'), paper: $('#paper'), sheet: $('#sheet'), over: $('#over') });
+// What the figure, layout and export modules need from the page.
+const app = {
+  $,
+  esc,
+  icon,
+  btn,
+  action,
+  options,
+  dialog,
+  modal,
+  notify,
+  changed,
+  map,
+  stage,
+  panel,
+  renderer,
+  keepFocus,
+  // Finish what is typed in the sidebar before the panel shows something else.
+  leaveField() {
+    const el = document.activeElement;
+    if ($('#inspector').contains(el)) el.blur();
+  },
+  download,
+  fileName,
+  openPlace,
+  mapView,
+  revert,
+  show,
+  render,
+  data: siteData,
+  redraw: figure,
+  ready: boundaryReady,
+  backTo: (label) => backTo(label),
+  get p() {
+    return p;
+  },
+  get place() {
+    return place;
+  },
+  get view() {
+    return view;
+  },
+  get tab() {
+    return tab;
+  },
+  shownFigure,
+  byKeyboard: false,
+  closeView() {
+    view = null;
+    render();
+  },
+  stageHint(text) {
+    stageHint = text;
+    updateHint();
+  },
+  // Draw again once a field has finished changing, so Tab still reaches the next one.
+  later() {
+    settling = stale = true;
+    setTimeout(() => {
+      settling = false;
+      letGo();
+    });
+  },
+  // Ask for files. An empty list means none were chosen.
+  pick(accept, multiple = false) {
+    const input = $('#file');
+    input.value = '';
+    Object.assign(input, { accept, multiple });
+    return new Promise((resolve) => {
+      input.onchange = () => resolve([...input.files]);
+      input.oncancel = () => resolve([]);
+      input.click();
+    });
+  },
+};
+let stageHint = '';
+const figures = figureUI(app);
+app.addImage = figures.addImage;
+const editor = layoutEditor(app);
+const exporter = figureExport(app);
+new ResizeObserver(() => {
+  if (place === 'map' && !$('#mapPage').hidden && stage.fillStage() && settled?.key === viewKey()) settleView(settled.fit);
+  if (kindOf(place) === 'template') {
+    editor.toolbar();
+    inspector();
+  }
+}).observe($('#stage'));
+new ResizeObserver(figures.overflow).observe($('#placeTabs'));
+
+function loadProject(data) {
   reviews.reset();
+  renderer.clear();
+  editor.forget();
   preview = false;
   work.replaceChildren();
   panel.replaceChildren();
-  images = art;
   p = data;
   edit = null;
+  behind = dataBehind(p);
+  clearTimeout(moveTimer);
+  movedFigure = '';
+  place = 'map';
+  ground = settled = null;
+  returning = fitDue = false;
+  for (const key of Object.keys(sides)) delete sides[key];
+  figures.leave();
   target = null;
   opened++;
   waiting.length = 0;
   hiddenGuides.clear();
   groupCount = null;
   groupGap = null;
-  history.reset(p, images);
+  history.reset(p, 'map');
   showHistory();
   setTool('pan');
   navigate('map');
@@ -310,7 +579,7 @@ function loadProject(data, art = {}) {
   map.worldPx = 1600000;
   if (p.view) [map.centerX, map.centerY, map.worldPx] = p.view;
   compute(!p.view);
-  if (!p.view && !p.features.length) map.showBox(usa);
+  if (!p.view && !p.features.length) settleView(() => map.showBox(usa));
 }
 let revision = 0;
 const calculating = 'Calculating boundary…';
@@ -353,7 +622,7 @@ function compute(fit = false, reuse = false) {
   render();
   const settle = () => waiting.splice(0).forEach((resolve) => resolve());
   if (!features.length) return settle();
-  if (fit) map.fitToBounds();
+  if (fit) fitMap();
   const sets = siteSets();
   const own = Object.fromEntries(sets.map(({ id }) => [id, outlineSettings(p, id)]));
   const finish = (res, error, quick = false) => {
@@ -373,7 +642,7 @@ function compute(fit = false, reuse = false) {
     refining = quick && !failed;
     refresh();
     if (!(refining && p.precise)) settle();
-    if (fit) map.fitToBounds();
+    if (fit) fitMap();
   };
   // Without a worker this runs on the page, so stop at the quick outline.
   function fallback() {
@@ -427,35 +696,43 @@ function refresh() {
   }
   render();
 }
+function drawBase() {
+  const base = baseNow();
+  $('#basemap').innerHTML =
+    `<div class="thumb ${base === 'overview' ? 'overview' : base === 'grid' ? 'grid' : ''}">${base === 'overview' ? icon('globe') : ''}</div><div><h3>Basemap</h3>${esc(bases[base])}${p.offline[base] ? ' · ' + plural(p.offline[base].cells.length, 'cell') : ''}</div>${icon('down')}`;
+  $('#basemap').hidden = side() === 'template' || (side() === 'figure' && !stage.job?.live);
+}
+// Draw what is on the stage, and the controls that go with it.
 function figure() {
-  map.setOptions({
-    base: p.base,
-    saved: p.offline[p.base],
-    legacyImage: legacy(p, p.base),
-    raster: { ...p.raster, image: images.raster },
-    siteLook: siteLook(p),
-    ringLooks: result?.parts.map((r) => areaLook(p, r.id)) || [],
-    ringIds: result?.parts.map((r) => r.id) || [],
-    outline: p.outline,
-    sites: p.sites,
-    layers: p.layers,
-    rings: result?.rings || [],
-    holes: result?.holes || [],
-    ghosts: result?.parts.map((r) => r.convexRingWgs84) || [],
-    ringNames: grouped() && p.groupNames ? result.parts.map((r) => groupName(p, r.id)) : [],
-    showConvexGhost: p.ghost,
-    showVertexNumbers: p.labels,
-    showNames: p.names,
-    showExcluded: p.excluded,
-    unitSystem: p.units,
-  });
-  $('#layout span').textContent = formats[p.figure.format][0];
-  $('#layout').setAttribute('aria-label', formats[p.figure.format][0] + ' · Sheet format and templates');
-  renderSheet(sheet, map, p, images);
-  $('.tools').hidden = !!images.plate;
-  $('#plateLabel').hidden = !images.plate;
-  $('#coords').hidden = $('#projection').hidden = !!images.plate;
-  if (images.plate) $('#basemap').textContent = 'Finished map · Frame settings';
+  if (!placeExists(place)) setPlace('map');
+  const kind = kindOf(place),
+    f = figures.current(),
+    t = f && templateOf(p, f);
+  if (kind === 'map') {
+    stage.drawMap(p, result);
+    if (returning && p.view) map.setView({ centerX: p.view[0], centerY: p.view[1], worldPx: p.view[2] });
+    returning = false;
+    if (fitDue) {
+      fitDue = false;
+      fitMap();
+    }
+  } else if (f) stage.drawFigure(p, f, t, siteData(), !figures.isAdjusting());
+  else editor.draw();
+  const live = kind === 'map' || (f && stage.job.live);
+  $('#handles').classList.toggle('editing', kind === 'template');
+  $('.tools').hidden = kind !== 'map';
+  $('#coords').hidden = $('#projection').hidden = !live;
+  drawBase();
+  figures.toolbar();
+  editor.toolbar();
+  if (kind !== 'template') figures.handles();
+  $('#status').textContent =
+    kind === 'map'
+      ? state ||
+        `${formatArea(result.areaSqMeters, p.units).primary}  ·  ${grouped() ? result.parts.length + ' outlines  ·  ' : ''}${result.verification.vertexCount} vertices${result === outlines.quick ? '  ·  quick outline' : ''}`
+      : f
+        ? sheetName(t.sheet) + (live && !figures.isAdjusting() ? ' · View held still' : '')
+        : editor.sheetName();
 }
 // Rebuilding a panel while a button is held down loses the click, and doing it
 // during a change event loses the field that Tab is moving to. Wait for both.
@@ -472,11 +749,8 @@ function render() {
   $('#location').textContent = p.location || 'Set project location';
   $('#project span').textContent = p.name;
   $('#flags').textContent = hits.filter((a, i) => a.length || near[i].length).length || '';
-  $('#basemap').innerHTML =
-    `<div class="thumb ${p.base === 'overview' ? 'overview' : p.base === 'grid' ? 'grid' : ''}">${p.base === 'overview' ? icon('globe') : ''}</div><div><h3>Basemap</h3>${esc(bases[p.base])}${p.offline[p.base] ? ' · ' + p.offline[p.base].cells.length + (p.offline[p.base].cells.length === 1 ? ' cell' : ' cells') : ''}</div>${icon('down')}`;
-  $('#status').textContent =
-    state ||
-    `${formatArea(result.areaSqMeters, p.units).primary}  ·  ${grouped() ? result.parts.length + ' outlines  ·  ' : ''}${result.verification.vertexCount} vertices${result === outlines.quick ? '  ·  quick outline' : ''}`;
+  drawBase();
+  figures.tabs();
   figure();
   mapGuide();
   inspector();
@@ -487,24 +761,30 @@ const hiddenGuides = new Set();
 function mapGuide() {
   const bar = $('#mapGuide');
   const any = p.features.some(included);
-  const id = images.plate || tool === 'group'
-    ? ''
-    : !p.features.length
-      ? 'site'
-      : !any
-        ? 'filter'
-        : p.base === 'overview'
-          ? 'basemap'
-          : outlines.quick && outlines.precise && !p.precise
-            ? 'precise'
-            : '';
+  const f = figures.current();
+  const id =
+    place !== 'map'
+      ? f && stage.job?.live && map.missing && map.saved
+        ? 'gaps'
+        : ''
+      : tool === 'group'
+        ? ''
+        : !p.features.length
+          ? 'site'
+          : !any
+            ? 'filter'
+            : p.base === 'overview'
+              ? 'basemap'
+              : outlines.quick && outlines.precise && !p.precise
+                ? 'precise'
+                : '';
   bar.hidden = !id || hiddenGuides.has(id);
   if (bar.hidden || bar.dataset.step === id) return;
   bar.dataset.step = id;
   const [title, text, actions] = {
     site: [
       'Add your site',
-      'The boundary, screening and report figures all build from it. You can also zoom in and use Add site point.',
+      'The boundary, screening and figures all build from it. You can also zoom in and use Add site point.',
       btn('data-act="import"', 'Add site data', 'upload') +
         btn('data-act="coordinates"', 'Enter coordinates', 'pin'),
     ],
@@ -518,6 +798,11 @@ function mapGuide() {
       'The US overview is generalized and unsuitable for a site figure.',
       btn('data-act="areas"', 'Download a basemap', 'download') +
         btn('data-act="base:grid"', 'Use coordinate grid', 'map'),
+    ],
+    gaps: [
+      'The basemap has gaps here',
+      'This figure shows ground outside the cells you downloaded.',
+      btn('data-act="areas"', 'Download the missing cells', 'download') + btn('data-act="base:overview"', 'Use US overview', 'globe'),
     ],
     precise: [
       'The precise outline is ready',
@@ -546,26 +831,30 @@ const edited = () => {
 
 function show(next, focus = true) {
   view = next && { from: tab, ...next };
+  if (view) tab = view.from;
   inspector();
   if (!focus) return;
   // Land on the panel title, so the keyboard and a screen reader follow the swap.
-  (panel.querySelector('.panelTitle') || $('[role=tab][aria-selected=true]'))?.focus({ preventScroll: true });
+  (panel.querySelector('.panelTitle') || $('.tabs [aria-selected=true]'))?.focus({ preventScroll: true });
 }
 function goBack() {
   const was = view;
   tab = was?.from || tab;
   view = was?.back || null;
   inspector();
+  if (kindOf(place) === 'figure') figures.handles();
+  else if (place !== 'map') editor.boxes();
   const back = {
     group: `[data-act="group:${was?.id}"]`,
     filter: '[data-act=features]',
     split: '[data-act=split]',
     style: `[data-act="style:${was?.id}"]`,
+    element: `[data-act="elSelect:${was?.id}"]`,
   }[was?.kind];
-  (panel.querySelector(back) || $('[role=tab][aria-selected=true]'))?.focus({ preventScroll: true });
+  ((back && panel.querySelector(back)) || $('.tabs [aria-selected=true]'))?.focus({ preventScroll: true });
 }
 
-const panelKey = () => (view ? view.kind + (view.id ?? '') : tab);
+const panelKey = () => place + (view ? view.kind + (view.id ?? '') : tab);
 const hasOpenList = CSS.supports('selector(select:open)');
 let listTimer,
   choosingColor = false;
@@ -689,8 +978,8 @@ function boundaryTab() {
     }`;
 }
 
-const backTo = () =>
-  `<button type="button" class="back" data-act="back">${icon('right')}${view.back ? esc(groupName(p, view.back.id)) : view.from === 'layers' ? 'Layers' : 'Boundary'}</button>`;
+const backTo = (label) =>
+  `<button type="button" class="back" data-act="back">${icon('right')}${label ? label : view.back ? esc(groupName(p, view.back.id)) : view.from === 'layers' ? 'Layers' : 'Boundary'}</button>`;
 const title = (text) => `<h2 class="panelTitle" tabindex="-1">${esc(text)}</h2>`;
 
 function groupView() {
@@ -733,7 +1022,7 @@ function styled(id) {
     return {
       name: 'Project features',
       features: used.length ? used : p.features,
-      base: siteLook({ figure: p.figure }),
+      base: siteLook({}),
       own: p.siteStyle,
       set: (style) => put(p, 'siteStyle', style),
       hidden: !p.sites && 'sites',
@@ -941,7 +1230,7 @@ function fill(selector, html) {
 }
 // The result stays in view under every Boundary panel. Warnings are always shown.
 function drawStrip() {
-  const on = page === 'map' && p.features.length && (view ? view.kind !== 'style' : tab === 'boundary');
+  const on = page === 'map' && place === 'map' && p.features.length && (view ? view.kind !== 'style' : tab === 'boundary');
   strip.hidden = !on;
   if (!on) return;
   if (!result) {
@@ -979,6 +1268,21 @@ function drawStrip() {
   );
 }
 
+function drawTabs() {
+  const list = sideTabs[side()],
+    box = $('.tabs');
+  if (box.dataset.kind !== side()) {
+    box.dataset.kind = side();
+    box.innerHTML = list
+      .map(([id, label, glyph]) => `<button type="button" role="tab" id="tab-${id}" data-tab="${id}" aria-controls="inspector">${icon(glyph)}${label}</button>`)
+      .join('');
+  }
+  for (const b of box.children) {
+    const on = b.dataset.tab === tab;
+    b.setAttribute('aria-selected', on);
+    b.tabIndex = on ? 0 : -1;
+  }
+}
 function drawInspector() {
   if (page === 'workflow') {
     strip.hidden = true;
@@ -989,21 +1293,22 @@ function drawInspector() {
   panel.setAttribute('role', 'tabpanel');
   if (view?.kind === 'group' && !(p.groups.length && groupSets(p.groups, p.features).some((g) => g.id === view.id)))
     view = null;
-  if (view && view.kind !== 'style' && !p.features.length) view = null;
+  if (['group', 'filter', 'split'].includes(view?.kind) && !p.features.length) view = null;
+  if (view?.kind === 'note' && !figures.hasNote(view.id)) view = null;
+  if (view?.kind === 'element' && !editor.valid()) view = null;
   // Undo can take away or move what the style panel was changing.
   if (view?.kind === 'style') {
     const name = styled(view.id)?.name;
     if (name === undefined || (view.name ??= name) !== name) view = null;
   }
-  all('[role=tab]').forEach((b) => {
-    const on = b.dataset.tab === tab;
-    b.setAttribute('aria-selected', on);
-    b.tabIndex = on ? 0 : -1;
-  });
+  drawTabs();
   panel.setAttribute('aria-labelledby', 'tab-' + tab);
   const key = panelKey();
   if (shownPanel !== key) scrolls[shownPanel] = panel.scrollTop;
-  panel.innerHTML = view
+  const kind = side();
+  panel.innerHTML = kind !== 'map'
+    ? (kind === 'figure' ? figures : editor).panel()
+    : view
     ? { group: groupView, filter: filterView, split: splitView, style: styleView }[view.kind]()
     : tab === 'layers'
       ? layersTab()
@@ -1019,7 +1324,7 @@ function drawInspector() {
 // Outline the open group on the map, over the figure.
 function highlight() {
   const svg = $('#groupMark');
-  const ring = page === 'map' && !images.plate && view?.kind === 'group' && result?.parts.find((r) => r.id === view.id)?.ringWgs84;
+  const ring = page === 'map' && place === 'map' && view?.kind === 'group' && result?.parts.find((r) => r.id === view.id)?.ringWgs84;
   svg.toggleAttribute('hidden', !ring);
   if (!ring) return;
   const c = $('#viewport');
@@ -1036,11 +1341,14 @@ function highlight() {
 function menuItems(key) {
   const [kind, n] = key.split(':'),
     i = Number(n);
+  if (kind === 'places' || kind === 'figure') return figures.menu(kind);
+  if (kind === 'addElement') return editor.menu();
   const flag = (id, label, off) => ({ id: 'flag:' + id, label, on: p[id], off });
   if (kind === 'site')
     return [
       { id: 'zoomTo:site', label: 'Zoom to features', off: !p.features.length },
       { id: 'style:site', label: 'Color and style…' },
+      { id: 'replaceSite', label: 'Replace with a newer file…', off: !p.features.some((f) => f.from) },
       '-',
       flag('names', 'Show feature labels'),
       flag('excluded', 'Show features left out'),
@@ -1060,6 +1368,8 @@ function menuItems(key) {
     { id: 'zoomTo:layer:' + i, label: 'Zoom to layer' },
     { id: 'style:layer:' + i, label: 'Color and style…' },
     { id: 'layer:' + i, label: 'Edit details…' },
+    ...(p.figures.length ? [{ id: 'showIn:' + p.layers[i].id, label: 'Show in figures…' }] : []),
+    { id: 'replaceLayer:' + i, label: 'Replace with a newer file…' },
     '-',
     { id: 'raise:' + i, label: 'Move up', off: i === last },
     { id: 'lower:' + i, label: 'Move down', off: i === 0 },
@@ -1076,12 +1386,12 @@ function drawMenu() {
     )
     .join('');
 }
-const menuButton = () => panel.querySelector(`[data-menu="${menuFor}"]`);
+const menuButton = () => all(`[data-menu="${menuFor}"]`).find((b) => b.offsetParent);
 function openMenu(button) {
   if (rowMenu.matches(':popover-open') && menuFor === button.dataset.menu) return rowMenu.hidePopover();
   menuFor = button.dataset.menu;
   drawMenu();
-  rowMenu.setAttribute('aria-label', button.getAttribute('aria-label'));
+  rowMenu.setAttribute('aria-label', button.getAttribute('aria-label') || button.textContent.trim());
   rowMenu.showPopover();
   const at = button.getBoundingClientRect(),
     size = rowMenu.getBoundingClientRect();
@@ -1104,7 +1414,9 @@ rowMenu.addEventListener('toggle', (e) => {
 $('.tabs').addEventListener('keydown', (e) => {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
   e.preventDefault();
-  const next = { Home: 'layers', End: 'boundary' }[e.key] || (tab === 'layers' ? 'boundary' : 'layers');
+  const list = sideTabs[side()].map(([id]) => id),
+    at = list.indexOf(tab);
+  const next = { Home: list[0], End: list.at(-1) }[e.key] || list.at((at + (e.key === 'ArrowLeft' ? -1 : 1)) % list.length);
   if (next === tab) return;
   view = null;
   tab = next;
@@ -1188,6 +1500,7 @@ function boundsOf(coords) {
 }
 function zoomTo(coords) {
   if (!coords.length) return;
+  if (page !== 'map' || place !== 'map') showMap();
   const [[w, e], [s, n]] = boundsOf(coords);
   const pad = Math.max(e - w, n - s) ? 0 : 0.002;
   map.showBox([w - pad, s - pad, e + pad, n + pad], 0.68);
@@ -1334,7 +1647,23 @@ function hollowSize() {
 }
 function navigate(next) {
   start.hide();
+  // Undo or a deletion may have taken the open figure or layout away.
+  if (!placeExists(place)) setPlace('map');
+  if (place !== 'map' && (page === 'map') !== (next === 'map')) {
+    if (page === 'map') {
+      sides[kindOf(place)] = tab;
+      aside = view;
+      tab = sides.map || 'layers';
+      view = null;
+    } else {
+      sides.map = tab;
+      tab = sides[kindOf(place)] || sideTabs[kindOf(place)][0][0];
+      view = aside;
+      aside = null;
+    }
+  }
   page = next;
+  drawBase();
   $('main').classList.toggle('workflow', page === 'workflow');
   inspector();
   all('header [data-page]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.page === page));
@@ -1355,7 +1684,8 @@ function setTool(next) {
 }
 function updateHint() {
   let msg = '';
-  if (images.plate) msg = '';
+  if (stageHint) msg = stageHint;
+  else if (place !== 'map') msg = map.missing && stage.job?.live && !map.saved ? 'Incomplete basemap · Zoom in or change basemap' : '';
   else if (tool === 'measure') {
     const pts = map.measure;
     let distance = 0,
@@ -1398,11 +1728,14 @@ function editLayer(i) {
     <label>Category<select name="kind">${options(categories, l.kind)}</select></label>
     ${field('source', 'Source and date', l.source, 'required')}
     ${Object.hasOwn(services, l.service || '') ? originHtml(l.service, esc) : ''}
+    ${figures.showInHtml(l)}
     <div class="leftOut" role="status">${leftOutHtml(l, i)}</div>`,
     (data) => {
+      const { name, kind } = data;
       // The field joins the lines of a source with several map cells.
-      if (data.source === l.source.replace(/[\r\n]/g, '')) delete data.source;
-      Object.assign(l, data);
+      const source = data.source === l.source.replace(/[\r\n]/g, '') ? l.source : data.source;
+      Object.assign(l, { name, kind, source });
+      figures.putIn(l, data);
       // Without a choice of its own, the color follows the category.
       if (l.color === originalColor(l)) delete l.color;
       changed('edit layer details');
@@ -1421,58 +1754,6 @@ function projectMenu() {
       action('sample', 'Snoqualmie River Restoration', 'map') +
       action('sample:trail', 'Kimball Creek Trail Connector', 'map') +
       SAMPLES.map((s, i) => action('example:' + i, s.label, 'map')).join(''),
-  );
-}
-function editFigure() {
-  const f = p.figure;
-  dialog(
-    'Edit figure',
-    field('title', 'Figure title', f.title, 'required maxlength="70"') +
-      `<div class="pair">${field('number', 'Figure no.', f.number, 'required maxlength="10"')}${field('date', 'Date', f.date, 'maxlength="25"')}</div>` +
-      (p.sample ? '' : field('credit', 'Additional credit', f.credit, 'maxlength="85"')) +
-      action('details', 'Edit project name and location', 'edit') +
-      action('frames', 'Frame, logo and legend', 'layout'),
-    (data) => {
-      Object.assign(f, data);
-      changed('edit figure');
-      render();
-    },
-  );
-}
-function frameMenu() {
-  const f = p.figure;
-  const plate = images.plate;
-  dialog(
-    'Frame settings',
-    `<p>${esc(f.frame?.name || 'Standard title block')} · ${plate ? 'Finished map image' : 'Interactive map'}</p>` +
-      action('template', 'Load template', 'folder') +
-      action('saveTemplate', 'Save template', 'save') +
-      '<p>Download examples · <a href="templates/vicinity.template.json" download>Vicinity</a> · <a href="templates/report-exhibit.template.json" download>Report</a> · <a href="templates/site-plan.template.json" download>Site plan</a></p>' +
-      action('report', 'Use report exhibit', 'layout') +
-      action('standard', 'Reset to standard title block', 'layout') +
-      '<hr>' +
-      (!plate ? action('legend', f.legend === false ? 'Show legend' : 'Hide legend', 'layers') : '') +
-      action('logo', 'Choose logo image', 'upload') +
-      (images.logo ? action('clearArt:logo', 'Remove logo', 'x') : '') +
-      (f.frame?.elements.some((e) => e.type === 'inset')
-        ? action('inset', 'Choose locator inset', 'upload') +
-          (images.inset ? action('clearArt:inset', 'Remove inset', 'x') : '')
-        : '') +
-      action('background', 'Choose sheet backdrop', 'upload') +
-      (images.background ? action('clearArt:background', 'Remove backdrop', 'x') : '') +
-      '<p>PNG or JPEG. Adding artwork to the standard sheet switches to the report exhibit.</p><hr>' +
-      (plate
-        ? field('plateSource', 'Map source', p.plateSource, 'required') +
-          action('clearArt:plate', 'Return to interactive map', 'map')
-        : action('plate', 'Place finished map image', 'map') +
-          '<p>Keep the image’s own legend. Screening still uses project geometry.</p>'),
-    plate
-      ? (d) => {
-          p.plateSource = d.plateSource;
-          changed('edit map source');
-          render();
-        }
-      : null,
   );
 }
 function addLayer() {
@@ -1499,10 +1780,12 @@ function sourcesHtml() {
     ${list(Object.keys(services), (k) => services[k][0])}${list(Object.keys(products), (k) => products[k] + ' basemap')}`;
 }
 function basemaps() {
+  const now = baseNow(),
+    f = shownFigure();
   const pick = (k, label, glyph) =>
-    `<button type="button" class="menu ${p.base === k ? 'current' : ''}" data-act="base:${k}" ${p.base === k ? 'aria-current="true"' : ''}>${icon(glyph)}${esc(label)}${p.base === k ? '<span class="now">In use</span>' : ''}</button>`;
+    `<button type="button" class="menu ${now === k ? 'current' : ''}" data-act="base:${k}" ${now === k ? 'aria-current="true"' : ''}>${icon(glyph)}${esc(label)}${now === k ? '<span class="now">In use</span>' : ''}</button>`;
   dialog(
-    'Basemap',
+    f ? `Basemap of Figure ${f.number}` : 'Basemap',
     Object.entries(p.offline)
       .map(
         ([k, set]) =>
@@ -1527,23 +1810,38 @@ function areas(kind) {
   areaPicker({
     project: p,
     site: site[0].length ? site : null,
-    initial: kind || (p.offline[p.base] ? p.base : 'topo'),
+    initial: kind || (p.offline[baseNow()] ? baseNow() : 'topo'),
+    shownBase: baseNow,
+    useBase: setBase,
+    reveal(l) {
+      if (shownFigure()) figures.joined([l]);
+      else l.visible = true;
+    },
+    showing: (l) => (shownFigure() ? shownFigure().show.layers.includes(l.id) : l.visible),
     esc,
     save,
     closed: () => {
       if (document.activeElement === document.body) back?.()?.focus({ preventScroll: true });
     },
     commit: (source, boxes, label = source ? 'add map cells' : 'remove map cell') => {
+      const fresh = p.layers.filter((l) => !l.id);
+      figures.joined(fresh);
+      const lost = repairBases(p);
       if (label) changed(label);
       refresh();
+      if (lost.length) notify(`${namesOf(lost)} used that basemap and now ${lost.length === 1 ? 'shows' : 'show'} the US overview.`);
+      if (fresh.length && p.figures.length)
+        notify(`Added ${fresh.map((l) => l.name).join(', ')}.`, false, `<button type="button" data-act="showIn:${fresh[0].id}">Show in figures…</button>`);
       if (!source) return;
-      if (!p.plate && p.offline[source]) {
+      // A figure keeps its framing.
+      if (place !== 'map') return;
+      if (p.offline[source]) {
         if (page !== 'map') navigate('map');
         const all = p.offline[source].cells;
         if (!site[0].length || !covers(all, map.viewBounds())) {
           map.frameCells(covers(all, envelope(all)) ? all : boxes);
         }
-      } else if (!site[0].length && boxes.length && page === 'map' && !p.plate) {
+      } else if (!site[0].length && boxes.length && page === 'map') {
         map.showBox(envelope(boxes));
       }
     },
@@ -1551,20 +1849,77 @@ function areas(kind) {
 }
 const canReplace = () =>
   !history.dirty || confirm('Replace the current project? Save a project file first to keep your changes.');
+const gisFiles = '.geojson,.json,.kmz,.kml,.zip,.gpx,.csv';
 function selectFile(role) {
   const input = $('#file');
   input.value = '';
-  input.accept = ['plate', 'logo', 'background', 'inset', 'raster'].includes(role)
-    ? 'image/jpeg,image/png'
-    : ['open', 'template'].includes(role)
-      ? '.json'
-      : '.geojson,.json,.kmz,.kml,.zip,.gpx,.csv';
+  input.accept = role === 'raster' ? 'image/jpeg,image/png' : ['open', 'docTemplate'].includes(role) ? '.json' : gisFiles;
   input.multiple = additive.includes(role);
   input.onchange = () => {
     const files = [...input.files];
     if (files.length) additive.includes(role) ? addFiles(files, role) : importData(files[0], role);
   };
   input.click();
+}
+const maxLayers = 24;
+const tagged = (features, from) => features.map((f) => ({ ...f, from }));
+// Swap the data of a layer for a newer copy. Its name, look, notes and the figures
+// that show it stay as they are.
+async function replaceLayer(i) {
+  const { id } = p.layers[i];
+  const [file] = await app.pick(gisFiles);
+  if (!file) return;
+  const parsed = await readLayer(file);
+  const found = referenceLayers(parsed, file.name);
+  const at = p.layers.findIndex((l) => l.id === id);
+  if (at < 0) return;
+  const old = p.layers[at];
+  const same = found.layers.find((l) => l.name.toLowerCase() === old.name.toLowerCase()) || ((parsed.parts?.length || 0) < 2 && found.layers[0]);
+  if (!same)
+    throw Error([`None of the shapefiles with features in this ZIP is named "${old.name}". It has ${found.layers.map((l) => l.name).join(', ') || 'none'}. Rename the layer to match one of them, or choose another file.`, ...found.warnings].join(' '));
+  const kept = Object.fromEntries(
+    ['id', 'name', 'kind', 'visible', 'notes', 'color', 'style', 'clear'].filter((k) => old[k] !== undefined).map((k) => [k, old[k]]),
+  );
+  // Without a color of its own it keeps the one it had on the map.
+  if (!old.color && old.service) kept.color = originalColor(old);
+  p.layers[at] = { ...same, ...kept };
+  changed('replace layer data');
+  refresh();
+  const limits = found.warnings.filter((w) => !/ has no features\./.test(w));
+  notify([`${old.name} now has ${plural(same.features.length, 'feature')} from ${file.name}. Check its source and date in Layer details.`, ...limits].join(' '), true, `<button type="button" data-act="layer:${at}">Layer details</button>`);
+}
+async function replaceSite(index) {
+  const sources = [...new Set(p.features.map((f) => f.from).filter(Boolean))];
+  if (sources.length > 1 && index === undefined)
+    return dialog('Which file is newer?', sources.map((name, i) => action('replaceSite:' + i, name, 'upload')).join(''));
+  const from = sources[index || 0];
+  modal.close();
+  const [file] = await app.pick(gisFiles);
+  if (!file) return;
+  const parsed = await readLayer(file);
+  const old = p.features.filter((f) => f.from === from);
+  const { features: next, unsure } = carryOver(old, tagged(parsed.features, file.name));
+  const at = p.features.findIndex((f) => f.from === from),
+    count = old.length;
+  const rest = p.features.filter((f) => f.from !== from);
+  const before = p.features.slice(0, at).filter((f) => f.from !== from).length;
+  Object.assign(p, tidy({ features: [...rest.slice(0, before), ...next, ...rest.slice(before)], groups: p.groups }));
+  // A file name can hold a comma, so look for the whole name between separators.
+  if (from !== file.name) {
+    let names = `, ${p.file}, `.replace(`, ${from}, `, () => `, ${file.name}, `);
+    // Two files added under one name are both replaced.
+    while (names.includes(`, ${from}, `)) names = names.replace(`, ${from}, `, ', ');
+    p.file = names.slice(2, -2);
+  }
+  // A type the old file had, and that is off, was left out on purpose.
+  const added = [...new Set(next.map((f) => f.type))].filter((t) => t !== 'overlay' && !p.types.includes(t) && !old.some((f) => f.type === t));
+  p.types.push(...added);
+  changed('replace site data');
+  compute();
+  notify(
+    [`Replaced ${plural(count, 'feature')} with ${next.length} from ${file.name}.`, added.length && `It adds ${added.map((t) => ({ point: 'points', line: 'lines', polygon: 'polygons' })[t] || t).join(' and ')}, which now count toward the review area.`, unsure && (p.groups.length || p.features.some((f) => f.off)) && `${unsure} could not be matched to the old file, so check their group and filter.`, ...parsed.warnings].filter(Boolean).join(' '),
+    true,
+  );
 }
 // These roles add to the open project and accept several files at once.
 const additive = ['append', 'reference'];
@@ -1578,7 +1933,7 @@ async function addFiles(files, role) {
       const parsed = await readLayer(file);
       if (role === 'append') {
         p.file = p.features.length ? p.file + ', ' + file.name : file.name;
-        p.features = p.features.concat(parsed.features);
+        p.features = p.features.concat(tagged(parsed.features, file.name));
         for (const f of parsed.features)
           if (f.type !== 'overlay' && !p.types.includes(f.type)) p.types.push(f.type);
         // New features must not stay out of the boundary behind an earlier filter.
@@ -1589,12 +1944,12 @@ async function addFiles(files, role) {
         }
         warnings.push(...parsed.warnings);
       } else {
-        const room = 12 - p.layers.length;
-        if (room < 1) throw Error('A sheet holds 12 reference layers. Remove one first.');
+        const room = maxLayers - p.layers.length;
+        if (room < 1) throw Error(`A project holds ${maxLayers} reference layers. Remove one first.`);
         const found = referenceLayers(parsed, file.name);
         if (found.layers.length > room)
           throw Error(
-            `This ZIP has ${found.layers.length} shapefiles, but a sheet holds 12 reference layers and has room for ${room} more. Remove some layers or split the ZIP.`,
+            `This ZIP has ${found.layers.length} shapefiles, but a project holds ${maxLayers} reference layers and has room for ${room} more. Remove some layers or split the ZIP.`,
           );
         for (const l of found.layers) p.layers.push(numbered(l, p.layers));
         warnings.push(...found.warnings);
@@ -1604,15 +1959,19 @@ async function addFiles(files, role) {
       failed.push([file.name, e.message]);
     }
   const layers = p.layers.length - before;
+  if (layers) figures.joined(p.layers.slice(before));
   if (added) {
+    // The edit belongs to Map, so an open figure is told that its data changed.
+    if (role === 'append') showMap();
     changed(role === 'append' ? 'add project features' : layers > 1 ? `add ${layers} layers` : 'add layer');
     modal.close();
     if (role === 'append') {
-      navigate('map');
       compute(true);
     } else {
-      tab = 'layers';
-      view = null;
+      if (place === 'map') {
+        tab = 'layers';
+        view = null;
+      }
       refresh();
     }
   }
@@ -1626,21 +1985,30 @@ async function addFiles(files, role) {
     warnings.unshift(`Added ${layers} layers. Check each category and source under Edit details.`);
   if (added && role === 'append' && p.groups.length)
     warnings.push('New features share an Ungrouped outline until you move them to a group.');
-  if (warnings.length) notify(warnings.join(' '));
+  const extra =
+    layers > 1 && p.figures.length
+      ? `<button type="button" data-act="showIn:${p.layers.slice(before).map((l) => l.id).join('-')}">Show in figures…</button>`
+      : '';
+  if (warnings.length) notify(warnings.join(' '), false, extra);
 }
 let dropped = [];
-function dropFiles(files) {
+async function dropFiles(files) {
+  if (page === 'map' && (await figures.drop(files))) return;
   dropped = files;
   const [file] = files;
+  if (files.length === 1 && /\.json$/i.test(file.name) && file.size < 20e6) {
+    const text = await file.text();
+    if (text.includes(`"${templateFormat}"`) && !savedProject(file)) return figures.openTemplateFile(file);
+    if (text.includes('"review-document-template"')) return importData(file, 'docTemplate');
+  }
   const picture = files.length === 1 && /\.(png|jpe?g)$/i.test(file.name);
   if (files.length === 1 && !picture && (savedProject(file) || !(p.features.length || p.layers.length)))
     return importData(file, 'site');
   dialog(
     files.length > 1 ? `Add ${files.length} files` : 'Add ' + file.name,
     picture
-      ? action('use:plate', 'Place as finished map image', 'map') +
-          action('use:raster', 'Use as a basemap', 'layers') +
-          action('use:logo', 'Use as logo', 'layout')
+      ? action('use:figure', 'Make a figure from this picture', 'layout') +
+          action('use:raster', 'Use as a basemap', 'layers')
       : action(
           'use:reference',
           files.length > 1 ? 'Add as reference layers' : 'Add as reference layer',
@@ -1662,9 +2030,9 @@ function enterCoordinates() {
         point(coords, name || `Point ${p.features.length + i + 1}`),
       );
       if (!added.length) throw Error('Enter at least one location.');
+      showMap();
       p.features.push(...added);
       showNewPoints();
-      navigate('map');
       compute(true);
     },
   );
@@ -1694,11 +2062,16 @@ async function importData(file, role) {
   try {
     if (role === 'raster') {
       const src = await readImage(file);
-      const art = await decodeImages({ figure: {}, raster: { src } });
+      await decode(src);
       const extent = map.viewBounds();
+      // A project holds one local image, so another figure may already show it.
+      const others = p.raster ? p.figures.filter((f) => f !== shownFigure() && f.show.base === 'raster' && !f.image && mapSlot(templateOf(p, f))) : [];
       dialog(
         'Locate map image',
         '<p>Use a north-up Web Mercator image. Enter the edge coordinates in decimal degrees. Defaults match the current view.</p>' +
+          (p.raster && (others.length || (shownFigure() && p.base === 'raster'))
+            ? `<p class="warning">A project holds one local image. This replaces ${esc(p.raster.source)} on ${esc([shownFigure() && p.base === 'raster' && 'Map', others.length && namesOf(others).toLowerCase()].filter(Boolean).join(' and '))} too.</p>`
+            : '') +
           ['West', 'South', 'East', 'North']
             .map((name, i) => field(name, name, extent[i], 'type="number" step="any" required'))
             .join('') +
@@ -1712,89 +2085,36 @@ async function importData(file, role) {
             notify(e.message);
             return;
           }
-          images.raster = art.raster;
           p.raster = raster;
-          p.base = 'raster';
+          for (const f of others) f.changed = true;
+          setBase('raster');
           changed('add map image');
           render();
         },
       );
       return;
     }
-    if (['plate', 'logo', 'background', 'inset', 'raster'].includes(role)) {
-      const data = { figure: { ...p.figure, frame: structuredClone(p.figure.frame || reportFrame) } };
-      if (role === 'plate') data.plate = await readImage(file);
-      else data.figure[role] = await readImage(file);
-      const items = data.figure.frame.elements;
-      if (role === 'background' && !items.some((e) => e.type === 'background'))
-        items.unshift({ type: 'background', rect: [0, 0, 100, 96] });
-      if (role === 'logo' && !items.some((e) => e.type === 'logo'))
-        throw Error('This frame needs a logo element.');
-      if (role === 'inset' && !items.some((e) => e.type === 'inset'))
-        throw Error('Choose a frame with an inset element.');
-      const art = await decodeImages({ ...p, ...data });
-      if (role === 'plate') {
-        data.plateSource = 'Source: ' + file.name;
-        data.base = 'grid';
-      }
-      Object.assign(p, data);
-      images = art;
-      setTool('pan');
-      changed(role === 'plate' ? 'place finished map' : 'add ' + role);
+    if (role === 'figure') return await figures.fromPicture(file);
+    if (role === 'docTemplate') {
+      const doc = readDocumentTemplate(JSON.parse(await file.text()));
+      if (!confirm('Replace this draft with the template?')) return;
+      startDraft(doc);
       modal.close();
-      render();
-      navigate('map');
-      if (role === 'plate') frameMenu();
-      return;
-    }
-    if (role === 'template') {
-      const data = JSON.parse(await file.text());
-      if (data.version !== undefined && data.version !== 1) throw Error('Unsupported template version.');
-      validateTemplate(data);
-      const art = await decodeImages({ ...p, figure: data.figure });
-      function apply(withDoc) {
-        images = art;
-        if (withDoc) {
-          p.doc = data.doc;
-          preview = false;
-        }
-        p.figure = data.figure;
-        changed('apply template');
-        render();
-        navigate('map');
-        modal.close();
-        map.fitToBounds();
-      }
-      dialog(
-        'Apply template',
-        '<p>' +
-          esc(data.figure.frame?.name || data.figure.title) +
-          ' · ' +
-          data.doc.sections.length +
-          ' sections. Keep the current text or replace the draft with the template sections.</p>' +
-          '<button type="button" class="outline wide" id="frameOnly">Figure only</button><button type="button" class="primary wide" id="wholeTemplate">Replace figure and document</button>',
-      );
-      $('#frameOnly').onclick = (e) => {
-        e.stopPropagation();
-        apply(false);
-      };
-      $('#wholeTemplate').onclick = (e) => {
-        e.stopPropagation();
-        apply(true);
-      };
+      navigate('docs');
       return;
     }
     if (role === 'open' || savedProject(file)) {
       const data = readProject(JSON.parse(await file.text()));
-      const art = await decodeImages(data);
+      await decodeProject(data);
       if (canReplace()) {
         modal.close();
-        loadProject(data, art);
+        loadProject(data);
         return true;
       }
       return;
     }
     const { parts, partLimits, ...parsed } = await readLayer(file);
+    parsed.features = tagged(parsed.features, file.name);
     const name = file.name.replace(/\.[^.]+$/, '').replaceAll('_', ' ');
     if (canReplace()) {
       const types = parsed.features.some((f) => ['polygon', 'line'].includes(f.type))
@@ -1817,12 +2137,18 @@ function importMenu() {
       action('append', p.features.length ? 'Add features from a file' : 'Choose a file', 'upload') +
       action('coordinates', 'Enter coordinates', 'pin') +
       '<hr>' +
+      (p.features.some((f) => f.from) ? action('replaceSite', 'Replace with a newer file', 'redo') : '') +
       action('site', 'Start a new project from a file', 'plus') +
+      (p.figures.length
+        ? `<p class="fine">A new project closes this one and its ${plural(p.figures.length, 'figure')}. For updated data, replace the file instead.</p>`
+        : '') +
       action('open', 'Open saved project', 'folder') +
       '<p class="fine">For wetlands, habitat and other data to screen, use Add layer.</p>',
   );
 }
-const fileName = (ext, name = p.name) => (name.replace(/[^\w.-]+/g, '_') || 'review') + '.' + ext;
+function fileName(ext, name = p.name) {
+  return (name.replace(/[^\w.-]+/g, '_') || 'review') + '.' + ext;
+}
 function download(data, ext, type, name = fileName(ext)) {
   const a = document.createElement('a');
   a.download = name;
@@ -1833,8 +2159,10 @@ function download(data, ext, type, name = fileName(ext)) {
 // Browsers with file access update one file that the user picked. The others
 // download a new copy. Returns false when the user cancels.
 async function save(copy = false) {
+  commitView();
   recordEdit();
-  const data = JSON.stringify({ ...p, view: onWorld([map.centerX, map.centerY, map.worldPx]) });
+  const now = place === 'map' ? [map.centerX, map.centerY, map.worldPx] : p.view;
+  const data = JSON.stringify({ ...withoutSpareImages(p), view: onWorld(now) });
   // Edits, or another project, can follow while the file is being written. Only
   // the state in the file counts as saved, and only for the project it is from.
   const written = history.current,
@@ -1886,13 +2214,13 @@ function exportMenu() {
   dialog(
     'Export',
     `${p.sample ? '<p>This example contains illustrative data.</p>' : ''}
-<h3>Figure</h3>${action('png', 'Download map image (.png)', 'map')}${action('print', 'Print figure or save as PDF', 'layout')}
+<h3>Figures</h3>${p.figures.length ? `${figures.current() ? action('exportFigure', `Figure ${esc(figures.current().number)} as PDF or PNG`, 'layout') : ''}${action('exportFigures', p.figures.length > 1 ? `All ${p.figures.length} figures as PDF or PNG` : 'Figure as PDF or PNG', 'layout')}` : `<p>None yet.</p>${action('newFigure', 'New figure', 'plus')}`}
     <hr><h3>Review area</h3>${result ? `${grouped() ? `<label>Outlines to export<select id="exportGroup"><option value="">All ${result.parts.length} groups in one file</option>${result.parts.map((r, i) => `<option value="${i}">${esc(groupName(p, r.id))} only</option>`).join('')}</select></label>` : ''}${action('shape', 'PHS shapefile (.zip)', 'polygon')}${action('kml', 'Google Earth (.kml)', 'globe')}${action('geo', 'GeoJSON (.geojson)', 'download')}${action('preview', 'Preview or copy KML', 'doc')}` : `<p>${esc(state)}</p>`}
     <hr><h3>Document</h3>
     ${search?.pending ? `<p class="warning">This document uses ${search.scope}. Close Export to apply the new search distance.</p>` : ''}
     ${trackingControl(p)}
     <p class="fine">Applies to Word drafts and printed documents. Turn this off for copies that leave your team. Unanswered prompts stay marked, and layer notes are always included.</p>
-    ${action('word', 'Editable Word draft (.docx)', 'doc')}${action('document', 'Print document or save as PDF', 'layout')}${action('saveTemplate', 'Reusable template (.json)', 'save')}`,
+    ${action('word', 'Editable Word draft (.docx)', 'doc')}${action('document', 'Print document or save as PDF', 'layout')}${action('saveDocTemplate', 'Reusable document template (.json)', 'save')}`,
   );
 }
 async function output(key, proceed = false) {
@@ -1900,16 +2228,6 @@ async function output(key, proceed = false) {
   // Groups can change while the export waits, so remember the group itself.
   const group = chosen ? result.parts[chosen].id : null;
   modal.close();
-  if (key === 'saveTemplate') {
-    const sections = p.doc.sections.map(({ heading, kind, text }) => ({ heading, kind, text }));
-    download(
-      JSON.stringify({ version: 1, doc: { title: p.doc.title, sections }, figure: p.figure }, null, 2),
-      'template.json',
-      'application/json',
-    );
-    notify('Template includes section text and figure settings.');
-    return;
-  }
   if (refining && p.precise) notify('The export starts when the precise outline is ready.');
   await boundaryReady();
   // The click may come before the redraw that a held button postponed.
@@ -1944,26 +2262,33 @@ async function output(key, proceed = false) {
       );
     return;
   }
+  if (!['word', 'document', 'reviewWord'].includes(key)) throw Error('This action is not available.');
+  const direct = key === 'reviewWord';
+  const checks = draftChecks(p, direct, reviews.outdated);
+  const old = checks.length
+    ? `<p>Screening has changed. This draft still includes earlier evidence. Choose a prompt to review it.</p>
+      ${citationLinks(checks, esc)}${trackingControl(p)}`
+    : '';
+  if (!direct) return exporter.forDocument(old, key === 'word' ? 'Download draft anyway' : 'Print anyway', (made) => finishDocument(key, made));
+  if (old && !proceed) {
+    dialog(
+      'Check citations before export',
+      `${old}<div class="end"><button type="button" data-act="close">Cancel</button>
+        <button type="button" class="outline" data-act="proceed:${key}">Download draft anyway</button></div>`,
+    );
+    return;
+  }
+  await finishDocument(key, {});
+}
+// `made` holds the picture of each figure in the document.
+async function finishDocument(key, made) {
   const path = p.review.path;
   const direct = key === 'reviewWord';
-  if (!proceed && (direct || key === 'word' || key === 'document')) {
-    const checks = draftChecks(p, direct, reviews.outdated);
-    if (checks.length) {
-      dialog(
-        'Check citations before export',
-        `<p>Screening has changed. This draft still includes earlier evidence. Choose a prompt to review it.</p>
-        ${citationLinks(checks, esc)}
-        ${trackingControl(p)}
-        <div class="end"><button type="button" data-act="close">Cancel</button>
-          <button type="button" class="outline" data-act="proceed:${key}">${key === 'document' ? 'Print anyway' : 'Download draft anyway'}</button></div>`,
-      );
-      return;
-    }
-  }
   const draftProject = direct
     ? {
         ...p,
         doc: {
+          ...p.doc,
           title: paths[path],
           sections: [
             { kind: 'text', heading: p.name, text: p.location },
@@ -1975,25 +2300,21 @@ async function output(key, proceed = false) {
       }
     : p;
   const doc = compile(draftProject, result, hits, near);
-  const needsMap = ['png', 'print'].includes(key) || doc.sections.some((s) => s.map && !s.frozen);
-  const image = needsMap ? snapshot(sheet, map) : null;
-  const blob = () => new Promise((resolve) => image.toBlob(resolve));
-  if (key === 'png') return download(await blob(), 'png', 'image/png');
   if (key === 'word' || direct) {
-    const bytes = image ? new Uint8Array(await (await blob()).arrayBuffer()) : null;
     let logo;
-    if (images.logo) {
+    const image = picture(p.images[p.doc.logo]?.src);
+    if (image) {
       const c = document.createElement('canvas');
-      c.width = images.logo.width;
-      c.height = images.logo.height;
-      c.getContext('2d').drawImage(images.logo, 0, 0);
+      c.width = image.naturalWidth;
+      c.height = image.naturalHeight;
+      c.getContext('2d').drawImage(image, 0, 0);
       logo = {
         aspect: c.width / c.height,
         bytes: Uint8Array.from(atob(c.toDataURL().split(',')[1]), (b) => b.charCodeAt(0)),
       };
     }
     download(
-      wordFile(doc, bytes, sheet.width / sheet.height, logo),
+      wordFile(doc, made, logo),
       direct ? path + '.docx' : 'docx',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     );
@@ -2001,23 +2322,41 @@ async function output(key, proceed = false) {
     return;
   }
   const print = $('#print');
-  print.innerHTML = key === 'print' ? '<div data-map></div>' : docHtml(doc);
-  all('#print [data-map]').forEach((el) => el.append(snapshot(sheet, map)));
+  dressDocument(print);
+  print.innerHTML = docHtml(doc, made);
   const style = document.createElement('style');
-  style.textContent =
-    key === 'print'
-      ? `@page{size:${p.figure.format === 'tabloid' ? '17in 11in' : p.figure.format === 'portrait' ? '8.5in 11in' : '11in 8.5in'};margin:0}`
-      : '@page{size:letter;margin:0.75in}';
+  style.textContent = '@page{size:letter;margin:0.75in}@page wide{size:letter landscape;margin:0.6in}';
   document.head.append(style);
   await Promise.all(all('#print img').map((img) => img.decode()));
   window.print();
   style.remove();
   print.replaceChildren();
 }
-function illustrationHtml(s) {
-  return s.frozen
-    ? `<div data-frozen><img src="${esc(s.frozen)}" alt="Saved figure"></div>`
-    : '<div data-map></div>';
+// On screen a figure appears once it is drawn. For print it is ready.
+function illustrationHtml(s, made) {
+  if (!s.figure || !figureOf(p, s.figure)) return '<p class="fine">No figure chosen for this section.</p>';
+  if (!made) return `<div data-map="${s.figure}"></div>`;
+  const picture = made[s.figure];
+  return picture?.url ? `<div data-map><img src="${picture.url}" alt="${esc(s.alt)}"></div>` : `<p>This figure could not be drawn. ${esc(picture?.error || '')}</p>`;
+}
+function placePicture(el, made, f) {
+  el.innerHTML = `<img src="${made.url}" width="${made.width}" height="${made.height}" alt="${esc(`Figure ${f.number}, ${f.title}`)}">`;
+}
+function showPictures() {
+  for (const el of work.querySelectorAll('[data-map]')) {
+    const id = el.dataset.map,
+      f = figureOf(p, id),
+      ready = renderer.ready(id);
+    if (ready) placePicture(el, ready, f);
+    else {
+      const [w, h] = templateOf(p, f).sheet;
+      el.innerHTML = `<div class="drawing" style="aspect-ratio:${w}/${h}">Drawing…</div>`;
+      renderer.render(id).then(
+        (made) => el.isConnected && placePicture(el, made, f),
+        (e) => el.isConnected && (el.textContent = e.message),
+      );
+    }
+  }
 }
 function comparisonHtml(tables = []) {
   return tables
@@ -2043,8 +2382,8 @@ function comparisonHtml(tables = []) {
 }
 const itemHtml = ({ title, status, text, source }) =>
   `<h3>${esc(title)}</h3>${status ? `<p class="fine">${esc(status)}</p>` : ''}<p>${esc(text)}</p>${source ? `<p class="fine">${esc(source)}</p>` : ''}`;
-const sectionHtml = (s) =>
-  `<h2>${esc(s.heading)}</h2>${s.map ? illustrationHtml(s) : ''}${s.text ? `<p>${esc(s.text)}</p>` : ''}${(s.items || []).map(itemHtml).join('')}${comparisonHtml(s.tables)}`;
+const sectionHtml = (s, made) =>
+  `<section class="${s.map && made?.[s.figure]?.ratio > 1.1 ? 'widePage' : ''}"><h2>${esc(s.heading)}</h2>${s.map ? illustrationHtml(s, made) : ''}${s.text ? `<p>${esc(s.text)}</p>` : ''}${(s.items || []).map(itemHtml).join('')}${comparisonHtml(s.tables)}</section>`;
 function resultsHtml(section) {
   const [{ text, tables }] = compile(
     { ...p, doc: { ...p.doc, sections: [{ ...section, text: '' }] } },
@@ -2054,10 +2393,36 @@ function resultsHtml(section) {
   ).sections;
   return `<p>${esc(text)}</p>${comparisonHtml(tables)}`;
 }
-function docHtml(doc) {
-  return `${images.logo ? '<img class="docLogo" alt="Logo" src="' + esc(p.figure.logo) + '">' : ''}<h1>${esc(doc.title)}</h1><p>${esc(doc.notice)}</p>${doc.sections.map(sectionHtml).join('')}`;
+function docHtml(doc, made) {
+  const logo = p.images[p.doc.logo];
+  return `${logo ? '<img class="docLogo" alt="Logo" src="' + esc(logo.src) + '">' : ''}<h1>${esc(doc.title)}</h1><p>${esc(doc.notice)}</p>${doc.sections.map((s) => sectionHtml(s, made)).join('')}`;
 }
 let preview = false;
+function docStyle() {
+  const open = work.querySelector('.docStyle')?.open;
+  const logo = p.images[p.doc.logo];
+  return `<details class="docStyle" ${open ? 'open' : ''}><summary>Font, color, logo and date</summary><div class="pair">
+    <label>Font<select data-doc="font">${options(Object.fromEntries(fonts.map((f) => [f, f])), p.doc.font || 'Calibri')}</select></label>
+    <label>Heading color<input type="color" data-doc="accent" value="${p.doc.accent || '#165647'}"></label>
+    ${field('docDate', 'Date', p.doc.date || '', 'data-doc="date" maxlength="40"')}</div>
+    ${logo ? `<div class="photo"><img src="${esc(logo.src)}" alt=""><div><span>${esc(logo.name)}</span><button type="button" class="inline" data-act="docLogo">Replace</button><button type="button" class="inline" data-act="clearDocLogo">Remove</button></div></div>` : btn('data-act="docLogo"', 'Choose logo', 'upload')}</details>`;
+}
+function figureSection(s, i) {
+  if (!p.figures.length)
+    return `<div class="noFigure"><p>This project has no figures yet.</p>${btn('data-act="newFigure"', 'New figure', 'plus')}</div>`;
+  const f = figureOf(p, s.figure);
+  const lost = s.figure && !f;
+  return `<div class="figurePick"><label>Figure<select data-doc="figure" data-index="${i}">${f ? '' : `<option value="">${lost ? 'Removed. Choose another' : 'Choose a figure'}</option>`}${options(Object.fromEntries(p.figures.map((x) => [x.id, `Figure ${x.number} · ${x.title}`])), s.figure)}</select></label>
+    ${f ? btn(`data-act="openFigure:${f.id}"`, 'Open figure', 'layout') : ''}</div>${f ? illustrationHtml(s) : ''}`;
+}
+// Sections that need a figure take the ones the project has, in order.
+function startDraft(doc) {
+  p.doc = doc;
+  const free = p.figures.map((f) => f.id);
+  for (const s of doc.sections) if (s.kind === 'map' && !figureOf(p, s.figure)) s.figure = free.shift() || p.figures[0]?.id;
+  changed('replace draft');
+  preview = false;
+}
 function docs() {
   const doc = compile(p, result, hits, near);
   const checks = draftChecks(p, false, reviews.outdated);
@@ -2070,9 +2435,10 @@ function docs() {
   if (preview) return bar + `<section class="draft">${docHtml(doc)}</section>`;
   return (
     bar +
-    `<p>${esc(doc.notice)} Use {{project}}, {{location}}, {{area}}, {{perimeter}}, {{date}} or {{figure}} for live values.</p>
+    `<p>${esc(doc.notice)} Use {{project}}, {{location}}, {{area}}, {{perimeter}} or {{date}} for live values.</p>
   ${docsGuide()}
   ${field('title', 'Document title', p.doc.title, 'data-doc="title"')}
+  ${docStyle()}
   ${p.doc.sections
     .map(
       (s, i) => `<section class="block">
@@ -2081,8 +2447,9 @@ function docs() {
     <button data-act="up:${i}" aria-label="Move section up" ${i ? '' : 'disabled'}>↑</button>
     <button data-act="down:${i}" aria-label="Move section down" ${i === p.doc.sections.length - 1 ? 'disabled' : ''}>↓</button>
     <button data-act="delete:${i}" aria-label="Remove section">${icon('x')}</button></div>
-    ${s.kind === 'map' ? illustrationHtml(s) + action('freeze:' + i, s.frozen ? 'Frozen figure · Reconnect to live map' : 'Live map · Freeze this figure', 'map') : Object.hasOwn(paths, s.kind) ? `<p>Live worksheet · ${esc(paths[s.kind])}. Changes in Review appear in Preview and Word.</p>` : s.kind !== 'text' ? resultsHtml(s) : ''}
+    ${s.kind === 'map' ? figureSection(s, i) : Object.hasOwn(paths, s.kind) ? `<p>Live worksheet · ${esc(paths[s.kind])}. Changes in Review appear in Preview and Word.</p>` : s.kind !== 'text' ? resultsHtml(s) : ''}
     <textarea data-doc="text" data-index="${i}" aria-label="Section notes" placeholder="Add notes…" rows="${s.kind === 'text' ? 4 : 2}">${esc(s.text)}</textarea>
+    ${p.figures.length ? `<select class="insert" data-insert="${i}" aria-label="Insert a figure number"><option value="">Insert a figure number…</option>${options(Object.fromEntries(p.figures.map((f) => [f.id, `Figure ${f.number} · ${f.title}`])), '')}</select>` : ''}
   </section>`,
     )
     .join('')}
@@ -2098,8 +2465,9 @@ function featureInfo(feature, meters, i) {
   return `<details><summary>${esc(feature.name)} · ${meters ? formatDistance(meters, p.units) : gap === undefined ? 'Overlap' : `Outline only, nearest project feature ${formatDistance(gap, p.units)}`}${groups ? ' · ' + esc(groups) : ''}</summary>
     <dl>${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') || 'No additional attributes'}</dl></details>`;
 }
-const btn = (attr, label, glyph, primary = false) =>
-  `<button type="button" class="${primary ? 'primary' : 'outline'}" ${attr}>${glyph ? icon(glyph) : ''}${label}</button>`;
+function btn(attr, label, glyph, primary = false) {
+  return `<button type="button" class="${primary ? 'primary' : 'outline'}" ${attr}>${glyph ? icon(glyph) : ''}${label}</button>`;
+}
 function siteStep(text, primary = false) {
   const included = p.features.some((f) => selected(p, f));
   return {
@@ -2179,7 +2547,13 @@ function docsGuide() {
   return guide(
     'Fill this draft from your project',
     [
-      siteStep('Map figures and {{area}} fill in once the project has a site and a verified boundary.'),
+      siteStep('Figures and {{area}} fill in once the project has a site and a verified boundary.'),
+      {
+        done: p.figures.length > 0,
+        title: 'Make a figure',
+        text: 'A figure keeps its own view, layers and title, and follows changes to the project data.',
+        actions: btn('data-act="newFigure"', 'New figure', 'plus'),
+      },
       {
         done: !!result && p.layers.length > 0,
         title: 'Screen the site',
@@ -2258,25 +2632,55 @@ function drawWorkspace() {
                 `<h2>${category}</h2>${items.map(([name, url, text]) => `<a class="resource" target="_blank" rel="noreferrer" href="${url}"><strong>${name} ${icon('link')}</strong><p>${text}</p></a>`).join('')}`,
             )
             .join('')}`;
-  for (const target of [work, $('#print')]) {
-    target.style.setProperty('--accent', p.figure.frame?.accent || '#202e32');
-    target.style.setProperty('--font', p.figure.frame?.font || 'Arial');
-  }
+  dressDocument(work);
   work.innerHTML = `<div class="inner">${html}</div>`;
-  all('#workspace [data-map]').forEach((el) => {
-    try {
-      el.append(snapshot(sheet, map));
-    } catch (e) {
-      el.textContent = e.message + ' Reopen the preview to refresh.';
-    }
-  });
+  showPictures();
+}
+function dressDocument(target) {
+  target.style.setProperty('--accent', p.doc.accent || '#165647');
+  target.style.setProperty('--font', p.doc.font || 'Calibri');
 }
 async function act(id) {
   const [key, arg] = id.split(':');
   const i = Number(arg);
+  const whole = id.includes(':') ? id.slice(key.length + 1) : undefined;
+  if (figures.owns(key)) return figures.act(key, whole, id);
+  if (editor.owns(key)) return editor.act(key, whole);
   switch (key) {
     case 'close':
       modal.close();
+      break;
+    case 'openFigure':
+      modal.close();
+      openPlace('figure:' + arg);
+      break;
+    case 'exportFigure':
+      exporter.choose(figures.current()?.id);
+      break;
+    case 'exportFigures':
+      exporter.choose();
+      break;
+    case 'exportAnyway':
+      await exporter.anyway();
+      break;
+    case 'replaceLayer':
+      await replaceLayer(i);
+      break;
+    case 'replaceSite':
+      await replaceSite(arg === undefined ? undefined : i);
+      break;
+    case 'docLogo': {
+      const [file] = await app.pick('image/png,image/jpeg');
+      if (!file) break;
+      p.doc.logo = await figures.addImage(file, 4);
+      changed('choose document logo');
+      workspace();
+      break;
+    }
+    case 'clearDocLogo':
+      delete p.doc.logo;
+      changed('remove document logo');
+      workspace();
       break;
     case 'home':
       if ($('#start').hidden) start.show(p.name);
@@ -2363,7 +2767,7 @@ async function act(id) {
     case 'site':
     case 'append':
     case 'reference':
-    case 'template':
+    case 'docTemplate':
       selectFile(key);
       break;
     case 'use':
@@ -2443,13 +2847,16 @@ async function act(id) {
     case 'layer':
       editLayer(i);
       break;
-    case 'remove':
+    case 'remove': {
       modal.close();
+      const [gone] = p.layers.splice(i, 1);
+      const used = forgetLayer(p, gone.id);
       changed('remove layer');
-      notify('Removed ' + p.layers.splice(i, 1)[0].name, true);
+      notify(`Removed ${gone.name}.${used.length ? ` ${namesOf(used)} showed it too.` : ''}`, true);
       refresh();
       panel.querySelector('[data-act=add]')?.focus({ preventScroll: true });
       break;
+    }
     case 'raise':
     case 'lower': {
       const j = i + (key === 'raise' ? 1 : -1);
@@ -2481,24 +2888,24 @@ async function act(id) {
         panel.querySelector('.panelTitle')?.focus({ preventScroll: true });
       break;
     case 'locate':
-      if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
+      showMap();
       // Looking at a layer that already shows is not an edit.
       if (!p.layers[i].visible || !p.outline) changed('show layer');
       p.layers[i].visible = true;
       p.outline = true;
       render();
-      navigate('map');
       map.fitToBounds();
       break;
     case 'boundary':
+      showMap();
       tab = 'boundary';
       view = null;
-      navigate('map');
+      inspector();
       $('#tab-boundary').focus({ preventScroll: true });
       break;
     case 'features':
       modal.close();
-      if (page !== 'map') navigate('map');
+      showMap();
       show({ kind: 'filter' });
       break;
     case 'includeAll':
@@ -2534,9 +2941,10 @@ async function act(id) {
       rowMenu.querySelector(`[data-act="${id}"]`)?.focus();
       break;
     case 'zoomTo': {
-      if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
       const layer = arg === 'layer' && p.layers[id.split(':')[2]];
       if (layer && !layer.visible) {
+        // This is an edit to Map, so undo should lead back there.
+        if (page !== 'map' || place !== 'map') showMap();
         layer.visible = true;
         changed('show layer');
         render();
@@ -2599,8 +3007,8 @@ async function act(id) {
     }
     case 'groupTool':
     case 'pickGroup':
-      if (p.plate) throw Error('Remove the finished map in Frame settings to return to the interactive map.');
       modal.close();
+      if (place !== 'map') showMap();
       if (view?.kind !== 'filter') {
         tab = 'boundary';
         view = null;
@@ -2625,8 +3033,7 @@ async function act(id) {
       const ring = result?.parts.find((r) => r.id === arg)?.ringWgs84;
       if (!ring) throw Error('This group has no outline yet. Include its features under Filter.');
       modal.close();
-      const [xs, ys] = [0, 1].map((i) => ring.map((c) => c[i]));
-      map.showBox([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], 0.68);
+      zoomTo(ring);
       break;
     }
     case 'newGroup':
@@ -2691,89 +3098,22 @@ async function act(id) {
       map.zoomBy(1 / 1.4);
       break;
     case 'fit':
-      map.fitToBounds();
-      break;
-    case 'frames':
-      frameMenu();
-      break;
-    case 'plate':
-    case 'logo':
-    case 'background':
-    case 'inset':
-      selectFile(key);
-      break;
-    case 'legend':
-      p.figure.legend = p.figure.legend === false;
-      changed('change legend');
-      render();
-      frameMenu();
-      break;
-    case 'clearArt':
-      delete p.figure[arg];
-      delete images[arg];
-      if (arg === 'plate') {
-        delete p.plate;
-        delete p.plateSource;
-      }
-      changed('remove artwork');
-      render();
-      frameMenu();
-      break;
-    case 'standard':
-      if (p.figure.frame && !confirm('Clear frame artwork and return to the standard live map?')) break;
-      delete p.figure.frame;
-      delete p.figure.logo;
-      delete p.figure.inset;
-      delete p.figure.background;
-      delete p.plate;
-      delete p.plateSource;
-      images = { raster: images.raster };
-      modal.close();
-      changed('reset title block');
-      render();
-      map.fitToBounds();
-      break;
-    case 'report':
-      p.figure.frame = structuredClone(reportFrame);
-      if (images.background) p.figure.frame.elements.unshift({ type: 'background', rect: [0, 0, 100, 96] });
-      modal.close();
-      changed('use report exhibit');
-      render();
-      map.fitToBounds();
-      break;
-    case 'layout':
-      dialog(
-        'Sheet format',
-        action('frames', 'Frame, logo and legend', 'layout') +
-          action('template', 'Load template', 'folder') +
-          '<hr>' +
-          Object.entries(formats)
-            .map(([k, [label]]) => action('format:' + k, label, p.figure.format === k ? 'check' : 'layout'))
-            .join(''),
-      );
-      break;
-    case 'format':
-      p.figure.format = arg;
-      changed('change sheet format');
-      modal.close();
-      render();
-      map.fitToBounds();
-      break;
-    case 'edit':
-      editFigure();
+      if (place === 'map') fitMap();
+      else map.fitToBounds();
       break;
     case 'raster':
       selectFile('raster');
       break;
     case 'basemap':
-      if (p.plate) frameMenu();
-      else basemaps();
+      basemaps();
       break;
     case 'base':
       changed('change basemap');
-      p.base = arg;
-      if (p.offline[arg] && !p.features.length) map.frameCells(p.offline[arg].cells);
-      else if (arg === 'overview' && !p.features.length) map.showBox(usa);
+      setBase(arg);
+      if (place === 'map' && !p.features.length) {
+        if (p.offline[arg]) map.frameCells(p.offline[arg].cells);
+        else if (arg === 'overview') map.showBox(usa);
+      }
       modal.close();
       render();
       break;
@@ -2786,6 +3126,7 @@ async function act(id) {
       break;
     case 'undo':
     case 'redo':
+      if (modal.open) modal.close();
       step(key);
       break;
     case 'export':
@@ -2803,16 +3144,16 @@ async function act(id) {
           action('draft:sepa', 'SEPA checklist notes', 'doc') +
           action('draft:nepa', 'NEPA scoping notes', 'doc') +
           action('draft:blank', 'Blank document', 'plus') +
-          '<hr><p>Reusable templates contain your headings, text, live fields and figure settings. Remove sensitive notes before sharing.</p>' +
-          action('template', 'Load template file', 'folder') +
-          action('saveTemplate', 'Save current template', 'save'),
+          '<hr><p>A document template keeps your headings, text, live fields, font and color. Figures stay in this project. Remove sensitive notes before sharing.</p>' +
+          action('docTemplate', 'Load template file', 'folder') +
+          action('saveDocTemplate', 'Save current template', 'save') +
+          '<hr>' +
+          action('manageTemplates', 'Figure templates', 'layout'),
       );
       break;
     case 'draft':
       if (confirm('Replace this draft with the selected template?')) {
-        p.doc = draft(arg);
-        changed('replace draft');
-        preview = false;
+        startDraft(draft(arg));
         modal.close();
         workspace();
       }
@@ -2821,24 +3162,11 @@ async function act(id) {
       preview = !preview;
       workspace();
       break;
-    case 'freeze': {
-      const section = p.doc.sections[i];
-      if (section.frozen) {
-        if (!confirm('Replace the frozen image with the current map?')) break;
-        delete section.frozen;
-        delete section.ratio;
-      } else {
-        await boundaryReady();
-        if (stale) figure();
-        // Undo may have replaced the draft during the wait.
-        if (!p.doc.sections.includes(section)) break;
-        section.frozen = snapshot(sheet, map).toDataURL();
-        section.ratio = sheet.width / sheet.height;
-      }
-      changed(section.frozen ? 'freeze figure' : 'reconnect figure');
-      workspace();
+    case 'saveDocTemplate':
+      modal.close();
+      download(JSON.stringify(documentTemplate(p.doc), null, 2), 'json', 'application/json', fileName('document-template.json', p.doc.title));
+      notify('Saved the headings, section text and style. Figures are not included.');
       break;
-    }
     case 'section':
       p.doc.sections.push({ kind: 'text', text: '', heading: 'New section' });
       changed('add section');
@@ -2874,8 +3202,10 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   const d = b.dataset;
+  app.byKeyboard = !e.detail;
   if (page === 'workflow') reviews.click(b);
   if (d.page) navigate(d.page);
+  else if (d.place && $('#placeTabs').contains(b)) openPlace(d.place);
   else if (d.menu) {
     // The browser has closed the menu by now when its own button was pressed.
     if (!(menuPressed && e.detail)) openMenu(b);
@@ -2884,6 +3214,8 @@ document.addEventListener('click', (e) => {
     tab = d.tab;
     view = null;
     inspector();
+    if (kindOf(place) === 'template') editor.boxes();
+    else figures.handles();
   } else if (d.tool === 'group') act('groupTool').catch((e) => notify(e.message));
   else if (d.tool) setTool(d.tool);
   else if (d.act || b.id) {
@@ -2899,11 +3231,17 @@ document.addEventListener('input', ({ target: t }) => {
   if (t.id === 'searchDistance') updateSearch(work, p);
   if (t.matches('input[data-setting][aria-invalid=true]')) validateBoundary(t);
   if (page === 'workflow') reviews.input(t);
+  if (page === 'map') {
+    figures.input(t);
+    editor.input(t);
+  }
   const { doc, index, note } = t.dataset;
   if (doc) {
-    (doc === 'title' ? p.doc : p.doc.sections[index])[doc] = t.value;
-    changed(doc === 'kind' ? 'change section type' : 'edit document', `doc:${doc}:${index}`);
-    if (doc === 'kind') workspace();
+    const section = index === undefined ? null : p.doc.sections[index];
+    (section || p.doc)[doc] = t.value;
+    if (doc === 'kind' && t.value === 'map' && !figureOf(p, section.figure) && p.figures.length) section.figure = p.figures[0].id;
+    changed(doc === 'kind' ? 'change section type' : doc === 'figure' ? 'choose figure' : 'edit document', `doc:${doc}:${index}`);
+    if (doc === 'kind' || doc === 'figure') workspace();
   }
   if (t.dataset.tracking !== undefined) {
     p.tracking = t.checked;
@@ -2917,6 +3255,17 @@ document.addEventListener('input', ({ target: t }) => {
   }
 });
 document.addEventListener('change', ({ target: t }) => {
+  if (page === 'map' && panel.contains(t)) {
+    figures.change(t);
+    editor.change(t);
+  }
+  if (t.dataset.insert !== undefined && t.value) {
+    const area = work.querySelector(`textarea[data-doc=text][data-index="${t.dataset.insert}"]`);
+    area.setRangeText(`Figure {{figure:${t.value}}}`, area.selectionStart, area.selectionEnd, 'end');
+    t.value = '';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    area.focus();
+  }
   if (!t.dataset.setting) return;
   const [key, arg] = t.dataset.setting.split(':');
   if (key === 'clear') {
@@ -2976,7 +3325,7 @@ const textField = (el) => el.matches?.('textarea,input:not([type=checkbox],[type
 document.addEventListener('keydown', (e) => {
   const open = document.querySelector('dialog[open]');
   // Escape closes an open row menu first, and keeps the tool.
-  if (e.key === 'Escape' && !open && !rowMenu.matches(':popover-open') && !map.cancel()) setTool('pan');
+  if (e.key === 'Escape' && !open && !rowMenu.matches(':popover-open') && !figures.cancel() && !map.cancel() && tool !== 'pan') setTool('pan');
   if (e.key === 'Enter' && ['groupCount', 'groupGap'].includes(e.target.id)) {
     e.preventDefault();
     if (!e.repeat) applyAutoGroups(e.target.id === 'groupGap');
@@ -3017,7 +3366,8 @@ document.addEventListener('dragover', (e) => {
 document.addEventListener('drop', (e) => {
   e.preventDefault();
   const files = [...e.dataTransfer.files];
-  if (files.length && !document.querySelector('dialog[open]')) dropFiles(files);
+  if (files.length && !document.querySelector('dialog[open]'))
+    dropFiles(files).catch((err) => dialog('Import failed', `<p>${esc(err.message)}</p>`));
 });
 window.addEventListener('beforeunload', (e) => {
   if (history.dirty) {

@@ -14,14 +14,14 @@ test('undo and redo restore exact project states without sharing editable data',
   assert.equal(h.undo(), null);
 
   p.features.push(point([-121.8, 47.5], 'Added'));
-  h.record(p, {}, 'add point');
+  h.record(p, 'map', 'add point');
   record(p.review, 'sepa_water', 'sepa').text = 'Changed';
   p.layers[0].notes = 'Checked';
-  h.record(p, { logo: 1 }, 'edit worksheet');
+  h.record(p, 'figure:f1', 'edit worksheet');
   const end = JSON.stringify(p);
   const back = h.undo();
   assert.equal(back.label, 'edit worksheet');
-  assert.deepEqual(back.art, {});
+  assert.equal(back.place, 'figure:f1');
   p = back.project;
   assert.notEqual(p.layers[0].notes, 'Checked');
   assert.equal(p.features.at(-1).name, 'Added');
@@ -33,7 +33,7 @@ test('undo and redo restore exact project states without sharing editable data',
   h.redo();
   const forward = h.redo();
   assert.equal(JSON.stringify(forward.project), end);
-  assert.deepEqual(forward.art, { logo: 1 });
+  assert.equal(forward.place, 'figure:f1');
   assert.equal(h.redo(), null);
   assert.deepEqual(readProject(JSON.parse(JSON.stringify(forward.project))).layers[0].notes, 'Checked');
 });
@@ -58,13 +58,13 @@ test('typing in one field is one step, and saved states stay reachable', () => {
   assert.equal(h.dirty, false);
   for (const [i, name] of ['A', 'AB', 'ABC'].entries()) {
     p.name = name;
-    h.record(p, {}, 'type', 'name', i * 100);
+    h.record(p, 'map', 'type', 'name', i * 100);
   }
   assert.equal(h.entries.length, 2);
   h.markSaved();
   assert.equal(h.dirty, false);
   p.name = 'ABCD';
-  h.record(p, {}, 'type', 'name', 400);
+  h.record(p, 'map', 'type', 'name', 400);
   assert.equal(h.dirty, true);
   assert.equal(h.undo().project.name, 'ABC');
   assert.equal(h.dirty, false);
@@ -73,10 +73,10 @@ test('typing in one field is one step, and saved states stay reachable', () => {
 
   // A new edit replaces the redo branch, including a saved state on it.
   p.name = 'New';
-  h.record(p, {}, 'rename');
+  h.record(p, 'map', 'rename');
   assert.equal(h.redo(), null);
   assert.equal(h.dirty, true);
-  for (let i = 0; i < 9; i++) h.record(p, {}, 'step ' + i);
+  for (let i = 0; i < 9; i++) h.record(p, 'map', 'step ' + i);
   assert.equal(h.entries.length, 4);
   assert.equal(h.undoLabel, 'step 8');
 });
@@ -86,10 +86,10 @@ test('edits made while a file is being written stay unsaved', () => {
   const p = createProject();
   h.reset(p);
   p.name = 'First';
-  h.record(p, {}, 'edit name', 'name', 0);
+  h.record(p, 'map', 'edit name', 'name', 0);
   const written = h.current;
   p.name = 'First and more';
-  h.record(p, {}, 'edit name', 'name', 10);
+  h.record(p, 'map', 'edit name', 'name', 10);
   h.markSaved(written);
   assert.equal(h.dirty, true);
   h.markSaved();

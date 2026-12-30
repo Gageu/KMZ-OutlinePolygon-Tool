@@ -29,7 +29,7 @@ function sampleMap() {
 }
 
 const tasks = [
- ['map','Create a map figure','Plot site data, download map areas and apply a figure template.','map'],
+ ['map','Create map figures','Plot site data once, then make as many figures as you need from it.','map'],
  ['scan','Screen a site','Check for nearby features and overlaps with public or local layers.','screen'],
  ['checklist','Prepare a NEPA review','Choose an assessment, impact statement or categorical exclusion.','nepa'],
  ['layers','Work through SEPA','Organize evidence for Washington’s environmental checklist.','sepa'],

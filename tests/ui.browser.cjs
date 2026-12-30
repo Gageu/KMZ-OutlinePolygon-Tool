@@ -216,12 +216,14 @@ test('Word and print warn before output and link to the changed citation', async
   await page.fill('[data-note="0"]', 'Revised field note');
   await page.click('nav [data-page=docs]');
   await page.click('[data-act=word]');
+  // The figures are drawn first.
+  await page.waitForSelector('#modal [data-act=exportAnyway]');
   await page.uncheck('#modal [data-tracking]');
   assert.equal(await page.isChecked('#workspace [data-tracking]'), false);
   await page.keyboard.press('Escape');
   await page.click('#export');
   await page.click('#modal [data-act=document]');
-  assert.ok(await page.isVisible('#modal [data-act="proceed:document"]'));
+  await page.waitForSelector('#modal [data-act=exportAnyway]');
   await page.click('#modal [data-act^="citation:"]');
   assert.ok(await page.isVisible('.stale:focus'));
   await page.click('[data-act=reviewWord]');
@@ -234,6 +236,42 @@ test('Word and print warn before output and link to the changed citation', async
   const [file] = await Promise.all([page.waitForEvent('download'), page.click('[data-act=word]')]);
   assert.match(file.suggestedFilename(), /\.docx$/);
   assert.equal(await file.failure(), null);
+});
+
+test('figures keep their own view and layers, and follow the template they use', async (t) => {
+  const page = await newPage(t);
+  await page.goto(base);
+  await page.click('#start [data-act=sample]');
+  await page.click('#places [data-act=newFigure]');
+  await page.fill('#modal input[name=title]', 'Access routes');
+  await page.click('.card:has-text("Site plan")');
+  await page.click('#modal .primary');
+  assert.match(await page.innerText('#placeTabs [aria-selected=true]'), /3\s*Access routes/);
+
+  // Hiding a layer here changes neither Map nor another figure.
+  await page.click('[data-tab=shown]');
+  const shown = page.locator('#inspector input[type=checkbox]:checked');
+  const count = await shown.count();
+  await shown.last().uncheck();
+  assert.equal(await shown.count(), count - 1);
+  await page.click('#placeTabs [data-place="figure:f1"]');
+  await page.click('#placeTabs [data-place=map]');
+  assert.equal(await page.locator('#inspector [aria-label^=Show]').count(), 1);
+
+  // A field added to the template appears on the figure.
+  await page.click('#placeTabs button:has-text("Access routes")');
+  await page.click('[data-tab=figure]');
+  await page.click('[data-act^=editLayout]');
+  await page.click('#inspector button:has-text("Add field")');
+  await page.locator('#modal input').first().fill('Permit number');
+  await page.click('#modal .primary');
+  await page.click('[data-act=editorDone]');
+  assert.ok(await page.isVisible('#inspector label:has-text("Permit number")'));
+
+  // Undo opens what it changed.
+  await page.click('#placeTabs [data-place=map]');
+  await page.click('#undo');
+  assert.match(await page.innerText('#placeTabs [aria-selected=true]'), /layout/);
 });
 
 test('failed previews block approval until retry and fresh verification, including page two', async (t) => {

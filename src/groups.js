@@ -320,6 +320,33 @@ export function tidy({ features, groups }) {
   return { features, groups: kept.length + loose > 1 ? kept : [] };
 }
 
+// Give the features of a newer file the group and filter state of the ones they
+// replace. Features that share a folder, name and type are matched in order.
+// `unsure` counts the ones to check by hand.
+export function carryOver(before, after) {
+  const key = (f) => JSON.stringify([f.folderId, f.name, f.type]);
+  const sort = (list) => {
+    const byKey = new Map();
+    for (const f of list) byKey.set(key(f), [...(byKey.get(key(f)) || []), f]);
+    return byKey;
+  };
+  const old = sort(before),
+    fresh = sort(after),
+    turn = new Map();
+  let unsure = 0;
+  const features = after.map((f) => {
+    const k = key(f),
+      twins = old.get(k) || [],
+      n = turn.get(k) || 0;
+    turn.set(k, n + 1);
+    const alike = twins.every((x) => x.group === twins[0].group && !x.off === !twins[0].off);
+    const was = alike ? twins[0] : twins[n];
+    if (!was || (!alike && twins.length !== fresh.get(k).length)) unsure++;
+    return { ...f, ...(was?.group && { group: was.group }), ...(was?.off && { off: true }) };
+  });
+  return { features, unsure };
+}
+
 export const ungrouped = { id: '', name: 'Ungrouped' };
 // Groups in order, each with its features. Later additions stay visible as
 // Ungrouped until someone places them.

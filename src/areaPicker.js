@@ -22,7 +22,7 @@ const label = ([w, s]) =>
   Math.abs(s) + '° ' + (s < 0 ? 'S' : 'N') + '   ' + Math.abs(w) + '° ' + (w < 0 ? 'W' : 'E');
 const limit = 12;
 const zoomGrid = 150000;
-export function areaPicker({ project: p, site, initial, esc, commit, save, closed }) {
+export function areaPicker({ project: p, site, initial, esc, commit, save, closed, shownBase, useBase, reveal, showing }) {
   const modal = document.createElement('dialog');
   modal.id = 'areas';
   modal.setAttribute('aria-labelledby', 'areaTitle');
@@ -459,11 +459,15 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
   }
   function addLayer(old, added) {
     const combined = mergeLayers(old, added);
-    if (old) p.layers[p.layers.indexOf(old)] = combined;
-    else p.layers.push(combined);
+    if (old) {
+      // It shows where the new cells were asked for, on Map or on a figure.
+      combined.visible = old.visible;
+      p.layers[p.layers.indexOf(old)] = combined;
+      reveal(combined);
+    } else p.layers.push(combined);
   }
   function apply(kind, boxes, label) {
-    if (Object.hasOwn(products, kind)) p.base = kind;
+    if (Object.hasOwn(products, kind)) useBase(kind);
     commit(kind, boxes, label);
   }
   async function start() {
@@ -476,14 +480,14 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
       old = layer();
     if (!boxes.length) {
       // Looking at cells that already show is not an edit.
-      const hidden = raster() ? p.base !== kind : old && !old.visible;
-      if (old) old.visible = true;
+      const hidden = raster() ? shownBase() !== kind : old && !showing(old);
+      if (old) reveal(old);
       apply(kind, selected.length ? selected : saved(), hidden ? 'show map cells' : '');
       modal.close();
       return;
     }
-    if (!raster() && !old && p.layers.length >= 12)
-      throw Error('Remove a reference layer first. This sheet supports 12 layers.');
+    if (!raster() && !old && p.layers.length >= 24)
+      throw Error('Remove a reference layer first. A project holds 24 layers.');
     const task = new AbortController();
     controller = task;
     busy(true);

@@ -65,7 +65,7 @@ test('EA and EIS share alternatives but keep their own responses in editable Wor
   p.review.matrix.rows[0][2] = 'Trail <detour> & access';
   for (const kind of Object.keys(paths)) {
     p.doc.sections = [{ heading: 'Review', kind, text: '' }];
-    const bytes = wordFile(compile(p, null, []), null, 1);
+    const bytes = wordFile(compile(p, null, []), {});
     const { text } = await readZipEntry(bytes, 'word/document.xml');
     assert.equal(text.includes('<w:tbl>'), kind === 'ea' || kind === 'eis');
     assert.equal(text.includes('Trail &lt;detour&gt; &amp; access'), ['ea', 'eis'].includes(kind));

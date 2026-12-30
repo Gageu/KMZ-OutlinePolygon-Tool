@@ -28,6 +28,8 @@ const shapes = {
   more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
   link: 'M9 5H4v15h15v-5M13 4h7v7m0-7L10 14',
   check: 'M4 12l5 5L20 6',
+  text: 'M4 7V4h16v3M12 4v16M9 20h6',
+  callout: 'M3 3h18v12H11l-5 6v-6H3z',
   undo: 'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',
   redo: 'm15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3',
   globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M2 12h20M12 2q-9 10 0 20 9-10 0-20',

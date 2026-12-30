@@ -1,0 +1,674 @@
+/* Figures on the map screen: tabs, toolbars, sidebar panels, notes and the layout
+   editor. Colors come from the list in styles.css. */
+
+/* Map and figure tabs */
+#places {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 43px;
+  padding: 0 21px 0 10px;
+  border-bottom: 1px solid var(--line);
+}
+#placeTabs {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+#placeTabs::-webkit-scrollbar {
+  display: none;
+}
+#placeTabs button {
+  position: relative;
+  flex-shrink: 0;
+  height: 100%;
+  max-width: 220px;
+  gap: 7px;
+  padding-inline: 13px;
+  border-radius: 0;
+  color: var(--prose);
+  font-size: 13.5px;
+  font-weight: 550;
+}
+#placeTabs button:focus-visible {
+  outline-offset: -3px;
+}
+#placeTabs svg {
+  width: 16px;
+}
+#placeTabs b {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+#placeTabs span:not(.sr) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#placeTabs [aria-selected='true'] {
+  color: var(--green);
+}
+#placeTabs [aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  height: 3px;
+  bottom: 0;
+  left: 6px;
+  right: 6px;
+  background: var(--green);
+  border-radius: 3px 3px 0 0;
+}
+#placeTabs .mark {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--unsaved);
+}
+#allPlaces {
+  padding: 6px;
+}
+#places > [data-act='newFigure'] {
+  flex-shrink: 0;
+  min-height: 31px;
+  margin-left: 4px;
+  padding: 4px 11px 4px 8px;
+  border-style: dashed;
+  box-shadow: none;
+  color: var(--green);
+  font-size: 13px;
+}
+#placeMenu {
+  display: none;
+}
+#placeMenu span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Toolbars of a figure and of a layout */
+#mapPage .toolbar {
+  flex-shrink: 0;
+  height: 50px;
+}
+#figureTools,
+#editorTools {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+#figureTools button:not(.outline) {
+  padding: 7px 8px;
+  color: var(--tool-ink);
+}
+#figureTools button {
+  font-size: 13px;
+}
+#figureTools [aria-pressed='true'] {
+  background: var(--pale);
+  border-color: var(--green);
+  color: var(--green);
+}
+#figureTools b {
+  height: 21px;
+  margin: 0 8px;
+  border-left: 1px solid var(--line);
+}
+:is(#figureTools, #editorTools) .end {
+  margin: 0 0 0 auto;
+}
+#editorTools p {
+  overflow: hidden;
+  margin: 0 8px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The working map fills the space, without a sheet around it */
+#stage.bare {
+  padding: 0;
+  background: var(--paper);
+}
+#stage.bare #paper {
+  width: 100%;
+  height: 100%;
+  outline: 0;
+  box-shadow: none;
+}
+#over {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+#stage.bare #hint {
+  bottom: 14px;
+}
+
+/* Notes */
+#handles,
+#placer {
+  position: absolute;
+  inset: 0;
+}
+#handles {
+  overflow: hidden;
+  pointer-events: none;
+}
+#placer {
+  cursor: crosshair;
+}
+.noteBox,
+.elBox {
+  position: absolute;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 0;
+}
+.noteBox {
+  pointer-events: auto;
+  cursor: move;
+  touch-action: none;
+}
+.noteBox:hover {
+  border-color: var(--map-selection);
+  background: none;
+}
+.noteBox.on {
+  outline: 2px solid var(--map-selection);
+  outline-offset: 1px;
+}
+.noteSpot,
+.grip {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  margin: -7px 0 0 -7px;
+  padding: 0;
+  border: 2px solid var(--white);
+  background: var(--map-selection);
+  box-shadow: 0 0 0 1px var(--map-selection);
+  pointer-events: auto;
+  touch-action: none;
+}
+.noteSpot {
+  border-radius: 50%;
+  cursor: move;
+}
+.noteSpot:hover {
+  background: var(--green-deep);
+}
+
+/* Layout editor */
+#handles.editing {
+  overflow: visible;
+  pointer-events: auto;
+  touch-action: none;
+}
+.elBox {
+  pointer-events: none;
+  outline: 1px dashed var(--pick-edge-hover);
+  outline-offset: 0;
+  background: none;
+}
+.elBox.on {
+  outline: 2px solid var(--map-selection);
+}
+.elBox.on:focus-visible {
+  outline: 3px solid var(--focus);
+}
+.grip {
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-width: 1.5px;
+}
+.grip:is(.n, .s) {
+  cursor: ns-resize;
+}
+.grip:is(.e, .w) {
+  cursor: ew-resize;
+}
+.grip:is(.nw, .se) {
+  cursor: nwse-resize;
+}
+.grip:is(.ne, .sw) {
+  cursor: nesw-resize;
+}
+.guide {
+  position: absolute;
+  border: 0 solid var(--redline);
+  border-width: 1px 0 0 1px;
+  pointer-events: none;
+}
+
+/* Sidebar */
+.templateRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.templateRow > div {
+  flex: 1 1 78px;
+  min-width: 0;
+}
+.templateRow > span {
+  display: flex;
+  gap: 6px;
+}
+.templateRow b {
+  display: block;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.templateRow small,
+.check small,
+.templateList small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.templateRow button {
+  min-height: 32px;
+  padding: 4px 9px;
+  font-size: 13px;
+}
+.figureField {
+  margin-bottom: 12px;
+}
+:where(main:not(.workflow)) #inspector .figureField label {
+  margin: 0;
+}
+.figureField > .fine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+}
+.fieldName {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.figureField .add {
+  margin: 0;
+}
+#inspector .needed,
+dialog .needed {
+  color: var(--caution-ink);
+}
+#inspector label + .needed {
+  margin-top: -6px;
+  margin-bottom: 11px;
+}
+.photo {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.photo img {
+  flex-shrink: 0;
+  width: 66px;
+  height: 52px;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--paper);
+}
+.photo > div {
+  min-width: 0;
+}
+.photo span {
+  display: block;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.photo .inline {
+  margin-right: 8px;
+}
+.changedNote {
+  margin-bottom: 14px;
+  background: var(--caution-wash);
+  border-color: var(--draft-edge);
+}
+.changedNote p {
+  margin: 0;
+  padding: 0;
+  color: var(--caution-ink);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: normal;
+}
+#inspector .kept {
+  margin-top: 16px;
+}
+#inspector .props .custom input {
+  margin-left: auto;
+}
+#inspector .props .pair {
+  align-items: flex-end;
+}
+#insertField {
+  margin: -3px 0 12px;
+}
+#inspector input:user-invalid {
+  border-color: var(--invalid);
+}
+
+/* Dialogs */
+dialog.wideDialog {
+  width: 720px;
+}
+.cards {
+  margin: 14px 0;
+  padding: 0;
+  border: 0;
+}
+.cards legend,
+.showIn legend,
+.formats legend {
+  padding: 0;
+  margin-bottom: 7px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.cards > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 10px;
+}
+.card {
+  position: relative;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--field-edge);
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 400;
+}
+.card:hover {
+  border-color: var(--pick-edge-hover);
+}
+.card input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.card:has(:checked) {
+  border-color: var(--green);
+  background: var(--pale);
+  box-shadow: 0 0 0 1px var(--green);
+}
+.card:has(:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.card b {
+  display: block;
+  margin-top: 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.card small {
+  display: block;
+  margin-top: 2px;
+  color: var(--prose);
+  font-size: 12px;
+  line-height: 1.35;
+}
+.thumbBox {
+  display: grid;
+  place-items: center;
+  height: 98px;
+}
+.thumbBox > span {
+  max-width: 100%;
+  height: 98px;
+}
+.thumbBox > span:has(canvas) {
+  display: grid;
+  place-items: center;
+}
+:is(.thumbBox, .importPreview) canvas {
+  max-width: 100%;
+  max-height: 100%;
+  outline: 1px solid var(--field-edge);
+  background: var(--white);
+}
+.templateList,
+.checkList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.templateList li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.templateList li:last-child {
+  border-bottom: 0;
+}
+.templateList li > div {
+  flex: 1 1 100%;
+}
+.templateList button {
+  min-height: 32px;
+  padding: 4px 9px;
+  font-size: 13px;
+}
+.checkList li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.checkList b {
+  font-weight: 600;
+}
+.checkList p {
+  margin: 3px 0 0;
+  white-space: normal;
+}
+.checks {
+  max-height: 46dvh;
+  overflow: auto;
+}
+:is(.checks, .showIn, .formats) .check {
+  margin: 0;
+  min-height: 34px;
+}
+.showIn,
+.formats {
+  margin: 14px 0;
+  padding: 0;
+  border: 0;
+}
+.showIn {
+  max-height: 34dvh;
+  overflow: auto;
+}
+textarea.code {
+  font:
+    12.5px/1.5 Consolas,
+    monospace;
+}
+.problems {
+  margin: 10px 0;
+  padding: 10px 13px;
+  border-radius: 6px;
+  background: var(--paper);
+}
+.problems.warning {
+  background: var(--caution-wash);
+}
+.problems ul {
+  max-height: 26dvh;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.importPreview {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  margin-top: 14px;
+}
+.importPreview > span {
+  flex: 0 0 auto;
+  height: 150px;
+}
+.importPreview > div {
+  min-width: 0;
+}
+.importPreview small {
+  display: block;
+  color: var(--muted);
+}
+progress {
+  width: 100%;
+  accent-color: var(--green);
+}
+
+/* Documents */
+.docStyle {
+  margin: 4px 0 16px;
+}
+.docStyle summary {
+  min-height: 32px;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.figurePick {
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+  margin-top: 12px;
+}
+.figurePick label {
+  flex: 1;
+  margin: 0;
+}
+#workspace .figurePick select {
+  width: 100%;
+}
+.noFigure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+}
+.block .insert {
+  margin-top: 8px;
+  font-size: 13px;
+}
+[data-map] img {
+  display: block;
+  max-height: 560px;
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  object-fit: contain;
+  object-position: left;
+  background: var(--white);
+}
+.drawing {
+  display: grid;
+  place-items: center;
+  max-height: 560px;
+  margin: 12px 0;
+  border: 1px dashed var(--field-edge);
+  color: var(--muted);
+}
+
+@media (max-width: 1060px) {
+  #places {
+    padding-inline: 4px 8px;
+  }
+  #placeTabs button {
+    max-width: 150px;
+    padding-inline: 9px;
+  }
+  #figureTools b {
+    margin-inline: 3px;
+  }
+}
+@media (max-width: 780px) {
+  #placeTabs,
+  #allPlaces {
+    display: none;
+  }
+  #places {
+    padding: 0 10px;
+  }
+  #placeMenu {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+  #figureTools {
+    overflow-x: auto;
+  }
+  #figureTools span {
+    display: none;
+  }
+  #editorTools p {
+    display: none;
+  }
+  #stage.bare #paper {
+    width: 100% !important;
+  }
+  dialog.wideDialog {
+    width: 100%;
+  }
+}
+@media print {
+  #print [data-map] img {
+    width: auto;
+    max-width: 100%;
+    max-height: 7.8in;
+    margin: 0;
+    border: 0;
+  }
+  #print .widePage {
+    page: wide;
+    break-before: page;
+    break-after: page;
+  }
+  #print .widePage [data-map] img {
+    max-height: 6.2in;
+  }
+}
+/* Hidden labels are positioned, and without this they stretch the whole page. */
+#inspector {
+  position: relative;
+}

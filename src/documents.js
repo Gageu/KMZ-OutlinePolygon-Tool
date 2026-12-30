@@ -1,14 +1,14 @@
 import { credit as offlineCredit } from './cells.js';
-import { validateFrame, checkImage } from './frames.js';
 import { buildStoredZip } from './shapefileWriter.js';
 import { formatArea, formatDistance } from './geo.js';
-import { formats } from './figure.js';
+import { figureOf, templateOf } from './figures.js';
+import { fonts } from './templates.js';
 import { paths, reviewSections } from './workflows.js';
 import { groupTable, screeningTable } from './evidence.js';
 
 export const kinds = {
   text: 'Narrative',
-  map: 'Map figure',
+  map: 'Figure',
   results: 'Screening results',
   sources: 'Layer sources',
   ...paths,
@@ -69,51 +69,104 @@ export function draft(type = 'memo') {
     ],
     blank: [block('Introduction')],
   };
-  return { title, sections: sections[type] };
+  return {
+    title,
+    font: 'Calibri',
+    accent: '#165647',
+    date: new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
+    sections: sections[type],
+  };
 }
-export function validateTemplate({ doc, figure }) {
-  validateFrame(figure?.frame);
-  checkImage(figure?.logo);
-  checkImage(figure?.background);
-  checkImage(figure?.inset);
-  if (Array.isArray(doc?.sections))
-    for (const s of doc.sections) {
-      if (s.frozen !== undefined) {
-        checkImage(s.frozen);
-        if (
-          !s.frozen.startsWith('data:image/png;') ||
-          !Number.isFinite(s.ratio) ||
-          s.ratio < 0.5 ||
-          s.ratio > 2
-        )
-          throw Error('Invalid saved figure.');
-      }
-    }
+export function validateDoc(doc) {
+  const text = (v) => typeof v === 'string';
   if (
     !doc ||
     !Array.isArray(doc.sections) ||
-    typeof doc.title !== 'string' ||
+    !text(doc.title) ||
+    (doc.font !== undefined && !fonts.includes(doc.font)) ||
+    (doc.accent !== undefined && !/^#[0-9a-f]{6}$/i.test(doc.accent)) ||
+    ['date', 'logo'].some((k) => doc[k] !== undefined && !text(doc[k])) ||
     doc.sections.some(
       (s) =>
-        !s || !Object.hasOwn(kinds, s.kind) || typeof s.heading !== 'string' || typeof s.text !== 'string',
-    ) ||
-    !figure ||
-    !Object.hasOwn(formats, figure.format) ||
-    ['title', 'number', 'date', 'credit'].some((k) => typeof figure[k] !== 'string')
+        !s ||
+        !Object.hasOwn(kinds, s.kind) ||
+        !text(s.heading) ||
+        !text(s.text) ||
+        (s.figure !== undefined && !text(s.figure)),
+    )
   )
-    throw Error('Invalid review template.');
+    throw Error('Invalid document.');
+}
+// A document to reuse in another project. Its figures stay behind, and ids mean
+// something else there, so a figure named in the text has to be chosen again.
+const reference = /\{\{figure:(\w+)\}\}/g;
+const forgetFigures = (sections) =>
+  sections.map(({ heading, kind, text }) => ({
+    heading: heading.replace(reference, '{{figure:none}}'),
+    kind,
+    text: text.replace(reference, '{{figure:none}}'),
+  }));
+export function documentTemplate({ title, font, accent, sections }) {
+  return {
+    format: 'review-document-template',
+    version: 1,
+    doc: { title, font, accent, sections: forgetFigures(sections) },
+  };
+}
+export function readDocumentTemplate(data) {
+  if (data?.format !== 'review-document-template')
+    throw Error(
+      data?.format === 'review-figure-template'
+        ? 'This is a figure template. Import it from Figure templates on the Map screen.'
+        : 'This is not a document template from this version of the app.',
+    );
+  validateDoc(data.doc);
+  return { ...draft('blank'), ...data.doc, sections: forgetFigures(data.doc.sections) };
+}
+
+// Text can name a figure as {{figure:f3}}, which always shows its current number.
+export const lostFigures = (p) =>
+  p.doc.sections.filter(
+    (s) =>
+      (s.kind === 'map' && !figureOf(p, s.figure)) ||
+      [...(s.heading + s.text).matchAll(reference)].some(([, id]) => !figureOf(p, id)),
+  );
+// The figures a document places, in the order they appear.
+export const placedFigures = (p) => [
+  ...new Set(p.doc.sections.filter((s) => s.kind === 'map' && figureOf(p, s.figure)).map((s) => s.figure)),
+];
+function mapSources(p) {
+  const placed = placedFigures(p).map((id) => figureOf(p, id));
+  const live = placed.filter((f) => !f.image && f.view && templateOf(p, f)?.elements.some((e) => e.type === 'map'));
+  const pictures = placed.filter((f) => f.image).map((f) => f.image.source);
+  const bases = new Set(placed.length ? live.map((f) => f.show.base) : [p.base]);
+  const line = (base) =>
+    base === 'raster'
+      ? p.raster.source
+      : offlineCredit(p, base) ||
+        'Basemap: ' +
+          {
+            overview: 'US overview · US Census Bureau and Natural Earth · generalized',
+            sample: 'USGS Topo',
+            grid: 'Coordinate grid',
+          }[base];
+  return [...[...bases].map(line), ...new Set(pictures)].filter(Boolean);
 }
 
 export function compile(p, result, hits, near = []) {
   const vars = {
     project: p.name,
     location: p.location,
-    date: p.figure.date,
-    figure: p.figure.number,
+    date: p.doc.date || '',
     area: result ? formatArea(result.areaSqMeters, p.units).primary : 'Unavailable',
     perimeter: result ? formatDistance(result.perimeterMeters, p.units) : 'Unavailable',
   };
-  const expand = (s) => s.replace(/\{\{(\w+)\}\}/g, (raw, k) => (Object.hasOwn(vars, k) ? vars[k] : raw));
+  const expand = (s, own = {}) => {
+    const all = { ...vars, ...own };
+    return s
+      .replace(reference, (_, id) => figureOf(p, id)?.number ?? '[figure removed]')
+      .replace(/\{\{(\w+)\}\}/g, (raw, k) => (Object.hasOwn(all, k) ? all[k] : raw));
+  };
   const groups =
     result?.parts?.length > 1
       ? `The site has ${result.parts.length} separate outlines. Area and perimeter are totals.${result.overlaps.length ? ' Some outlines overlap, so the total area counts shared land more than once.' : ''} `
@@ -137,50 +190,38 @@ export function compile(p, result, hits, near = []) {
     results: result && !p.layers.length ? method + '\nNo reference layers loaded.' : method,
     sources: [
       p.file,
-      p.plate
-        ? p.plateSource
-        : p.base === 'raster'
-          ? p.raster.source
-          : offlineCredit(p) ||
-            'Basemap: ' +
-              {
-                overview: 'US overview · US Census Bureau and Natural Earth · generalized',
-                sample: 'USGS Topo',
-                grid: 'Coordinate grid',
-                topo: 'USGS Topo',
-                osm: '© OpenStreetMap contributors · https://openstreetmap.org/copyright',
-              }[p.base],
+      ...mapSources(p),
       ...p.layers.map((l) => l.name + ' — ' + l.source),
     ].join('\n'),
   };
   return {
-    font: p.figure.frame?.font || 'Calibri',
-    accent: p.figure.frame?.accent || '#165647',
+    font: p.doc.font || 'Calibri',
+    accent: p.doc.accent || '#165647',
     title: expand(p.doc.title),
     notice:
       (p.sample ? 'Sample project · Illustrative overlays only. ' : '') +
       'Working draft for review. Confirm requirements with the lead agency.',
-    sections: p.doc.sections.flatMap((s) =>
-      Object.hasOwn(paths, s.kind)
-        ? [
-            { heading: expand(s.heading), text: expand(s.text) },
-            ...reviewSections(p.review, s.kind, p.tracking !== false),
-          ]
-        : [
-            {
-              heading: expand(s.heading),
-              map: s.kind === 'map',
-              frozen: s.frozen,
-              ratio: s.ratio,
-              alt:
-                s.kind === 'map' && !s.frozen
-                  ? `Map figure ${p.figure.number}, ${p.figure.title}, for ${p.name}${p.location ? ', ' + p.location : ''}`
-                  : `Saved map figure, ${expand(s.heading)}`,
-              tables: s.kind === 'results' ? [...groupTable(p, result), ...screeningTable(p, result, hits, near)] : [],
-              text: [auto[s.kind], expand(s.text)].filter(Boolean).join('\n'),
-            },
-          ],
-    ),
+    sections: p.doc.sections.flatMap((s) => {
+      if (Object.hasOwn(paths, s.kind))
+        return [
+          { heading: expand(s.heading), text: expand(s.text) },
+          ...reviewSections(p.review, s.kind, p.tracking !== false),
+        ];
+      const f = s.kind === 'map' && figureOf(p, s.figure);
+      const own = f ? { figure: f.number, title: f.title } : {};
+      return [
+        {
+          heading: expand(s.heading, own),
+          map: s.kind === 'map',
+          ...(f && {
+            figure: f.id,
+            alt: `Figure ${f.number}, ${f.title}, for ${p.name}${p.location ? ', ' + p.location : ''}`,
+          }),
+          tables: s.kind === 'results' ? [...groupTable(p, result), ...screeningTable(p, result, hits, near)] : [],
+          text: [auto[s.kind], expand(s.text, own)].filter(Boolean).join('\n'),
+        },
+      ];
+    }),
   };
 }
 
@@ -206,7 +247,12 @@ const styles = ({ font, accent }) => {
     );
   return `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${xml(font)}" w:hAnsi="${xml(font)}" w:cs="${xml(font)}"/><w:sz w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:before="60" w:after="100"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${style('Title', 'Title', '<w:keepNext/><w:spacing w:before="120" w:after="100"/>', `<w:b/><w:color w:val="${color}"/><w:sz w:val="40"/>`)}${heading(1, 28)}${heading(2, 23)}${style('Details', 'Details', '<w:keepNext/><w:spacing w:before="0" w:after="60"/>', '<w:color w:val="56656A"/><w:sz w:val="19"/>')}${style('Notice', 'Notice', '', '<w:color w:val="56656A"/><w:sz w:val="19"/>')}${style('TableText', 'Table Text', '<w:spacing w:before="40" w:after="40"/>', '<w:sz w:val="19"/>')}${style('Footer', 'footer', '<w:tabs><w:tab w:val="right" w:pos="9360"/></w:tabs>', '<w:color w:val="56656A"/><w:sz w:val="18"/>')}</w:styles>`;
 };
-export function wordFile(doc, png, ratio, logo) {
+// Letter pages in twips, with an inch at each side and less above and below.
+const page = { short: 12240, long: 15840, side: 1440, top: 1080 };
+const emu = (twips) => twips * 635;
+// `pictures` holds, for each figure, { bytes, ratio } or { error }. A wide figure
+// gets a landscape page of its own, so its text stays readable.
+export function wordFile(doc, pictures = {}, logo) {
   const main = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const packageRel = 'http://schemas.openxmlformats.org/package/2006/relationships';
@@ -217,7 +263,7 @@ export function wordFile(doc, png, ratio, logo) {
   }
   add(
     '[Content_Types].xml',
-    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="${type}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${type}.styles+xml"/><Override PartName="/word/footer1.xml" ContentType="${type}.footer+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="${type}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${type}.styles+xml"/><Override PartName="/word/footer1.xml" ContentType="${type}.footer+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
   );
   add(
     '_rels/.rels',
@@ -233,14 +279,27 @@ export function wordFile(doc, png, ratio, logo) {
   function register(bytes, aspect, width, alt) {
     if (!bytes) throw Error('Missing figure image.');
     const id = media.length + 1;
-    add(`word/media/image${id}.png`, bytes);
-    media.push(`<Relationship Id="rId${id}" Type="${rel}/image" Target="media/image${id}.png"/>`);
+    const file = `media/image${id}.${bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpg' : 'png'}`;
+    add('word/' + file, bytes);
+    media.push(`<Relationship Id="rId${id}" Type="${rel}/image" Target="${file}"/>`);
     return drawing(id, aspect, width, alt);
   }
+  const isWide = (s) => s.map && pictures[s.figure]?.ratio > 1.1;
   function illustration(s) {
-    const bytes = s.frozen ? Uint8Array.from(atob(s.frozen.split(',')[1]), (c) => c.charCodeAt(0)) : png;
-    return register(bytes, s.frozen ? s.ratio : ratio, 5715000, s.alt);
+    const made = pictures[s.figure];
+    if (!made?.bytes)
+      return paragraph(`[${s.figure ? `This figure could not be drawn. ${made?.error || ''}`.trim() : 'No figure chosen for this section.'}]`, 'Notice');
+    const [across, down] = isWide(s)
+      ? [page.long - 2 * page.top, page.short - 2 * page.top - 900]
+      : [page.short - 2 * page.side, page.long - 2 * page.top - 1400];
+    return register(made.bytes, made.ratio, Math.round(Math.min(emu(across), emu(down) * made.ratio)), s.alt);
   }
+  const layout = (wide) => {
+    const [w, h, side] = wide ? [page.long, page.short, page.top] : [page.short, page.long, page.side];
+    return `<w:sectPr><w:footerReference w:type="default" r:id="rFooter"/><w:pgSz w:w="${w}" w:h="${h}"${wide ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="1080" w:right="${side}" w:bottom="1080" w:left="${side}" w:header="720" w:footer="500" w:gutter="0"/></w:sectPr>`;
+  };
+  // Word puts the page setup of a part in the paragraph that ends it.
+  const endPart = (wide) => `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>${layout(wide)}</w:pPr></w:p>`;
   function paragraph(s, style = '', bold = false) {
     return s
       .split('\n')
@@ -288,14 +347,20 @@ export function wordFile(doc, png, ratio, logo) {
     paragraph(doc.title, 'Title') +
     paragraph(doc.notice, 'Notice') +
     doc.sections
-      .map(
-        (s) =>
+      .map((s, i) => {
+        const wide = isWide(s),
+          before = i > 0 && isWide(doc.sections[i - 1]),
+          last = i === doc.sections.length - 1;
+        return (
+          (wide && !before ? endPart(false) : '') +
           paragraph(s.heading, 'Heading1') +
           (s.map ? illustration(s) : '') +
           (s.text ? paragraph(s.text) : '') +
           (s.items || []).map(item).join('') +
-          (s.tables || []).map(table).join(''),
-      )
+          (s.tables || []).map(table).join('') +
+          (wide && !last ? endPart(true) : '')
+        );
+      })
       .join('');
   const pageField = (name) =>
     `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ${name} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
@@ -310,7 +375,7 @@ export function wordFile(doc, png, ratio, logo) {
   );
   add(
     'word/document.xml',
-    `<w:document xmlns:w="${main}" xmlns:r="${rel}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${body}<w:sectPr><w:footerReference w:type="default" r:id="rFooter"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1440" w:bottom="1080" w:left="1440" w:header="720" w:footer="500" w:gutter="0"/></w:sectPr></w:body></w:document>`,
+    `<w:document xmlns:w="${main}" xmlns:r="${rel}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${body}${layout(doc.sections.length > 0 && isWide(doc.sections.at(-1)))}</w:body></w:document>`,
   );
   return buildStoredZip(files);
 }

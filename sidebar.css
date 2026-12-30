@@ -74,7 +74,7 @@ aside {
   flex: 1;
   height: 100%;
   border-radius: 0;
-  color: #536168;
+  color: var(--prose);
   font-size: 14px;
   font-weight: 550;
   padding-inline: 9px;
@@ -98,7 +98,7 @@ aside {
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: #c6cfce transparent;
+  scrollbar-color: var(--pick-edge) transparent;
   padding: 16px 19px 14px;
 }
 :where(main:not(.workflow)) #inspector h3 {
@@ -150,7 +150,7 @@ aside {
 .layer button {
   padding: 5px;
   min-height: 34px;
-  color: #566469;
+  color: var(--prose);
 }
 .layer .rowName {
   flex: 1;
@@ -158,7 +158,7 @@ aside {
   justify-content: flex-start;
   gap: 11px;
   padding-left: 4px;
-  color: #253237;
+  color: var(--ink);
   font-weight: 450;
 }
 .layer .rowName > span {
@@ -178,7 +178,7 @@ aside {
   width: 17px;
 }
 .layer.muted button {
-  color: #687479;
+  color: var(--row-muted-ink);
 }
 .layer.muted .swatch {
   opacity: 0.55;
@@ -283,7 +283,7 @@ aside {
   font-size: 12px;
 }
 .locked .check {
-  color: #647277;
+  color: var(--row-muted-ink);
   cursor: default;
 }
 #inspector .locked .fine {
@@ -371,7 +371,7 @@ aside {
 }
 .groupFacts b {
   margin-right: 8px;
-  color: #202e32;
+  color: var(--ink);
   font-weight: 600;
 }
 .putBack {
@@ -448,7 +448,7 @@ aside {
   overscroll-behavior: contain;
   padding: 11px 19px 8px;
   border-top: 1px solid var(--line);
-  background: #eff6f3;
+  background: var(--band);
 }
 #resultStrip p {
   margin: 0;
@@ -460,7 +460,7 @@ aside {
 }
 #resultStrip .total b {
   margin-right: 9px;
-  color: #202e32;
+  color: var(--ink);
   font-size: 18px;
   font-weight: 650;
   letter-spacing: -0.3px;
@@ -493,7 +493,7 @@ aside {
   padding: 2px 0;
 }
 #resultStrip dt {
-  color: #536469;
+  color: var(--prose);
 }
 #resultStrip dd {
   margin: 0;
@@ -537,8 +537,8 @@ aside {
 }
 .note {
   position: relative;
-  background: #fff;
-  border: 1px solid #cfe0d9;
+  background: var(--white);
+  border: 1px solid var(--band-edge);
 }
 .note > p {
   padding-right: 20px;
@@ -568,9 +568,9 @@ aside {
   padding: 5px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
+  background: var(--white);
   color: inherit;
-  box-shadow: 0 6px 22px #17221f2e;
+  box-shadow: 0 6px 22px var(--shadow-strong);
 }
 #rowMenu button {
   width: 100%;
@@ -594,7 +594,7 @@ aside {
   color: var(--green);
 }
 #rowMenu .danger {
-  color: #a53407;
+  color: var(--redline);
 }
 #rowMenu [role='separator'] {
   height: 1px;
@@ -619,13 +619,13 @@ aside {
 }
 #groupMark path {
   fill: none;
-  stroke: #0a7d62;
+  stroke: var(--map-selection);
   stroke-width: 4;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
 }
 #groupMark .halo {
-  stroke: #fff;
+  stroke: var(--white);
   stroke-width: 9;
 }
 
@@ -772,20 +772,20 @@ aside {
   align-items: center;
   justify-content: center;
   height: 34px;
-  border: 1px solid #c3cccd;
+  border: 1px solid var(--pick-edge);
   border-radius: 6px;
-  background: #fff;
+  background: var(--white);
   font-size: 13px;
   font-weight: 450;
 }
 .pick i {
   width: 100%;
   height: 100%;
-  border: 3px solid #fff;
+  border: 3px solid var(--white);
   border-radius: 6px;
 }
 .choices label:hover .pick {
-  border-color: #7d8b8f;
+  border-color: var(--pick-edge-hover);
 }
 .choices :checked + .pick {
   border-color: var(--green);
