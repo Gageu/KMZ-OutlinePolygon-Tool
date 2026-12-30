@@ -31,7 +31,7 @@ Supporting strength: the map, review area, screening, citations and draft stay l
 - **Inputs:** KMZ, KML, GeoJSON, GPX, point CSV, zipped shapefiles, typed coordinates, and optional public layers and basemaps downloaded by map cell.
 - **Outputs:** PNG and printed or PDF sheets, Word drafts, screening and open-item CSVs, and the review area as a zipped shapefile, KML or GeoJSON. Users upload to PHS on the Web themselves.
 - **Used alongside:** Google Earth, GIS software, Word, agency portals and forms, and a firm's own report templates.
-- **Workspaces:** Map, Screening, Review, Documents and Resources share one project. Comments is a separate workspace that opens in its own tab and matches scanned handwritten assignments to Outlook messages.
+- **Workspaces:** Figures (the map and its figures), Screening, Review, Documents and Resources share one project. Comments is a separate workspace that opens in its own tab and matches scanned handwritten assignments to Outlook messages.
 - **Saving:** projects are plain `.review.json` files that the user saves and handles as sensitive data.
 - **Hosting:** GitHub Pages, or a local static server for offline use.
 

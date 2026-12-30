@@ -26,6 +26,36 @@ export function elementName(t, el) {
   return elementTypes[el.type];
 }
 
+// What is on a sheet, by kind and in the order it is read.
+const kindGroups = [
+  ['Map', ['map', 'legend', 'sources']],
+  ['Text', ['text']],
+  ['Images', ['image']],
+  ['Lines and boxes', ['line', 'box']],
+];
+export function contents(t) {
+  const inOrder = [...t.elements].sort((a, b) => a.y - b.y || a.x - b.x);
+  return kindGroups
+    .map(([name, types]) => [name, types.flatMap((type) => inOrder.filter((e) => e.type === type))])
+    .filter(([, list]) => list.length);
+}
+// Lines and boxes have no words of their own, so say where they are.
+export function elementPlace(el) {
+  const short = (v) => Math.round(v * 10) / 10;
+  if (el.type === 'box') return `${short(el.w)} × ${short(el.h)} in`;
+  if (el.type !== 'line') return '';
+  return el.w >= el.h ? `${short(el.y)} in from top` : `${short(el.x)} in from left`;
+}
+// The next element in front (1) or behind (-1) that this one touches.
+export function nextOver(t, el, by) {
+  const list = t.elements;
+  for (let i = list.indexOf(el) + by; list[i]; i += by) {
+    const e = list[i];
+    if (e.x <= el.x + el.w && el.x <= e.x + e.w && e.y <= el.y + el.h && el.y <= e.y + e.h) return i;
+  }
+  return -1;
+}
+
 // What sits on a filled box, which moves along with it.
 export function ridersOf(t, box) {
   if (box.type !== 'box' || !box.fill) return [];
@@ -58,23 +88,32 @@ export function snapTo(box, others, [width, height], near, sides = [[0, 0.5, 1],
 }
 
 export function layoutEditor(app) {
-  const { $, esc, icon, btn, action, options, dialog, modal, notify, changed, stage } = app;
-  const handles = $('#handles');
+  const { $, esc, icon, action, options, dialog, notify, changed, stage } = app;
+  const handles = $('#handles'),
+    writer = $('#writer'),
+    side = $('#props');
   // Wording that names a field which does not exist yet. It is kept until it does.
   const waiting = new Map();
   const waitKey = (el) => T().id + ':' + el.id;
   const waitText = (t, text) => {
     const names = unknownNames(t, text);
     return names.length
-      ? `There is no text field with the key ${names.map((k) => `{{${k}}}`).join(' or ')} yet. Add it on the Template tab and this wording goes on the sheet.`
+      ? `There is no text field with the key ${names.map((k) => `{{${k}}}`).join(' or ')} yet. Add it under Fields and this wording goes on the sheet.`
       : '';
   };
   let guides = [],
     // The figure that the editor was opened from.
-    from = null;
+    from = null,
+    // The text element being written on the sheet.
+    writing = null,
+    // Where its caret was when it closed.
+    caret = null,
+    settingsOf = '';
 
   const T = () => app.p.templates.find((t) => 'template:' + t.id === app.place);
   const chosen = () => (app.view?.kind === 'element' ? T()?.elements.find((e) => e.id === app.view.id) : null);
+  const field = () => (app.view?.kind === 'field' ? T()?.fields.find((f) => f.key === app.view.id) : null);
+  const uses = (e, key) => e.field === key || (e.type === 'text' && tokens(e.text).includes(key));
   const narrow = () => innerWidth < 900;
   const boxOf = (e) => [e.x, e.y, e.w, e.h];
 
@@ -94,22 +133,25 @@ export function layoutEditor(app) {
   const pct = (v, of) => (v / of) * 100 + '%';
   function drawBoxes() {
     const t = T(),
-      on = chosen();
+      on = chosen(),
+      key = field()?.key;
     const [W, H] = t.sheet;
     const place = ([x, y, w, h]) => `left:${pct(x, W)};top:${pct(y, H)};width:${pct(w, W)};height:${pct(h, H)}`;
+    // On a small element the corners are enough, and more would cover it.
+    const inch = stage.scale() * stage.job.layout.upi;
     const grips = !on
       ? []
       : on.type === 'line'
         ? on.w >= on.h
           ? ['w', 'e']
           : ['n', 's']
-        : ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+        : ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].filter((g) => g.length > 1 || ('ns'.includes(g) ? on.w : on.h) * inch > 44);
     app.keepFocus(handles, () => {
       handles.innerHTML =
         t.elements
           .map(
-            (e) =>
-              `<button type="button" class="elBox ${e === on ? 'on' : ''}" data-el="${e.id}" tabindex="${e === on ? 0 : -1}" aria-pressed="${e === on}" aria-label="${esc(elementTypes[e.type] + ': ' + elementName(t, e))}" style="${place(boxOf(e))}"></button>`,
+            (e, i) =>
+              `<button type="button" class="elBox ${e === on ? 'on' : key && uses(e, key) ? 'uses' : ''}" data-el="${e.id}" tabindex="${(on ? e === on : !i) ? 0 : -1}" aria-pressed="${e === on}" aria-label="${esc(elementTypes[e.type] + ': ' + elementName(t, e))}" style="${place(boxOf(e))}"></button>`,
           )
           .join('') +
         grips
@@ -123,7 +165,59 @@ export function layoutEditor(app) {
           .map(([axis, at]) => `<i class="guide" style="${axis ? `top:${pct(at, H)};left:0;right:0` : `left:${pct(at, W)};top:0;bottom:0`}"></i>`)
           .join('');
     });
+    placeWriter();
   }
+
+  // Writing on the sheet, in the element itself
+  function placeWriter() {
+    const el = writing && !writer.hidden && T()?.elements.find((e) => e.id === writing);
+    if (!el || el !== chosen()) return stopWriting();
+    const inch = stage.scale() * stage.job.layout.upi,
+      [W, H] = T().sheet.map((v) => v * inch);
+    // Small elements get enough room to read what is typed.
+    const w = Math.min(W, Math.max(el.w * inch, 220));
+    const slack = { center: 0.5, right: 1 }[el.align] || 0;
+    Object.assign(writer.style, {
+      left: Math.max(0, Math.min(W - w, el.x * inch + (el.w * inch - w) * slack)) + 'px',
+      top: Math.min(H - 24, el.y * inch) + 'px',
+      width: w + 'px',
+      minHeight: el.h * inch + 'px',
+      font: `${el.bold ? 700 : 400} ${Math.max(12, (sizeOf(el) / 72) * inch)}px/1.2 "${T().font}", sans-serif`,
+      textAlign: el.align || 'left',
+    });
+  }
+  function write(all = false) {
+    const el = chosen();
+    if (el?.type !== 'text' || narrow()) return;
+    writing = el.id;
+    writer.textContent = el.text;
+    writer.value = waiting.get(waitKey(el)) ?? el.text;
+    writer.hidden = false;
+    placeWriter();
+    writer.focus({ preventScroll: true });
+    if (all) writer.select();
+    else writer.setSelectionRange(writer.value.length, writer.value.length);
+  }
+  function stopWriting() {
+    writing = null;
+    writer.hidden = true;
+  }
+  // Its change event has already kept the wording by now.
+  writer.addEventListener('blur', () => {
+    // Another window took the focus. It comes back here.
+    if (document.activeElement === writer) return;
+    caret = { id: writing, from: writer.selectionStart, to: writer.selectionEnd };
+    stopWriting();
+  });
+  side.addEventListener('focusin', (e) => e.target.dataset.prop === 'text' && (caret = null));
+  writer.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' && !(e.key === 'Enter' && (e.ctrlKey || e.metaKey))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = writing;
+    writer.blur();
+    handles.querySelector(`[data-el="${id}"]`)?.focus({ preventScroll: true });
+  });
 
   // Keep a change only if the template still works with it.
   function commit(label, key) {
@@ -151,11 +245,27 @@ export function layoutEditor(app) {
     });
   }
   function select(id, focus = false) {
-    if (id) app.show({ kind: 'element', id, from: 'template' }, focus);
+    if (id) app.show({ kind: 'element', id }, focus);
     else if (app.view) app.show(null, false);
     drawBoxes();
+    app.panel.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
     if (id && !focus) handles.querySelector(`[data-el="${id}"]`)?.focus({ preventScroll: true });
   }
+  // The desk around the sheet is a place to let go of what is selected.
+  $('#stage').addEventListener('pointerdown', (e) => {
+    if (!T() || e.target.id !== 'stage') return;
+    app.leaveField();
+    select(null);
+  });
+  handles.addEventListener('dblclick', () => T() && write());
+  // Pointing at a row shows where it is on the sheet.
+  const point = (e) => {
+    if (!T()) return;
+    const id = e.type === 'pointerover' && e.target.closest('[data-act^="elSelect:"]')?.dataset.act.slice(9);
+    for (const box of handles.querySelectorAll('.elBox')) box.classList.toggle('uses', box.dataset.el === id || !!(field() && uses(T().elements.find((x) => x.id === box.dataset.el), field().key)));
+  };
+  app.panel.addEventListener('pointerover', point);
+  app.panel.addEventListener('pointerleave', point);
   handles.addEventListener('pointerdown', (e) => {
     if (!T() || e.button) return;
     e.preventDefault();
@@ -241,6 +351,11 @@ export function layoutEditor(app) {
   handles.addEventListener('keydown', (e) => {
     if (!T()) return;
     const el = chosen();
+    if (e.key === 'Enter' && e.target.dataset.el) {
+      e.preventDefault();
+      if (el?.id === e.target.dataset.el) write();
+      else select(e.target.dataset.el);
+    }
     if (!el) return;
     const step = e.shiftKey ? 0.01 : 0.05;
     const by = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
@@ -266,30 +381,49 @@ export function layoutEditor(app) {
     }
   });
 
-  // Toolbar
+  // The bar over the sheet, and what can be added to it
+  const kinds = [['text', 'text'], ['field', 'field'], ['image', 'image'], ['box', 'box'], ['line', 'line'], '', ['map', 'map'], ['legend', 'layers'], ['sources', 'book']];
+  // A press on a button is lost if the button is replaced before it is let go.
+  const drawn = new Map();
+  function redrawBar(box, html) {
+    if (drawn.get(box) === html) return;
+    drawn.set(box, html);
+    app.keepFocus(box, () => (box.innerHTML = html));
+  }
   function toolbar() {
     const t = T();
-    $('#editorTools').hidden = !t;
+    $('#editorBar').hidden = !t;
+    $('#editorTools').hidden = !t || narrow();
     if (!t) return;
     const users = usersOf(app.p, t.id);
     const one = users.length > 1 && users.find((f) => f.id === from);
-    app.keepFocus($('#editorTools'), () => {
-      $('#editorTools').innerHTML = `<button type="button" class="outline" data-menu="addElement" aria-haspopup="menu" ${narrow() ? 'disabled' : ''}>${icon('plus')}Add${icon('down')}</button>
-        <p>${users.length ? `Changes ${esc(namesOf(users).toLowerCase())}` : 'No figure uses this template yet'}</p>
-        ${one ? `<button type="button" class="outline" data-act="onlyThis">Change only Figure ${esc(one.number)}</button>` : ''}
-        <button type="button" class="primary end" data-act="editorDone">Done</button>`;
-    });
+    redrawBar(
+      $('#editorBar'),
+      `<p>Editing <b>${esc(t.name)}</b></p>
+        <span>${users.length ? `Changes ${esc(namesOf(users).toLowerCase())}` : 'No figure uses this template yet'}</span>
+        ${one ? `<button type="button" class="inline" data-act="onlyThis">Change only Figure ${esc(one.number)}</button>` : ''}
+        <button type="button" class="outline" data-menu="template" aria-haspopup="menu">Template${icon('down')}</button>
+        <button type="button" class="primary" data-act="editorDone">Done</button>`,
+    );
+    redrawBar(
+      $('#editorTools'),
+      '<span>Add</span>' +
+        kinds
+          .map((kind) => {
+            if (!kind) return '<b></b>';
+            const [type, glyph] = kind;
+            const there = single.includes(type) && t.elements.some((e) => e.type === type);
+            return `<button type="button" data-act="${type === 'field' ? 'fieldEdit' : 'elAdd:' + type}" ${there ? 'disabled title="Already on the sheet"' : ''}>${icon(glyph)}${type === 'field' ? 'Field' : elementTypes[type]}</button>`;
+          })
+          .join(''),
+    );
   }
-  const menu = () => {
-    const t = T();
-    return Object.entries(elementTypes).map(([type, label]) => ({
-      id: 'elAdd:' + type,
-      label,
-      off: single.includes(type) && t.elements.some((e) => e.type === type),
-    }));
-  };
+  const menu = () => [
+    { id: 'saveTemplateFile:' + T().id, label: 'Save template file' },
+    { id: 'agentGuide:' + T().id, label: 'Copy for an agent' },
+  ];
 
-  // Sidebar
+  // Settings beside the sheet
   const select_ = (attr, label, choices, value) => `<label>${label}<select ${attr}>${options(choices, String(value))}</select></label>`;
   const number = (key, label, value, min, max) =>
     `<label>${label}<input type="number" data-prop="${key}" value="${value}" min="${min}" max="${max}" step="0.01" required></label>`;
@@ -304,7 +438,7 @@ export function layoutEditor(app) {
     const images = t.fields.filter((f) => f.type === 'image');
     switch (el.type) {
       case 'text':
-        return `<label>Text<textarea data-prop="text" rows="3" spellcheck="true" aria-describedby="textError">${esc(waiting.get(waitKey(el)) ?? el.text)}</textarea></label>
+        return `<label>Wording<textarea data-prop="text" rows="3" spellcheck="true" aria-describedby="textError">${esc(waiting.get(waitKey(el)) ?? el.text)}</textarea></label>
           <div class="fieldError" id="textError" role="alert">${esc(waitText(t, waiting.get(waitKey(el)) ?? ''))}</div>
           <label class="sr" for="insertField">Insert a field</label><select id="insertField" data-insert-field><option value="">Insert a field…</option>${options(
             { ...builtIns, ...Object.fromEntries(t.fields.filter((f) => f.type !== 'image').map((f) => [f.key, f.label])) },
@@ -344,43 +478,98 @@ export function layoutEditor(app) {
         return `${weight}${ink}`;
     }
   }
-  function elementPanel(t, el) {
-    const at = t.elements.indexOf(el);
+  function elementSettings(t, el) {
     const [W, H] = t.sheet;
     const flat = el.type === 'line';
-    return `${app.backTo('Template')}<h2 class="panelTitle" tabindex="-1">${elementTypes[el.type]}</h2>
+    const shown = t.fields.filter((f) => uses(el, f.key));
+    return `${app.backTo('Sheet setup')}<h2 class="panelTitle" tabindex="-1">${elementTypes[el.type]}</h2>
       <div class="props">${props(t, el)}
+      ${shown.length ? `<p class="fine usesFields">Field${shown.length > 1 ? 's' : ''}: ${shown.map((f) => `<button type="button" class="inline" data-act="fieldEdit:${f.key}">${esc(f.label)}</button>`).join(' ')}</p>` : ''}
       <h3>Position in inches</h3>
       <div class="pair">${number('x', 'Left', el.x, 0, W)}${number('y', 'Top', el.y, 0, H)}</div>
       <div class="pair">${number('w', 'Width', el.w, flat ? 0 : least(el), W)}${number('h', 'Height', el.h, flat ? 0 : least(el), H)}</div></div>
-      <div class="pairButtons"><button type="button" class="outline" data-act="elOrder:1" ${at === t.elements.length - 1 ? 'disabled' : ''}>Bring forward</button>
-      <button type="button" class="outline" data-act="elOrder:-1" ${at === 0 ? 'disabled' : ''}>Send back</button></div>
+      <div class="pairButtons"><button type="button" class="outline" data-act="elOrder:1" ${nextOver(t, el, 1) < 0 ? 'disabled title="Nothing is in front of it"' : ''}>Bring forward</button>
+      <button type="button" class="outline" data-act="elOrder:-1" ${nextOver(t, el, -1) < 0 ? 'disabled title="Nothing is behind it"' : ''}>Send back</button></div>
       <div class="panelActions">${single.includes(el.type) ? '' : action('elCopy', 'Duplicate', 'plus')}${action('elDelete', 'Delete', 'x')}</div>`;
   }
-  function panel() {
-    const t = T();
-    if (narrow())
-      return `<div class="empty"><p>The layout editor needs a wider window. Make this one at least 900 pixels wide, or work on a computer.</p>${btn('data-act="editorDone"', 'Go back')}</div>`;
-    const el = chosen();
-    if (el) return elementPanel(t, el);
+  function fieldSettings(t, f) {
+    const used = t.elements.some((e) => uses(e, f.key));
+    const starting = `aria-describedby="todayHelp" data-fprop="default"`;
+    return `${app.backTo('Sheet setup')}<h2 class="panelTitle" tabindex="-1">${esc(f.label)}</h2>
+      <p class="fine">${{ line: 'Field, one line of text', paragraph: 'Field, a paragraph', image: 'Field, an image' }[f.type]}</p>
+      <div class="props"><label>Name<input data-fprop="label" value="${esc(f.label)}" required maxlength="60"></label>
+      ${select_('data-fprop="scope"', 'Value', fieldScopes, f.scope)}
+      <label>Help text<input data-fprop="help" value="${esc(f.help || '')}" maxlength="160"></label>
+      ${f.type === 'image' ? '' : `<label>Default text${f.type === 'line' ? `<input ${starting} value="${esc(f.default || '')}">` : `<textarea ${starting} rows="3">${esc(f.default || '')}</textarea>`}</label><p class="fine" id="todayHelp">Type {{today}} for the date a figure is made.</p>`}
+      <label class="check"><input type="checkbox" data-fprop="required" ${f.required ? 'checked' : ''}>Required before export</label></div>
+      <button type="button" class="outline wide add" data-act="fieldPlace:${f.key}">${icon('plus')}${used ? 'Place it again' : 'Place on the sheet'}</button>
+      <div class="panelActions">${action('fieldDelete:' + f.key, used ? 'Delete field and take it off the sheet' : 'Delete field', 'x')}</div>`;
+  }
+  function sheetSettings(t) {
     const paper = Object.entries(sheets).find(([, s]) => s[0] === t.sheet[0] && s[1] === t.sheet[1])?.[0] || 'custom';
-    return `<div class="props"><label>Template name<input data-tprop="name" value="${esc(t.name)}" maxlength="60" required></label>
+    return `<h2 class="panelTitle" tabindex="-1">Sheet setup</h2>
+      <div class="props"><label>Template name<input data-tprop="name" value="${esc(t.name)}" maxlength="60" required></label>
       ${select_('data-tprop="paper"', 'Paper', { ...Object.fromEntries(Object.keys(sheets).map((k) => [k, k])), custom: 'Other size' }, paper)}
       <div class="pair"><label>Width (in)<input type="number" data-tprop="width" value="${t.sheet[0]}" min="4" max="36" step="0.01" required></label>
       <label>Height (in)<input type="number" data-tprop="height" value="${t.sheet[1]}" min="4" max="36" step="0.01" required></label></div>
-      <div class="pair">${select_('data-tprop="font"', 'Font', Object.fromEntries(fonts.map((f) => [f, f])), t.font)}<label>Text color<input type="color" data-tprop="color" value="${t.color}"></label></div></div>
-      <hr><h3>Fields to fill in</h3>
-      ${t.fields.length ? `<ul class="groups">${t.fields.map((f) => `<li><button type="button" data-act="fieldEdit:${f.key}"><span>${esc(f.label)}<small>${fieldTypes[f.type]} · ${fieldScopes[f.scope]}${f.required ? ' · Required' : ''}</small></span>${icon('right')}</button></li>`).join('')}</ul>` : ''}
-      <button type="button" class="outline wide add" data-act="fieldEdit">${icon('plus')}Add field</button>
-      <hr><h3>On the sheet, front to back</h3>
-      <ul class="groups">${t.elements
+      ${select_('data-tprop="font"', 'Font', Object.fromEntries(fonts.map((f) => [f, f])), t.font)}
+      <label class="custom">Text color<input type="color" data-tprop="color" value="${t.color}"></label></div>
+      <p class="fine tip">Select something on the sheet to change it. Double-click text to write on it.</p>`;
+  }
+  function settings() {
+    const t = T();
+    side.hidden = narrow();
+    if (narrow()) return;
+    const el = chosen(),
+      f = field(),
+      key = [t.id, app.view?.kind, app.view?.id].join();
+    const top = key === settingsOf ? side.scrollTop : 0;
+    settingsOf = key;
+    side.innerHTML = el ? elementSettings(t, el) : f ? fieldSettings(t, f) : sheetSettings(t);
+    side.scrollTop = top;
+  }
+  // Sidebar
+  const row = (act, on, label, small) =>
+    `<li><button type="button" data-act="${act}" aria-current="${on}"><span>${esc(label)}${small ? `<small>${small}</small>` : ''}</span></button></li>`;
+  function panel() {
+    const t = T();
+    if (narrow())
+      return `<div class="empty"><p>The layout editor needs a wider window. Make this one at least 900 pixels wide, or work on a computer.</p></div>`;
+    if (app.tab === 'items') {
+      const el = chosen(),
+        f = field();
+      const glyph = (e) => (e.type === 'text' && tokens(e.text).length ? 'field' : e.type === 'line' ? (e.w >= e.h ? 'minus' : 'upright') : kinds.find(([type]) => type === e.type)[1]);
+      const name = (e) => (e.type === 'line' ? (e.w >= e.h ? 'Horizontal line' : 'Vertical line') : elementName(t, e));
+      return contents(t)
         .map(
-          (e) =>
-            `<li><button type="button" data-act="elSelect:${e.id}"><span>${esc(elementName(t, e))}${['text', 'image'].includes(e.type) ? `<small>${elementTypes[e.type]}</small>` : ''}</span>${icon('right')}</button></li>`,
+          ([title, list]) =>
+            `<h3>${title}</h3><ul class="groups sheetList">${list
+              .map(
+                (e) =>
+                  `<li><button type="button" data-act="elSelect:${e.id}" aria-current="${e === el || !!(f && uses(e, f.key))}">${icon(glyph(e))}<span>${esc(name(e))}</span><small>${elementPlace(e)}</small></button></li>`,
+              )
+              .join('')}</ul>`,
         )
-        .reverse()
-        .join('')}</ul>
-      <div class="panelActions">${action('saveTemplateFile:' + t.id, 'Save template file', 'save')}${action('agentGuide:' + t.id, 'Copy for an agent', 'doc')}</div>`;
+        .join('');
+    }
+    const f = field(),
+      el = chosen();
+    return `${
+      t.fields.length
+        ? `<ul class="groups">${t.fields
+            .map((x) =>
+              row(
+                'fieldEdit:' + x.key,
+                x === f || !!(el && uses(el, x.key)),
+                x.label,
+                `${fieldTypes[x.type]} · ${t.elements.some((e) => uses(e, x.key)) ? fieldScopes[x.scope] : 'Not on the sheet'}${x.required ? ' · Required' : ''}`,
+              ),
+            )
+            .join('')}</ul>`
+        : '<p class="fine">A field is a blank to fill in for each figure, such as a client or a permit number.</p>'
+    }
+      <button type="button" class="outline wide add" data-act="fieldEdit">${icon('plus')}Add field</button>
+      <p class="fine tip">Every template can also use the figure title, figure number, project name and location.</p>`;
   }
 
   // Fields
@@ -392,48 +581,35 @@ export function layoutEditor(app) {
     for (let n = 2; Object.hasOwn(builtIns, key) || key === 'today' || t.fields.some((f) => f.key === key) || keyTaken(app.p, key, type); n++) key = base + n;
     return key;
   };
+  const placeField = (t, f) => {
+    const [W, H] = t.sheet;
+    const size = f.type === 'image' ? [2, 1.5] : [3, f.type === 'paragraph' ? 0.8 : 0.35];
+    return add(
+      f.type === 'image' ? { type: 'image', field: f.key } : { type: 'text', text: `{{${f.key}}}`, ...(f.type === 'paragraph' && { valign: 'top' }) },
+      [round((W - size[0]) / 2), round((H - size[1]) / 2), ...size],
+    );
+  };
+  function openField(key, focus) {
+    app.show({ kind: 'field', id: key }, focus);
+    drawBoxes();
+  }
+  // The rest of a new field's settings open beside the sheet.
   function fieldEdit(key) {
-    const t = T(),
-      f = t.fields.find((x) => x.key === key);
-    const used = f && t.elements.some((e) => e.field === key || (e.type === 'text' && tokens(e.text).includes(key)));
+    if (key) return openField(key, app.byKeyboard);
+    const t = T();
     dialog(
-      f ? 'Edit field' : 'Add field',
-      `<label>Name<input name="label" value="${esc(f?.label || '')}" required maxlength="60"></label>
-      <div class="pair">${f ? `<label>Type<select disabled>${options(fieldTypes, f.type)}</select></label>` : `<label>Type<select name="type">${options(fieldTypes, 'line')}</select></label>`}
-      <label>Value<select name="scope">${options(fieldScopes, f?.scope || 'figure')}</select></label></div>
-      <label>Help text<input name="help" value="${esc(f?.help || '')}" maxlength="160"></label>
-      ${f?.type === 'image' ? '' : `<label>Default text${f?.type === 'line' ? `<input name="default" value="${esc(f.default || '')}" aria-describedby="todayHelp">` : `<textarea name="default" rows="2" aria-describedby="todayHelp">${esc(f?.default || '')}</textarea>`}</label><p class="fine" id="todayHelp">Type {{today}} for the date a figure is made.</p>`}
-      <label class="check"><input type="checkbox" name="required" ${f?.required ? 'checked' : ''}>Required before export</label>
-      ${f ? '' : '<label class="check"><input type="checkbox" name="place" checked>Place it on the sheet</label>'}
-      ${f ? action('fieldDelete:' + key, used ? 'Delete field and take it off the sheet' : 'Delete field', 'x') : ''}`,
+      'Add field',
+      `<label>Name<input name="label" required maxlength="60"></label>
+      <div class="pair"><label>Type<select name="type">${options(fieldTypes, 'line')}</select></label>
+      <label>Value<select name="scope">${options(fieldScopes, 'figure')}</select></label></div>
+      <label class="check"><input type="checkbox" name="place" checked>Place it on the sheet</label>`,
       (d) => {
         const label = d.label.trim();
         if (!label) throw Error('Enter a name.');
-        const type = f?.type || d.type,
-          was = { ...t };
-        const text = (d.default || '').replace(/\r\n?/g, '\n');
-        const starting = type === 'line' ? text.replace(/\s*\n\s*/g, ' ').trim() : text;
-        const next = {
-          key: key || keyFrom(label, t, type),
-          label,
-          type,
-          scope: d.scope,
-          ...(d.help.trim() && { help: d.help.trim() }),
-          ...(type !== 'image' && starting && { default: starting }),
-          ...(d.required && { required: true }),
-        };
-        if (f) t.fields = t.fields.map((x) => (x === f ? next : x));
-        else t.fields = [...t.fields, next];
-        if (d.place) {
-          const [W, H] = t.sheet;
-          const size = type === 'image' ? [2, 1.5] : [3, type === 'paragraph' ? 0.8 : 0.35];
-          add(
-            type === 'image'
-              ? { type, field: next.key }
-              : { type: 'text', text: `{{${next.key}}}`, ...(type === 'paragraph' && { valign: 'top' }) },
-            [round((W - size[0]) / 2), round((H - size[1]) / 2), ...size],
-          );
-        }
+        const was = { ...t };
+        const f = { key: keyFrom(label, t, d.type), label, type: d.type, scope: d.scope };
+        t.fields = [...t.fields, f];
+        if (d.place) placeField(t, f);
         moveScopes(app.p, was, t);
         for (const e of t.elements) {
           const text = waiting.get(waitKey(e));
@@ -441,10 +617,33 @@ export function layoutEditor(app) {
           e.text = text;
           waiting.delete(waitKey(e));
         }
-        if (commit(f ? 'edit field' : 'add field')) app.render();
+        if (!commit('add field')) return;
+        app.show({ kind: 'field', id: f.key }, false);
+        app.render();
       },
-      f ? 'Apply' : 'Add field',
+      'Add field',
     );
+  }
+  function setField(target, final) {
+    const t = T(),
+      f = field(),
+      { fprop } = target.dataset;
+    if (!f) return;
+    let value = target.type === 'checkbox' ? target.checked : target.value.replace(/\r\n?/g, '\n');
+    if (fprop === 'label' || fprop === 'help') value = value.trim();
+    if (fprop === 'label' && !value) {
+      if (final) {
+        target.value = f.label;
+        notify('Enter a name.');
+      }
+      return;
+    }
+    const next = { ...f, [fprop]: value };
+    if (!value) delete next[fprop];
+    const was = { ...t };
+    t.fields = t.fields.map((x) => (x === f ? next : x));
+    if (fprop === 'scope') moveScopes(app.p, was, t);
+    commit('edit field', `field:${fprop}:${t.id}:${f.key}`);
   }
   function add(el, [x, y, w, h]) {
     const t = T();
@@ -454,12 +653,12 @@ export function layoutEditor(app) {
     t.elements.push(made);
     // A deleted element may have had this id.
     waiting.delete(waitKey(made));
-    app.show({ kind: 'element', id: made.id, from: 'template' }, false);
+    app.show({ kind: 'element', id: made.id }, false);
     return made;
   }
 
   const acts = {
-    elSelect: (id) => select(id, true),
+    elSelect: (id) => select(id, app.byKeyboard),
     elAdd(type) {
       const t = T(),
         [W, H] = t.sheet;
@@ -479,6 +678,7 @@ export function layoutEditor(app) {
       if (!commit('add ' + elementTypes[type].toLowerCase())) return;
       app.render();
       handles.querySelector(`[data-el="${el.id}"]`)?.focus({ preventScroll: true });
+      if (type === 'text') write(true);
     },
     elCopy() {
       const t = T(),
@@ -498,9 +698,11 @@ export function layoutEditor(app) {
     },
     elOrder(by) {
       const t = T(),
-        i = t.elements.indexOf(chosen()),
-        j = i + Number(by);
-      [t.elements[i], t.elements[j]] = [t.elements[j], t.elements[i]];
+        el = chosen(),
+        to = nextOver(t, el, Number(by));
+      if (to < 0) return;
+      t.elements.splice(t.elements.indexOf(el), 1);
+      t.elements.splice(to, 0, el);
       commit('change order');
       app.render();
     },
@@ -516,6 +718,13 @@ export function layoutEditor(app) {
       app.render();
     },
     fieldEdit,
+    fieldPlace(key) {
+      const t = T();
+      const el = placeField(t, t.fields.find((f) => f.key === key));
+      if (!commit('place field')) return;
+      app.render();
+      select(el.id);
+    },
     fieldDelete(key) {
       const t = T();
       const f = t.fields.find((x) => x.key === key);
@@ -524,7 +733,6 @@ export function layoutEditor(app) {
         .filter((e) => e.field !== key)
         .map((e) => (e.type === 'text' && tokens(e.text).includes(key) ? { ...e, text: e.text.replaceAll(`{{${key}}}`, '').replace(/ {2,}/g, ' ').trim() } : e))
         .filter((e, i, list) => e.type !== 'text' || e.text || !tokens(t.elements.find((x) => x.id === e.id)?.text || '').includes(key));
-      modal.close();
       if (commit('delete field')) notify(`Deleted ${f.label}.`, true);
       app.render();
     },
@@ -611,10 +819,17 @@ export function layoutEditor(app) {
     toolbar,
     menu,
     panel,
-    valid: () => app.view?.kind !== 'element' || !!chosen(),
+    settings,
+    valid: () => !app.view || !!(chosen() || field()),
     // Another project uses the same ids for other things.
-    forget: () => waiting.clear(),
+    forget() {
+      waiting.clear();
+      stopWriting();
+      side.hidden = true;
+    },
     leave() {
+      stopWriting();
+      side.hidden = true;
       const t = T();
       const names = new Set((t?.elements || []).flatMap((e) => unknownNames(t, waiting.get(waitKey(e)) ?? '')));
       if (names.size)
@@ -629,11 +844,13 @@ export function layoutEditor(app) {
     // Text and colors follow along while they are edited.
     input(target) {
       if (!T() || !(target.dataset.prop || target.dataset.tprop)) return;
+      // The same wording is open beside the sheet.
+      if (target === writer) side.querySelector('[data-prop=text]').value = writer.value;
       const live = target.type === 'color' || target.matches('textarea') || target.dataset.tprop === 'name';
       if (!live) return;
       // A half-typed {{field}} is not a mistake yet.
       if (target.dataset.prop === 'text') {
-        const spot = app.panel.querySelector('#textError');
+        const spot = side.querySelector('#textError');
         if (hold(target)) return;
         spot?.replaceChildren();
       }
@@ -644,16 +861,26 @@ export function layoutEditor(app) {
     change(target) {
       if (!T()) return;
       if (target.dataset.insertField !== undefined) {
-        const area = app.panel.querySelector('[data-prop=text]');
+        const area = side.querySelector('[data-prop=text]');
         if (!target.value) return;
+        // Text being written on the sheet has its own caret.
+        if (caret && caret.id === chosen()?.id) area.setSelectionRange(caret.from, caret.to);
+        caret = null;
         area.setRangeText(`{{${target.value}}}`, area.selectionStart, area.selectionEnd, 'end');
         if (!hold(area)) setProp(area, true);
         app.render();
-        return app.panel.querySelector('[data-prop=text]')?.focus();
+        return side.querySelector('[data-prop=text]')?.focus();
+      }
+      if (target.dataset.fprop) {
+        setField(target, true);
+        // The panel may redraw it now.
+        if (target.matches('input,textarea')) target.defaultValue = target.value;
+        app.redraw();
+        return app.later();
       }
       if (!(target.dataset.prop || target.dataset.tprop)) return;
       if (target.dataset.prop === 'text' && hold(target)) {
-        app.panel.querySelector('#textError').textContent = waitText(T(), target.value);
+        side.querySelector('#textError').textContent = waitText(T(), target.value);
         return;
       }
       setProp(target, true);

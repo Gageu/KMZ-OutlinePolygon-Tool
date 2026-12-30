@@ -168,7 +168,7 @@ const track = {
         [
           'deis',
           'Draft EIS and comments',
-          'Ask whether the agency will issue a draft EIS for comment. If so, record filing, circulation, comment periods, substantive comments and response locations. Use Comments to organize correspondence.',
+          'Ask whether the agency will issue a draft EIS for comment. If so, record filing, circulation, comment periods, substantive comments and response locations. Use More > Comment review to organize correspondence.',
         ],
         [
           'feis',

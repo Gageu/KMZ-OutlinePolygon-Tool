@@ -54,7 +54,8 @@ export function figureUI(app) {
   // Tabs
   function tabs() {
     const { p, place } = app;
-    const layout = place.startsWith('template:') && p.templates.find((t) => t.id === place.slice(9));
+    // The layout editor has a bar of its own in place of the tabs.
+    $('#places').hidden = place.startsWith('template:');
     const tab = (id, label, title, extra = '') =>
       `<button type="button" role="tab" id="place-${id.replace(':', '-')}" data-place="${id}" aria-selected="${id === place}" aria-controls="stage" tabindex="${id === place ? 0 : -1}" title="${esc(title)}">${label}${extra}</button>`;
     $('#placeTabs').innerHTML =
@@ -68,11 +69,9 @@ export function figureUI(app) {
             f.changed ? '<i class="mark" title="Its data changed"></i><span class="sr">, its data changed</span>' : '',
           ),
         )
-        .join('') +
-      // The layout being edited has a tab until it is closed.
-      (layout ? tab(place, `${icon('layout')}<span>${esc(layout.name)} layout</span>`, 'The layout of this template') : '');
+        .join('');
     const f = current();
-    $('#placeMenu').innerHTML = `<span>${f ? esc(figureName(f)) : layout ? esc(layout.name) + ' layout' : 'Map'}</span>${icon('down')}`;
+    $('#placeMenu').innerHTML = `<span>${f ? esc(figureName(f)) : 'Map'}</span>${icon('down')}`;
     overflow();
   }
   function overflow() {
@@ -99,14 +98,10 @@ export function figureUI(app) {
     $('#figureTools').hidden = !f;
     if (!f) return;
     const live = !!stage.job?.live;
-    const off = live && adjusting ? '' : 'disabled';
     const spots = live || stage.job?.content || stage.job?.t.elements.some((e) => e.field && stage.job.imageOf(e));
     app.keepFocus($('#figureTools'), () => {
       $('#figureTools').innerHTML = `
         ${live ? `<button type="button" class="outline toggle" data-act="adjust" aria-pressed="${adjusting}" title="${adjusting ? 'Hold the framing still' : 'Move or zoom the map in this figure'}">${icon('hand')}<span>Adjust view</span></button>
-        <button type="button" data-act="minus" title="Zoom out" aria-label="Zoom out" ${off}>${icon('minus')}</button>
-        <button type="button" data-act="plus" title="Zoom in" aria-label="Zoom in" ${off}>${icon('plus')}</button>
-        <button type="button" data-act="fit" title="Fit project" aria-label="Fit project" ${off}>${icon('fit')}</button>
         <b></b>` : ''}
         <button type="button" data-act="addNote:label" aria-pressed="${placing === 'label'}" ${spots ? '' : 'disabled'} title="Write on the figure">${icon('text')}<span>Label</span></button>
         <button type="button" data-act="addNote:callout" aria-pressed="${placing === 'callout'}" ${spots ? '' : 'disabled'} title="Point at something on the figure">${icon('callout')}<span>Callout</span></button>

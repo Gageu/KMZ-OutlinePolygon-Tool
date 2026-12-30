@@ -269,53 +269,17 @@ input[aria-invalid=true] {
 .mobileAttach {
   display: none;
 }
-@media (min-width: 781px) and (max-width: 1420px) {
-  header .brand {
-    width: auto;
-    min-width: 226px;
-  }
-  nav {
-    gap: 2px;
-  }
-  nav :is(button, a) {
-    padding-inline: 9px;
-  }
-}
-@media (min-width: 781px) and (max-width: 1180px) {
-  nav :is(button, a) {
-    padding-inline: 6px;
+@media (min-width: 781px) and (max-width: 900px) {
+  nav button {
+    padding-inline: 7px;
     font-size: 13px;
   }
-  header .brand {
-    min-width: 0;
-    padding-inline: 9px;
-  }
-  #privacy {
+  #save svg,
+  #export svg:first-child {
     display: none;
   }
 }
 @media (min-width: 781px) and (max-width: 1040px) {
-  header .brand img {
-    width: 28px;
-  }
-  header .brand {
-    gap: 5px;
-    font-size: 14px;
-  }
-  header .brand small {
-    font-size: 9px;
-  }
-  nav svg,
-  #export svg {
-    display: none;
-  }
-  header #export {
-    padding-inline: 10px;
-  }
-  nav :is(button, a) {
-    padding-inline: 4px;
-    font-size: 12px;
-  }
   .inner {
     padding-inline: 20px;
   }

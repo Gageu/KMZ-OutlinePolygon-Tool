@@ -186,17 +186,7 @@ nav {
   height: 100%;
   gap: 9px;
 }
-nav a {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  text-decoration: none;
-}
-nav a:hover {
-  background: var(--hover);
-  color: var(--green);
-}
-nav :is(button, a) {
+nav button {
   position: relative;
   height: 100%;
   border-radius: 0;
@@ -207,7 +197,10 @@ nav :is(button, a) {
 [aria-pressed='true'] {
   color: var(--green);
 }
-nav [aria-pressed='true']:after {
+nav .here {
+  color: var(--green);
+}
+nav :is([aria-pressed='true'], .here)::after {
   content: '';
   position: absolute;
   height: 3px;
@@ -327,20 +320,15 @@ article {
 .tools button {
   padding: 7px 8px;
   color: var(--tool-ink);
+  font-size: 13px;
 }
 .tools [aria-pressed='true'] {
   background: var(--pale);
   color: var(--green);
 }
-.tools b,
 footer span + span {
   border-left: 1px solid var(--line);
   padding-left: 12px;
-}
-.tools b {
-  height: 21px;
-  padding: 0;
-  margin: 0 8px;
 }
 #mapGuide {
   display: flex;
@@ -479,6 +467,9 @@ footer {
   border-radius: 6px;
   font-size: 13px;
   min-width: max-content;
+}
+#hint {
+  pointer-events: none;
 }
 #toast {
   position: fixed;
@@ -688,16 +679,8 @@ a {
   nav {
     gap: 0;
   }
-  nav :is(button, a) {
-    padding-inline: 9px;
-  }
-  #privacy span,
-  #save span {
-    display: none;
-  }
-  #privacy {
-    margin: 0;
-    padding: 5px;
+  nav button {
+    padding-inline: 12px;
   }
 }
 @media (max-width: 1060px) {
@@ -715,18 +698,11 @@ a {
   .actions {
     gap: 4px;
   }
-  nav svg,
-  #privacy {
-    display: none;
-  }
   .toolbar {
     padding-inline: 8px;
   }
   .tools {
     gap: 0;
-  }
-  .tools b {
-    margin-inline: 3px;
   }
 }
 @media (max-width: 780px) {
@@ -749,9 +725,9 @@ a {
     height: 42px;
     justify-content: space-between;
   }
-  nav :is(button, a) {
-    font-size: clamp(10px, 2.65vw, 13px);
-    padding-inline: 2px;
+  nav button {
+    font-size: 13.5px;
+    padding-inline: 6px;
     gap: 4px;
   }
   header .primary {

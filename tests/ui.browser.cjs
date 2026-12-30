@@ -271,7 +271,7 @@ test('figures keep their own view and layers, and follow the template they use',
   // Undo opens what it changed.
   await page.click('#placeTabs [data-place=map]');
   await page.click('#undo');
-  assert.match(await page.innerText('#placeTabs [aria-selected=true]'), /layout/);
+  assert.match(await page.innerText('#editorBar'), /Editing/);
 });
 
 test('failed previews block approval until retry and fresh verification, including page two', async (t) => {

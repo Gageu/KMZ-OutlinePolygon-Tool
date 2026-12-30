@@ -29,12 +29,11 @@
         <span>NEPA / SEPA<small>REVIEW TOOL</small></span>
       </button>
       <nav aria-label="Workspace">
-        <button data-page="map"><i data-i="map"></i>Map</button>
-        <button data-page="screen"><i data-i="scan"></i>Screening<span id="flags"></span></button>
-        <button data-page="workflow"><i data-i="checklist"></i>Review</button>
-        <button data-page="docs"><i data-i="doc"></i>Documents</button>
-        <a href="./comments/" target="_blank" rel="noopener"><i data-i="edit"></i>Comments</a>
-        <button data-page="resources"><i data-i="book"></i>Resources</button>
+        <button data-page="map">Figures</button>
+        <button data-page="screen">Screening<span id="flags"></span></button>
+        <button data-page="workflow">Review</button>
+        <button data-page="docs">Documents</button>
+        <button id="moreMenu" data-menu="more" aria-haspopup="menu">More<i data-i="down"></i></button>
       </nav>
       <div class="actions">
         <button class="startOnly" data-page="resources"><i data-i="book"></i>Resources</button>
@@ -75,22 +74,20 @@
           <button type="button" id="allPlaces" data-menu="places" aria-haspopup="menu" title="All figures" hidden><i data-i="down"></i></button>
           <button type="button" class="outline" data-act="newFigure"><i data-i="plus"></i>New figure</button>
         </div>
+        <div id="editorBar" hidden></div>
         <div class="toolbar">
           <div class="tools">
-            <button data-tool="pan" title="Pan map (drag to move, scroll to zoom, Shift-drag to zoom to an area)"><i data-i="hand"></i></button>
-            <button data-tool="point" title="Add site point"><i data-i="point"></i></button>
-            <button data-tool="measure" title="Measure distance"><i data-i="ruler"></i></button>
-            <button data-tool="group" title="Pick features on the map"><i data-i="lasso"></i></button>
-            <b></b>
-            <button id="minus" title="Zoom out"><i data-i="minus"></i></button>
-            <button id="plus" title="Zoom in"><i data-i="plus"></i></button>
-            <button id="fit" title="Fit project"><i data-i="fit"></i></button>
+            <button data-tool="pan" title="Pan map (drag to move, scroll to zoom, Shift-drag to zoom to an area)"><i data-i="hand"></i><span>Pan</span></button>
+            <button data-tool="point" title="Add site point"><i data-i="point"></i><span>Add point</span></button>
+            <button data-tool="measure" title="Measure distance"><i data-i="ruler"></i><span>Measure</span></button>
+            <button data-tool="group" title="Pick features on the map"><i data-i="lasso"></i><span>Pick features</span></button>
           </div>
           <div id="figureTools" hidden></div>
           <div id="editorTools" hidden></div>
         </div>
         <section id="groupBar" aria-label="Site groups" hidden></section>
         <section id="mapGuide" aria-label="Next step" hidden></section>
+        <div id="bench">
         <div id="stage" role="tabpanel" aria-label="Map or figure">
           <div id="paper">
             <canvas id="sheet"></canvas>
@@ -103,9 +100,17 @@
             <canvas id="over" aria-hidden="true"></canvas>
             <svg id="groupMark" aria-hidden="true" hidden></svg>
             <div id="handles"></div>
+            <textarea id="writer" data-prop="text" aria-label="Text on the sheet" spellcheck="true" hidden></textarea>
             <div id="placer" hidden></div>
+            <div id="zoom" role="group" aria-label="Zoom" hidden>
+              <button type="button" id="plus" title="Zoom in" aria-label="Zoom in"><i data-i="plus"></i></button>
+              <button type="button" id="minus" title="Zoom out" aria-label="Zoom out"><i data-i="minus"></i></button>
+              <button type="button" id="fit" title="Fit project" aria-label="Fit project"><i data-i="fit"></i></button>
+            </div>
           </div>
           <div id="hint" hidden></div>
+        </div>
+        <section id="props" aria-label="Settings" hidden></section>
         </div>
         <footer><span id="coords"></span><span id="projection">WGS 84</span><span id="status"></span></footer>
       </article>
