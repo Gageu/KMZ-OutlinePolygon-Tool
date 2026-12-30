@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byFolder, byKind, byName, fieldLabel, fieldOf, kindFields, kindsOf, screened, setFilter, skipped, validateFilter } from '../src/layerKinds.js';
+import { byFolder, byKind, byName, clearKindStyles, keepsField, fieldLabel, fieldOf, kindFields, kindsOf, kindStyles, screened, setFilter, setKindStyle, skipped, validateFilter, validateKindStyles } from '../src/layerKinds.js';
 import { drawnLayer, extentBeyond, trimZone } from '../src/layerTrim.js';
-import { assess, leftOut } from '../src/layers.js';
+import { assess, layerLook, layerSample, leftOut, looksOf } from '../src/layers.js';
 import { summary, screeningLog } from '../src/evidence.js';
 import { clearLayers, copyProject } from '../src/history.js';
 import { dataBehind, dataChanged } from '../src/figures.js';
+import { colorKinds } from '../src/symbols.js';
+import { styleId } from '../src/layerPanel.js';
 import { createProject, readProject } from '../src/project.js';
 import { legendEntries } from '../src/sheet.js';
 import { compile } from '../src/documents.js';
@@ -46,7 +48,7 @@ test('kinds come from the attribute that sorts features, not from record numbers
   const l = wetlands();
   assert.deepEqual(kindFields(l.features), ['WETLAND_TYPE']);
   assert.equal(fieldLabel('WETLAND_TYPE'), 'Wetland type');
-  assert.deepEqual(kindsOf(l).map((k) => [k.value, k.all]), [
+  assert.deepEqual(kindsOf(l).map((k) => [k.value, k.features.length]), [
     ['Freshwater Emergent Wetland', 2],
     ['Freshwater Forested/Shrub Wetland', 1],
     ['Riverine', 1],
@@ -160,6 +162,95 @@ test('a document does not say that everything was screened when it was not', () 
   assert.match(text(), /including hidden layers\. A map match/);
   setFilter(p.layers[0], { skip: true });
   assert.match(text(), /except the features that the results name as left out/);
+});
+
+test('a kind can have a look of its own, on the map and in the legend', () => {
+  const l = wetlands();
+  const p = project(l);
+  const legend = () => legendEntries(p, { layers: [l] }, { included: p.features, excluded: [], result: null }).map(([name, , look]) => [name, look.color, look.line]);
+  const plain = layerLook(l);
+  assert.deepEqual(legend(), [['NWI wetlands', plain.color, 'solid']]);
+  setKindStyle(l, 'Riverine', { color: '#347ccb' });
+  const look = looksOf(l);
+  assert.equal(look(river).color, '#347ccb');
+  assert.equal(look(river).fill, plain.fill);
+  // The canvas draws neighbors with the same look together, so it must be one object.
+  assert.equal(look(emergent), look(shrub));
+  assert.deepEqual(legend(), [
+    ['NWI wetlands', plain.color, 'solid'],
+    ['NWI wetlands: Riverine', '#347ccb', 'solid'],
+  ]);
+  // What a kind does not set follows the layer.
+  l.style = { line: 'dashed' };
+  assert.equal(looksOf(l)(river).line, 'dashed');
+  assert.match(layerSample(l), /#347ccb/);
+  // A kind that is hidden is not in the legend.
+  setFilter(l, { off: ['Riverine'] });
+  assert.deepEqual(legend(), [['NWI wetlands', plain.color, 'dashed']]);
+  assert.doesNotMatch(layerSample(l), /#347ccb/);
+  // Styles are not data, so they do not make a figure need another check.
+  setFilter(l, { off: undefined });
+  const before = dataBehind(p);
+  setKindStyle(l, 'Riverine', { color: '#df4e13' });
+  assert.equal(dataChanged({ view: [0, 0, 1, 1], show: { layers: ['l1'] } }, before, dataBehind(p)), false);
+  setKindStyle(l, 'Riverine', {});
+  assert.equal('kindStyles' in l, false);
+});
+
+test('styles wait while a layer is listed by another attribute, and are saved', () => {
+  const l = wetlands();
+  l.features = l.features.map((f, i) => ({ ...f, attributes: { ...f.attributes, STATUS: i % 2 ? 'Draft' : 'Final' } }));
+  setKindStyle(l, 'Riverine', { color: '#347ccb' });
+  setFilter(l, { by: 'STATUS' });
+  assert.equal(kindStyles(l).size, 0);
+  setKindStyle(l, 'Draft', { fill: 'dots' });
+  setFilter(l, { by: 'WETLAND_TYPE' });
+  assert.deepEqual([...kindStyles(l)], [['Riverine', { color: '#347ccb' }]]);
+  const saved = readProject(JSON.parse(JSON.stringify(project(l)))).layers[0];
+  assert.deepEqual(saved.kindStyles, l.kindStyles);
+  // Matching the layer again leaves the styles of the other attribute alone.
+  clearKindStyles(l);
+  assert.deepEqual(l.kindStyles, [{ by: 'STATUS', value: 'Draft', style: { fill: 'dots' } }]);
+  setFilter(l, { by: 'STATUS' });
+  clearKindStyles(l);
+  assert.equal('kindStyles' in l, false);
+  const one = { by: 'a', value: 'b', style: { color: '#347ccb' } };
+  validateKindStyles([one]);
+  for (const bad of [null, {}, [], [null], [{ ...one, value: 1 }], [{ ...one, style: undefined }], [{ ...one, style: { color: 'red' } }], [one, one]])
+    assert.throws(() => validateKindStyles(bad), /Invalid/);
+});
+
+test('kinds without a color of their own share a gray and a line in the legend', () => {
+  const l = wetlands();
+  l.features = Array.from({ length: 30 }, (_, i) => ({ ...emergent, attributes: { WETLAND_TYPE: 'Type ' + (i % 15) } }));
+  setKindStyle(l, 'Type 14', { color: '#347ccb' });
+  const styles = kindStyles(l);
+  for (const { value, style } of colorKinds(kindsOf(l).map(({ value }) => ({ value, style: styles.get(value) })))) setKindStyle(l, value, style);
+  const colors = [...kindStyles(l).values()].map((s) => s.color);
+  // No color stands for two named kinds.
+  assert.equal(new Set(colors).size, 13);
+  assert.equal(kindStyles(l).get('Type 14').color, '#347ccb');
+  const p = project(l);
+  const names = legendEntries(p, { layers: [l] }, { included: [], excluded: [], result: null }).map(([name]) => name);
+  assert.equal(names.length, 13);
+  assert.equal(names.at(-1), 'NWI wetlands: other kinds');
+});
+
+test('a style survives newer data that has only its kind, and any text can be a kind', () => {
+  const l = wetlands();
+  setKindStyle(l, 'Riverine', { fill: 'none' });
+  // One kind with another fill does not change the symbol of the layer.
+  l.features = [river, emergent];
+  assert.equal(layerSample(l), layerSample({ ...l, kindStyles: undefined }));
+  l.features = [river];
+  assert.deepEqual(kindFields(l.features), []);
+  assert.ok(keepsField(l));
+  assert.equal(looksOf(l)(river).fill, 'none');
+  l.features = [site(0, 0)];
+  assert.ok(!keepsField(l));
+  // Half of an emoji, and the same value under two attributes.
+  assert.ok(styleId(l, 'Oak \ud83d'));
+  assert.notEqual(styleId({ ...l, filter: { by: 'A' } }, 'Yes'), styleId({ ...l, filter: { by: 'B' } }, 'Yes'));
 });
 
 test('text too long to be a kind is not offered as one', () => {

@@ -4,8 +4,8 @@ export { services };
 import { csvData, gpxData, shapes } from './gis.js';
 import { decodeXml, extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
 import { LocalProjection, ringList } from './geo.js';
-import { lookOf } from './symbols.js';
-import { skipped } from './layerKinds.js';
+import { lookOf, mixedSample, sample } from './symbols.js';
+import { byKind, fieldOf, kindOf, kindStyles, skipped } from './layerKinds.js';
 import { SpatialIndex, buildPolyYSlabIndex, pointInPolyFast, pointInPolygon } from './geometry.js';
 
 export const colors = {
@@ -27,6 +27,21 @@ const serviceColors = { proposed: '#b5487f' };
 export const originalColor = (l) => serviceColors[l.service] || colors[l.kind];
 export const layerColor = (l) => l.color || originalColor(l);
 export const layerLook = (l) => lookOf('layer', { color: layerColor(l) }, l.style);
+// Gives the look of each feature. Features that look the same share one object.
+export function looksOf(l) {
+  const base = layerLook(l);
+  const styles = kindStyles(l);
+  if (!styles.size) return () => base;
+  const by = fieldOf(l);
+  const looks = new Map([...styles].map(([value, style]) => [value, { ...base, ...style }]));
+  return (f) => looks.get(kindOf(f, by)) || base;
+}
+// The symbol beside a layer's name. It shows several colors if the layer does.
+export function layerSample(l) {
+  const looks = [...new Set((l.kindStyles ? byKind(l).on : []).map(looksOf(l)))];
+  const colors = [...new Set(looks.map((look) => look.color))];
+  return colors.length > 1 ? mixedSample(colors) : sample(l.features.length ? symbolOf(l.features) : 'area', { ...layerLook(l), ...(colors[0] && { color: colors[0] }) });
+}
 // Which legend symbol describes a set of features.
 export function symbolOf(features) {
   const has = (...types) => features.some((f) => types.includes(f.type));

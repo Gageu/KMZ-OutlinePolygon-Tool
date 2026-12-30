@@ -5,6 +5,10 @@
 // kinds that are hidden. `skip`, set when hidden kinds are not screened either.
 // `within`, how far from the site the layer is drawn, in meters (see layerTrim.js).
 // Nothing is removed from the layer, so every choice can be taken back.
+//
+// A layer's `kindStyles` lists the kinds that do not look like the rest of the layer,
+// as `{ by, value, style }`. Those of another attribute wait until it is used again.
+import { checkStyle } from './symbols.js';
 
 // An attribute with more values than this names features and does not sort them.
 const mostKinds = 40;
@@ -79,6 +83,36 @@ export function setFilter(l, changes) {
   else delete l.filter;
 }
 
+// The styles in use, by kind. Each one replaces parts of the layer's own look.
+export function kindStyles(l) {
+  if (!l.kindStyles) return new Map();
+  const by = fieldOf(l);
+  return new Map(l.kindStyles.filter((s) => s.by === by).map((s) => [s.value, s.style]));
+}
+export function setKindStyle(l, value, style) {
+  const by = fieldOf(l);
+  const rest = (l.kindStyles || []).filter((s) => s.by !== by || s.value !== value);
+  if (style && Object.keys(style).length) rest.push({ by, value, style });
+  if (rest.length) l.kindStyles = rest;
+  else delete l.kindStyles;
+  // The styles belong to this attribute, so later data must not change which one is used.
+  setFilter(l, { by });
+}
+
+// Newer data can have too few or too many kinds to offer their attribute. Kinds with a
+// style keep it, as long as the data has it at all.
+export function keepsField(l) {
+  const { by } = l.filter || {};
+  return by === undefined || kindFields(l.features).includes(by) || (kindStyles(l).size > 0 && l.features.some((f) => kindOf(f, by)));
+}
+// Make every kind look like the layer again.
+export function clearKindStyles(l) {
+  const by = fieldOf(l);
+  const rest = (l.kindStyles || []).filter((s) => s.by !== by);
+  if (rest.length) l.kindStyles = rest;
+  else delete l.kindStyles;
+}
+
 const sorted = new WeakMap();
 // The features of the kinds that are on, and of those that are off. The lists stay
 // the same until the layer or its kinds change, so that others can compare them.
@@ -101,12 +135,12 @@ export function kindsOf(l, near = null) {
   const kinds = new Map();
   for (const f of l.features) {
     const value = kindOf(f, by);
-    if (!kinds.has(value)) kinds.set(value, { value, all: 0, count: 0, on: !l.filter?.off?.includes(value) });
+    if (!kinds.has(value)) kinds.set(value, { value, features: [], count: 0, on: !l.filter?.off?.includes(value) });
     const kind = kinds.get(value);
-    kind.all++;
+    kind.features.push(f);
     if (!near || near.has(f)) kind.count++;
   }
-  return [...kinds.values()].sort((a, b) => !a.value - !b.value || b.count - a.count || a.value.localeCompare(b.value));
+  return [...kinds.values()].sort((a, b) => !a.value - !b.value || b.count - a.count || a.value.localeCompare(b.value, undefined, { numeric: true }));
 }
 
 // The layer as screening uses it. Hiding a kind does not change this by itself.
@@ -135,6 +169,17 @@ export function validateFilter(filter) {
     !(within === undefined || (Number.isFinite(within) && within > 0 && within <= farthest))
   )
     throw Error('Invalid layer filter.');
+}
+export function validateKindStyles(list) {
+  if (list === undefined) return;
+  if (!Array.isArray(list) || !list.length) throw Error('Invalid layer styles.');
+  const seen = new Set();
+  for (const s of list) {
+    const key = s && JSON.stringify([s.by, s.value]);
+    if (!s || typeof s.by !== 'string' || typeof s.value !== 'string' || !s.style || seen.has(key)) throw Error('Invalid layer styles.');
+    seen.add(key);
+    checkStyle(s.style);
+  }
 }
 // The largest distance to trim to, 100 miles.
 export const farthest = 160934.4;

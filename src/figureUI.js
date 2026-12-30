@@ -27,7 +27,7 @@ import {
 } from './figures.js';
 import { agentGuide, problemText } from './guideText.js';
 import { decode, picture, readImage, readPhoto } from './images.js';
-import { layerLook, symbolOf } from './layers.js';
+import { symbolOf } from './layers.js';
 import { anchorAt, noteSize, placeNote } from './notes.js';
 import { areaLook, sample, siteLook } from './symbols.js';
 import { checkTemplate, freeName, parseTemplate, sheetName, starters, templateFile } from './templates.js';
@@ -211,7 +211,7 @@ export function figureUI(app) {
       ${line('outline', 'Review area', show.outline, sample('area', areaLook(p)))}
       <hr><h3>Reference layers</h3>
       ${p.layers
-        .map((l) => line('layer:' + l.id, l.name, show.layers.includes(l.id), sample(l.features.length ? symbolOf(l.features) : 'area', layerLook(l))))
+        .map((l) => line('layer:' + l.id, l.name, show.layers.includes(l.id), app.layerSwatch(l)))
         .reverse()
         .join('')}
       ${p.layers.length ? '' : '<p class="fine">None in this project yet.</p>'}

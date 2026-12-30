@@ -13,12 +13,25 @@ import { areaFill, dashes, drawMarker, inkOf, lookOf, markerRadius, markerReach,
 import { METERS_PER_FOOT, ringList } from './geo.js';
 import { featureAt } from './groups.js';
 import { pointInPolygon } from './geometry.js';
+import { joined, makePath, nowhere, outside, stretches, walk } from './paths.js';
 
 // Draw on the processor. A site can hold thousands of lines, which overloads a
 // weak graphics chip, and a graphics crash would erase the map.
 export const steady = { willReadFrequently: true };
-// Above this many features, draw at half sharpness while the map moves.
-const heavy = 1000;
+// Above this much work, draw at half sharpness while the map moves. Each line on
+// screen counts as one, and each feature as ten.
+const heavy = 10000;
+// Above this much work, keep the drawn layers and slide them along with the map.
+const busy = 1500;
+// How long to spend on the next picture of the layers in each frame, in milliseconds.
+const patience = 4;
+// The surroundings: how many times as wide as the map, and how sharp.
+const wide = { reach: 3, sharp: 0.5 };
+// The size of its tiles, in pixels. A tile is the least that is drawn at once, so the
+// more there is to draw, the smaller they are.
+const tileFor = (work) => Math.max(70, Math.min(180, 180 * Math.sqrt(20000 / work)));
+// How far a symbol or a wide line can reach past its place, in pixels.
+const margin = 24;
 const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
 
 // The farthest and closest zoom.
@@ -58,6 +71,9 @@ function niceRound(val) {
   if (frac < 7.5) return 5 * base;
   return 10 * base;
 }
+
+// Kinds of features in a layer can have looks of their own.
+const lookIn = (layer, f) => (f && layer.lookOf ? layer.lookOf(f) : layerLook(layer));
 
 export class MapCanvas {
   /**
@@ -128,7 +144,18 @@ export class MapCanvas {
 
     // Only the bundled sample is tiled.
     this.tileCache = new Map();
-    this._mercCache = new WeakMap();
+    this._paths = new WeakMap();
+    // How much the last frame had to draw, and how much of that was layers.
+    this.work = this.layerWork = 0;
+    // The layers as last drawn, on a canvas of their own. During a zoom there can also
+    // be an older picture under it, the next one, and a canvas to draw on.
+    this._kept = this._under = this._next = this._spare = null;
+    // The surroundings at half sharpness, for the edges when a zoom out begins.
+    this._wide = null;
+    // The view that a zoom will end with, and the way that the last one went.
+    this.zoomTo = null;
+    this._lastPx = 0;
+    this._outward = false;
     this._boundsCache = new WeakMap();
     this._fills = new Map();
     this._rafScheduled = false;
@@ -163,7 +190,10 @@ export class MapCanvas {
       this.savedImages?.clear();
     }
     Object.assign(this, opts);
-    if ('layers' in opts) this.hoverOver = [];
+    if ('layers' in opts) {
+      this.hoverOver = [];
+      this._kept = this._under = this._next = this._wide = null;
+    }
     if (this.hoverRing >= this.rings.length) this.hoverRing = -1;
     this._cursor();
     this.scheduleRender();
@@ -182,12 +212,12 @@ export class MapCanvas {
   }
   // Keep a large project smooth while it is dragged or zoomed.
   _glide() {
-    const drawn = [this.includedFeatures, this.excludedFeatures, ...(this.layers || []).map((l) => l.features)];
-    if (drawn.reduce((n, list) => n + list.length, 0) < heavy) return;
-    this.moving = true;
+    if (this.work < busy) return;
+    this.gliding = true;
+    this.moving ||= this.work >= heavy;
     clearTimeout(this._settle);
     this._settle = setTimeout(() => {
-      this.moving = false;
+      this.gliding = this.moving = false;
       this.scheduleRender();
     }, 180);
   }
@@ -216,12 +246,17 @@ export class MapCanvas {
   stop() {
     this._motion &&= () => false;
     this.zoomLeft = 0;
+    this.zoomTo = null;
   }
   // Zoom smoothly. Steps that arrive while the map still moves add up.
   glideZoom(factor, anchor = null) {
     if (reducedMotion?.matches) return this.zoomBy(factor, anchor);
     if (!this.zoomLeft) this.stop();
     this.zoomLeft = (this.zoomLeft || 0) + Math.log(factor);
+    const { centerX, centerY, worldPx } = this;
+    this._zoom(Math.exp(this.zoomLeft), anchor);
+    this.zoomTo = { centerX: this.centerX, centerY: this.centerY, worldPx: this.worldPx };
+    Object.assign(this, { centerX, centerY, worldPx });
     this._animate((ms) => {
       const done = Math.abs(this.zoomLeft) < 0.004;
       const part = done ? this.zoomLeft : this.zoomLeft * (1 - Math.exp(-ms / 60));
@@ -229,6 +264,7 @@ export class MapCanvas {
       this._zoom(Math.exp(part), anchor);
       // The closest and farthest zoom end it early.
       this.zoomLeft = done || this.worldPx === before ? 0 : this.zoomLeft - part;
+      if (!this.zoomLeft) this.zoomTo = null;
       return !!this.zoomLeft;
     });
   }
@@ -383,6 +419,8 @@ export class MapCanvas {
     const dpr = this.moving && !this.exporting ? 1 : this.sharp;
     if (dpr !== this.dpr) this._sharpen(dpr);
 
+    this.work = 0;
+    this._window = this._windowOf(0, 0, w, h);
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
@@ -416,10 +454,7 @@ export class MapCanvas {
       ctx.drawImage(this.raster.image, a.x, a.y, b.x - a.x, b.y - a.y);
       this.missing = a.x > 0.1 || a.y > 0.1 || b.x < w - 0.1 || b.y < h - 0.1;
     } else this._drawTiles(ctx, w, h);
-    for (const layer of this.layers || []) {
-      if (!layer.visible) continue;
-      this._drawLayer(ctx, layer.features, this._styleOf(layerLook(layer)), layer.clip);
-    }
+    this._drawLayers(ctx);
     if (this.hoverOver.length && !this.exporting) this._drawHovered(ctx, this.hoverOver[0]);
     if (this.showConvexGhost)
       for (const ring of this.ghosts)
@@ -471,15 +506,242 @@ export class MapCanvas {
     this.callbacks.onRender?.(this);
   }
 
+  _drawLayers(ctx) {
+    // The kept picture can be of where a zoom will end. Only one of this view tells
+    // whether there is little enough here to draw directly.
+    const here = !this._kept || (!this.zoomTo && this._matches(this._kept, this));
+    if (this.still || this.exporting || (here && this.layerWork < busy)) {
+      const before = this.work;
+      this._paintLayers(ctx);
+      this.layerWork = this.work - before;
+      this._kept = this._under = this._next = this._spare = this._wide = null;
+      // Have a picture ready before the map moves.
+      if (this.layerWork >= busy && !this.exporting) this.scheduleRender();
+      return;
+    }
+    this._keepUp();
+    this.work += this.layerWork;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const spot = this._spotOf(this._kept);
+    const edges = this._share(this._kept) < 1 && this._edges();
+    if (edges) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.rect(...spot);
+      ctx.clip('evenodd');
+      ctx.drawImage(edges.canvas, ...this._spotOf(edges));
+      ctx.restore();
+    }
+    ctx.drawImage(this._kept.canvas, ...spot);
+    ctx.restore();
+  }
+  // What to show where the kept picture does not reach. Zooming in, that is the one
+  // before it. Zooming out, it is the surroundings, or the next picture once enough of
+  // its tiles are ready.
+  _edges() {
+    const shown = (pic) => this._share(pic) * (1 - pic.tiles.length / pic.count);
+    return [this._under, this._wide, this._next].filter(Boolean).reduce((best, pic) => (best && shown(best) >= shown(pic) ? best : pic), null);
+  }
+  _paintLayers(ctx) {
+    for (const layer of this.layers || []) if (layer.visible) this._drawLayer(ctx, this._runs(layer), layer.clip);
+  }
+  // Where a picture of the layers goes on the canvas, in whole pixels.
+  _spotOf({ canvas, centerX, centerY, worldPx, dpr }) {
+    const { width, height } = this.canvas;
+    const k = (this.worldPx * this.dpr) / (worldPx * dpr);
+    const [w, h] = [canvas.width * k, canvas.height * k];
+    const x = width / 2 + (centerX - this.centerX) * this.worldPx * this.dpr - w / 2;
+    const y = height / 2 + (centerY - this.centerY) * this.worldPx * this.dpr - h / 2;
+    const [left, top] = [Math.round(x), Math.round(y)];
+    return [left, top, Math.round(x + w) - left, Math.round(y + h) - top];
+  }
+
+  // Have a picture of the layers for this view. Panning slides the kept one. Zooming
+  // stretches it, while the next one is drawn a few tiles a frame for where the zoom
+  // will end. That keeps every frame short, however much the layers hold.
+  _keepUp() {
+    const { layers, sharp, cssWidth, cssHeight } = this;
+    const fits = (pic, dpr, reach) => pic?.layers === layers && pic.dpr === dpr && pic.cssWidth === cssWidth * reach && pic.cssHeight === cssHeight * reach;
+    const usable = (pic) => fits(pic, sharp, 1);
+    if (!fits(this._wide, wide.sharp, wide.reach)) this._wide = null;
+    if (!usable(this._next)) this._next = null;
+    if (!usable(this._under)) this._under = null;
+    const now = { centerX: this.centerX, centerY: this.centerY, worldPx: this.worldPx };
+    if (!usable(this._kept) || this._far(this._kept)) {
+      // Nothing on hand comes close to this view.
+      this._under = this._next = null;
+      this._kept = this._pictureOf(now, sharp, { spare: this._kept?.canvas, whole: true });
+      this._finish(this._kept);
+      this.layerWork = this._kept.work;
+      return this._lookAround();
+    }
+    // Up to half a pixel off is fine on the move. A map at rest is drawn exactly.
+    if (this._slide(this._kept) && !this.zoomTo && (this.gliding || this._matches(this._kept, now))) {
+      this._under = this._next = null;
+      return this._lookAround();
+    }
+    const goal = this._goal(now);
+    if (!this._next && goal && !this._matches(this._kept, goal)) {
+      this._next = this._pictureOf(goal, sharp, { spare: this._spare });
+      this._spare = null;
+    }
+    if (!this._next) return;
+    if (this._finish(this._next, patience)) {
+      // Of the two older pictures, the one that shows more stays for the edges.
+      const [more, less] = this._under && this._share(this._under) > this._share(this._kept) ? [this._under, this._kept] : [this._kept, this._under];
+      this._under = more;
+      this._spare = less?.canvas;
+      this._kept = this._next;
+      this.layerWork = this._kept.work;
+      this._next = null;
+      this._slide(this._kept);
+    }
+    // It is of no more use once the kept picture fills the map, or shows as much.
+    if (this._under && this._share(this._kept) >= this._share(this._under)) {
+      this._spare = this._under.canvas;
+      this._under = null;
+    }
+    // Go on until the picture is the one this view needs. A zoom under way draws each
+    // frame by itself.
+    if (this._next || !this._matches(this._kept, now)) {
+      if (!this._motion) this.scheduleRender();
+    } else this._lookAround();
+  }
+  // Draw the surroundings a little at a time while the map is still, unless those on
+  // hand reach far enough. Moving the map puts it off.
+  _lookAround() {
+    clearTimeout(this._idle);
+    const pic = this._wide;
+    if (pic) {
+      const k = pic.worldPx / this.worldPx;
+      const [x, y, w, h] = this._spotOf(pic);
+      const { width, height } = this.canvas;
+      const near = k < 1.5 && x < -width / 3 && y < -height / 3 && x + w > (width * 4) / 3 && y + h > (height * 4) / 3;
+      if (!near) this._wide = null;
+      else if (!pic.tiles.length) return;
+    }
+    const step = () => {
+      if (this.gliding || this._motion || !this._kept) return;
+      const { centerX, centerY, worldPx } = this;
+      this._wide ||= this._pictureOf({ centerX, centerY, worldPx }, wide.sharp, { reach: wide.reach, spare: pic?.canvas });
+      if (!this._finish(this._wide, patience)) this._idle = setTimeout(step, 12);
+    };
+    this._idle = setTimeout(step, 250);
+  }
+  // The view to draw next, or null while the kept picture will do. A pinch can end
+  // anywhere, so while it zooms out the next picture reaches past the edges.
+  _goal(now) {
+    if (now.worldPx !== this._lastPx) this._outward = now.worldPx < this._lastPx;
+    this._lastPx = now.worldPx;
+    if (this.zoomTo || !this.gliding) return this.zoomTo || now;
+    const k = this._kept.worldPx / now.worldPx;
+    if (this._outward && k > 0.8) return { ...now, worldPx: now.worldPx / 1.6 };
+    // A drag that follows a zoom can leave the kept picture at any scale.
+    return k < 0.75 / (this._outward ? 1.6 : 1) || this._share(this._kept) < 1 ? now : null;
+  }
+  // Whether a picture would show a view with nothing out of place.
+  _matches(pic, view) {
+    const k = pic.worldPx * pic.dpr;
+    const x = (pic.centerX - view.centerX) * k,
+      y = (pic.centerY - view.centerY) * k;
+    return Math.abs(view.worldPx / pic.worldPx - 1) * pic.canvas.width < 0.02 && Math.hypot(x, y) < 0.02;
+  }
+  // Whether a picture is too coarse for this view or shows too little of it.
+  _far(pic) {
+    return this.worldPx / pic.worldPx > 6 || this._share(pic) < 0.03;
+  }
+  // How much of the map a picture reaches, from 0 to 1.
+  _share(pic) {
+    const { width, height } = this.canvas;
+    const [x, y, w, h] = this._spotOf(pic);
+    const across = Math.min(width, x + w) - Math.max(0, x),
+      down = Math.min(height, y + h) - Math.max(0, y);
+    return (Math.max(0, across) * Math.max(0, down)) / (width * height);
+  }
+  // An empty picture for a view, `reach` times as large as the map, with the tiles it
+  // still needs. The outer ones come first, because nothing may be there yet.
+  _pictureOf(view, dpr, { spare, reach = 1, whole = false } = {}) {
+    const cssWidth = this.cssWidth * reach,
+      cssHeight = this.cssHeight * reach;
+    const canvas = spare || document.createElement('canvas');
+    [canvas.width, canvas.height] = [cssWidth * dpr, cssHeight * dpr];
+    const { width, height } = canvas;
+    const pic = { ...view, canvas, pen: canvas.getContext('2d', steady), dpr, cssWidth, cssHeight, layers: this.layers, work: 0, tiles: [] };
+    const size = whole ? Infinity : tileFor(this.layerWork) * dpr * Math.sqrt(reach);
+    const across = Math.max(1, Math.ceil(width / size)),
+      down = Math.max(1, Math.ceil(height / size));
+    const at = (i, n, all) => Math.round((i * all) / n);
+    for (let i = 0; i < across; i++)
+      for (let j = 0; j < down; j++) {
+        const [x, y] = [at(i, across, width), at(j, down, height)];
+        pic.tiles.push([x, y, at(i + 1, across, width) - x, at(j + 1, down, height) - y]);
+      }
+    const off = ([x, y, w, h]) => Math.max(Math.abs(x + w / 2 - width / 2) / width, Math.abs(y + h / 2 - height / 2) / height);
+    pic.tiles.sort((a, b) => off(a) - off(b));
+    pic.count = pic.tiles.length;
+    return pic;
+  }
+  // Draw tiles of a picture for about `ms` milliseconds. Says whether it is done.
+  _finish(pic, ms = Infinity) {
+    const until = performance.now() + ms;
+    while (pic.tiles.length) {
+      pic.work += this._paintPart(pic, pic.tiles.pop());
+      // The canvas puts work off until it has to show something. Reading from it makes
+      // the time count now.
+      if (pic.tiles.length) pic.pen.getImageData(0, 0, 1, 1);
+      if (performance.now() > until) break;
+    }
+    return !pic.tiles.length;
+  }
+  // Draw the layers in one rectangle of a picture. Says how much work it was.
+  _paintPart(pic, [left, top, w, h]) {
+    const { pen, dpr } = pic;
+    const { centerX, centerY, worldPx, cssWidth, cssHeight, work, _window } = this;
+    for (const key of ['centerX', 'centerY', 'worldPx', 'cssWidth', 'cssHeight']) this[key] = pic[key];
+    this._window = this._windowOf(left / dpr, top / dpr, (left + w) / dpr, (top + h) / dpr);
+    pen.save();
+    pen.beginPath();
+    pen.rect(left, top, w, h);
+    pen.clip();
+    pen.scale(dpr, dpr);
+    this._paintLayers(pen);
+    pen.restore();
+    const done = this.work - work;
+    Object.assign(this, { centerX, centerY, worldPx, cssWidth, cssHeight, work, _window });
+    return done;
+  }
+  // Slide a picture along with a pan, by whole pixels, and draw the strips that came
+  // into view. Says whether it could: a zoom needs a new picture.
+  _slide(pic) {
+    const { canvas, pen } = pic;
+    const { width, height } = canvas;
+    if (Math.abs(this.worldPx / pic.worldPx - 1) * width >= 0.02) return false;
+    const scale = pic.worldPx * pic.dpr;
+    const dx = Math.round((pic.centerX - this.centerX) * scale),
+      dy = Math.round((pic.centerY - this.centerY) * scale);
+    if (Math.abs(dx) >= width || Math.abs(dy) >= height) return false;
+    if (!dx && !dy) return true;
+    pen.globalCompositeOperation = 'copy';
+    pen.drawImage(canvas, dx, dy);
+    pen.globalCompositeOperation = 'source-over';
+    pic.centerX -= dx / scale;
+    pic.centerY -= dy / scale;
+    if (dx) this._paintPart(pic, [dx > 0 ? 0 : width + dx, 0, Math.abs(dx), height]);
+    if (dy) this._paintPart(pic, [Math.max(0, dx), dy > 0 ? 0 : height + dy, width - Math.abs(dx), Math.abs(dy)]);
+    return true;
+  }
+
   // Outline the layer feature under the mouse in its own color.
   _drawHovered(ctx, { f, layer }) {
-    const look = this._styleOf(layerLook(layer));
+    const look = this._styleOf(lookIn(layer, f));
     const lineWidth = look.lineWidth + 2;
     for (const line of [
       { stroke: '#fff', lineWidth: lineWidth + 4 },
       { stroke: look.stroke, lineWidth },
     ])
-      this._drawLayer(ctx, [{ ...f, points: [] }], line, layer.clip);
+      this._drawLayer(ctx, [{ features: [{ ...f, points: [] }], style: line }], layer.clip);
     for (const c of f.points) {
       if (!within(layer.clip, c)) continue;
       const { x, y } = this.toScreen(...c);
@@ -488,22 +750,46 @@ export class MapCanvas {
   }
   // Draw a layer, cut off at the rings of `clip`. The cut has no line of its own,
   // because the feature goes on past it. A marker is drawn whole or not at all.
-  _drawLayer(ctx, features, style, clip) {
-    if (!clip) return this._drawFeatures(ctx, features, style);
+  // `runs` are lists of features that share a style, in drawing order.
+  _drawLayer(ctx, runs, clip) {
+    if (!clip) return runs.forEach(({ features, style }) => this._drawFeatures(ctx, features, style));
     ctx.save();
     ctx.beginPath();
     for (const ring of clip) this._trace(ctx, ring, true);
     ctx.clip();
-    this._drawFeatures(ctx, features, { ...style, keep: () => false });
+    const whole = this._window;
+    this._window = this._inside(clip);
+    for (const { features, style } of runs) this._drawFeatures(ctx, features, { ...style, keep: () => false });
+    this._window = whole;
     ctx.restore();
-    this._drawFeatures(ctx, features, { ...style, pointsOnly: true, keep: (c) => within(clip, c) });
+    for (const { features, style } of runs)
+      this._drawFeatures(ctx, features, { ...style, pointsOnly: true, keep: (c) => within(clip, c) });
+  }
+  // Kinds of features can have looks of their own. The order of the layer stays, so
+  // that the feature on top is also the one found under the mouse.
+  _runs(layer) {
+    if (!layer.kindStyles) return [{ features: layer.features, style: this._styleOf(lookIn(layer)) }];
+    const styles = new Map();
+    const runs = [];
+    let last;
+    for (const f of layer.features) {
+      if (!this._inView(f)) continue;
+      const look = lookIn(layer, f);
+      if (look !== last) {
+        if (!styles.has(look)) styles.set(look, this._styleOf(look));
+        runs.push({ features: [], style: styles.get(look) });
+        last = look;
+      }
+      runs.at(-1).features.push(f);
+    }
+    return runs;
   }
   // What the drawing functions need for a look. Patterns are made once.
   _styleOf(look) {
     const key = [look.kind, look.color, look.fill].join();
     if (!this._fills.has(key)) {
       // Dragging through a color picker can make hundreds of these.
-      if (this._fills.size > 60) this._fills.clear();
+      if (this._fills.size > 300) this._fills.clear();
       this._fills.set(key, areaFill(this.ctx, look));
     }
     const lineWidth = strokeWidth(look);
@@ -782,37 +1068,87 @@ export class MapCanvas {
     ctx.fillRect(0, 0, w, h);
   }
 
-  _getMercCoords(coordArray) {
-    let cached = this._mercCache.get(coordArray);
-    if (cached && cached.length === coordArray.length * 2) {
-      return cached;
+  _pathOf(coords) {
+    let path = this._paths.get(coords);
+    if (path?.xy.length === coords.length * 2) return path;
+    const xy = new Float64Array(coords.length * 2);
+    for (let i = 0; i < coords.length; i++) {
+      xy[i * 2] = lonToMercX(coords[i][0]);
+      xy[i * 2 + 1] = latToMercY(coords[i][1]);
     }
-    const buf = new Float64Array(coordArray.length * 2);
-    for (let i = 0; i < coordArray.length; i++) {
-      buf[i * 2] = lonToMercX(coordArray[i][0]);
-      buf[i * 2 + 1] = latToMercY(coordArray[i][1]);
-    }
-    this._mercCache.set(coordArray, buf);
-    return buf;
+    path = makePath(xy);
+    this._paths.set(coords, path);
+    return path;
+  }
+  // The part of the world that can show in a rectangle of the screen. The margin is
+  // for symbols and line widths that reach in from outside.
+  _windowOf(left, top, right, bottom) {
+    const [k, ox, oy] = this._placing();
+    return [(left - margin - ox) / k, (top - margin - oy) / k, (right + margin - ox) / k, (bottom + margin - oy) / k];
+  }
+  // The window, no larger than the rings of `clip`.
+  _inside(clip) {
+    const [w, n, e, s] = clip.reduce((box, ring) => joined(box, this._pathOf(ring).box), nowhere());
+    const pad = margin / this.worldPx;
+    const [a, b, c, d] = this._window;
+    return [Math.max(a, w - pad), Math.max(b, n - pad), Math.min(c, e + pad), Math.min(d, s + pad)];
+  }
+  // How to get from the points of a path to the screen.
+  _placing() {
+    const k = this.worldPx;
+    return [k, this.cssWidth / 2 - this.centerX * k, this.cssHeight / 2 - this.centerY * k];
   }
 
-  // Add a path in screen space, skipping vertices too close to tell apart.
+  // Add a path in screen space, as far as it can show. Says whether any of it can.
   _trace(ctx, coords, close = false) {
-    const merc = this._getMercCoords(coords);
-    const wp = this.worldPx;
-    const ox = this.cssWidth / 2 - this.centerX * wp;
-    const oy = this.cssHeight / 2 - this.centerY * wp;
-    let px, py;
-    for (let i = 0; i < merc.length; i += 2) {
-      const sx = merc[i] * wp + ox;
-      const sy = merc[i + 1] * wp + oy;
-      if (i === 0) ctx.moveTo(sx, sy);
-      else if (i < merc.length - 2 && Math.abs(sx - px) + Math.abs(sy - py) < 0.35) continue;
-      else ctx.lineTo(sx, sy);
-      px = sx;
-      py = sy;
-    }
+    const path = this._pathOf(coords);
+    if (outside(this._window, path.box)) return false;
+    const [k, ox, oy] = this._placing();
+    const ready = path.at(k);
+    ctx.moveTo(ready.points[0] * k + ox, ready.points[1] * k + oy);
+    walk(ready, this._window, (x, y) => {
+      this.work++;
+      ctx.lineTo(x * k + ox, y * k + oy);
+    });
     if (close) ctx.closePath();
+    return true;
+  }
+  // On a map that moves, patterns stay in place on the ground. They repeat every 10 pixels.
+  _fill(ctx, fill) {
+    if (!fill) return;
+    const [, ox, oy] = this._placing();
+    const [x, y] = this.still || typeof fill === 'string' ? [0, 0] : [ox % 10, oy % 10];
+    ctx.fillStyle = fill;
+    ctx.translate(x, y);
+    ctx.fill('evenodd');
+    ctx.translate(-x, -y);
+  }
+  // Draw the lines of a path that `_trace` has just added. Dashes go one visible
+  // stretch at a time. Each starts where the dashes would be if the whole line were
+  // drawn, so they stay in place on the map while it moves.
+  _stroke(ctx, lines, dash, close = false) {
+    if (!dash?.length) return ctx.stroke();
+    const [k, ox, oy] = this._placing();
+    const repeat = dash.reduce((a, b) => a + b, 0) * (dash.length % 2 ? 2 : 1);
+    for (const coords of lines) {
+      const path = this._pathOf(coords);
+      if (outside(this._window, path.box)) continue;
+      const ready = path.at(k);
+      const { points, last } = ready;
+      const to = (i) => ctx.lineTo(points[i * 2] * k + ox, points[i * 2 + 1] * k + oy);
+      const found = stretches(ready, this._window);
+      const open = close && (points[0] !== points[last * 2] || points[1] !== points[last * 2 + 1]);
+      // Few rings leave out their closing line. It is short to draw, so it always is.
+      if (open && found.at(-1)?.[1] !== last) found.push([last, last, ready.lengths[last]]);
+      for (const [from, end, before] of found) {
+        ctx.beginPath();
+        for (let i = from; i <= end; i++) to(i);
+        if (open && end === last) to(0);
+        ctx.lineDashOffset = (before * k) % repeat;
+        ctx.stroke();
+      }
+    }
+    ctx.lineDashOffset = 0;
   }
 
   // Each outline followed by its hollows.
@@ -823,49 +1159,28 @@ export class MapCanvas {
   _drawPolygonOutline(ctx, ringWgs84, style, holes = []) {
     ctx.save();
     ctx.beginPath();
-    for (const ring of [ringWgs84, ...holes]) this._trace(ctx, ring, true);
-    if (style.fill) {
-      ctx.fillStyle = style.fill;
-      ctx.fill('evenodd');
-    }
+    const rings = [ringWgs84, ...holes];
+    for (const ring of rings) this._trace(ctx, ring, true);
+    this._fill(ctx, style.fill);
     if (style.dash) ctx.setLineDash(style.dash);
     ctx.strokeStyle = style.stroke;
     ctx.lineWidth = style.lineWidth;
     ctx.lineJoin = 'round';
     // Dots are dashes with no length, which only round ends make visible.
     if (style.marker) ctx.lineCap = 'round';
-    ctx.stroke();
+    this._stroke(ctx, rings, style.dash, true);
     ctx.restore();
   }
 
   _featureBounds(f) {
     let box = this._boundsCache.get(f);
     if (box) return box;
-    box = [Infinity, Infinity, -Infinity, -Infinity];
-    for (const coords of [f.points, ...f.polylines]) {
-      const merc = this._getMercCoords(coords);
-      for (let i = 0; i < merc.length; i += 2) {
-        box[0] = Math.min(box[0], merc[i]);
-        box[1] = Math.min(box[1], merc[i + 1]);
-        box[2] = Math.max(box[2], merc[i]);
-        box[3] = Math.max(box[3], merc[i + 1]);
-      }
-    }
+    box = [f.points, ...f.polylines].reduce((all, coords) => joined(all, this._pathOf(coords).box), nowhere());
     this._boundsCache.set(f, box);
     return box;
   }
-  // Large reference layers often extend well past the sheet. Leave a margin
-  // for symbols and line widths that reach in from outside.
   _inView(f) {
-    const [west, north, east, south] = this._featureBounds(f);
-    const dx = (this.cssWidth / 2 + 24) / this.worldPx;
-    const dy = (this.cssHeight / 2 + 24) / this.worldPx;
-    return (
-      east >= this.centerX - dx &&
-      west <= this.centerX + dx &&
-      south >= this.centerY - dy &&
-      north <= this.centerY + dy
-    );
+    return !outside(this._window, this._featureBounds(f));
   }
 
   _drawFeatures(ctx, features, style) {
@@ -878,26 +1193,22 @@ export class MapCanvas {
 
     for (const f of features) {
       if (!this._inView(f)) continue;
+      this.work += 10;
       if (style.pointsOnly) {
         // The shapes are drawn already.
       } else if (f.type === 'polygon' || f.type === 'overlay') {
         for (const [idx, outer] of f.polylines.entries()) {
+          const rings = [outer, ...(f.holes?.[idx] || [])].filter((ring) => ring.length > 1);
           ctx.beginPath();
-          for (const ring of [outer, ...(f.holes?.[idx] || [])]) {
-            if (ring.length > 1) this._trace(ctx, ring, true);
-          }
-          if (style.fill) {
-            ctx.fillStyle = style.fill;
-            ctx.fill('evenodd');
-          }
-          ctx.stroke();
+          if (!rings.filter((ring) => this._trace(ctx, ring, true)).length) continue;
+          this._fill(ctx, style.fill);
+          this._stroke(ctx, rings, style.dash, true);
         }
       } else if (f.type === 'line') {
         for (const line of f.polylines) {
           if (line.length < 2) continue;
           ctx.beginPath();
-          this._trace(ctx, line);
-          ctx.stroke();
+          if (this._trace(ctx, line)) this._stroke(ctx, [line], style.dash);
         }
       }
 
@@ -992,7 +1303,7 @@ export class MapCanvas {
 
   // Hover counts vertices across all rings, so each ring starts at `first`.
   _drawVertices(ctx, ringWgs84, first = 0) {
-    const merc = this._getMercCoords(ringWgs84);
+    const { xy } = this._pathOf(ringWgs84);
     const wp = this.worldPx;
     const ox = this.cssWidth / 2 - this.centerX * wp;
     const oy = this.cssHeight / 2 - this.centerY * wp;
@@ -1004,8 +1315,8 @@ export class MapCanvas {
     const labelStep = n > 80 ? Math.ceil(n / 40) : 1;
 
     for (let i = 0; i < n; i++) {
-      const sx = merc[i * 2] * wp + ox;
-      const sy = merc[i * 2 + 1] * wp + oy;
+      const sx = xy[i * 2] * wp + ox;
+      const sy = xy[i * 2 + 1] * wp + oy;
       const isHovered = !this.exporting && first + i === this.hoveredVertexIdx;
       const radius = isHovered ? 6.5 : baseRadius;
 
@@ -1326,9 +1637,9 @@ export class MapCanvas {
     const found = [];
     for (const layer of [...(this.layers || [])].reverse()) {
       if (!layer.visible || !within(layer.clip, [lon, lat])) continue;
-      const reach = markerReach(layerLook(layer)) + (touch ? 10 : 3);
-      const pad = reach / this.worldPx;
       const f = layer.features.findLast((f) => {
+        const reach = markerReach(lookIn(layer, f)) + (touch ? 10 : 3);
+        const pad = reach / this.worldPx;
         const [west, north, east, south] = this._featureBounds(f);
         return mx >= west - pad && mx <= east + pad && my >= north - pad && my <= south + pad && featureAt(f, [lon, lat], scale, reach);
       });

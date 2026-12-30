@@ -458,6 +458,7 @@ aside {
 }
 .kindsHead select {
   width: auto;
+  min-width: 0;
   max-width: 100%;
   min-height: 30px;
   margin: 0 0 0 -5px;
@@ -465,6 +466,19 @@ aside {
   border-color: transparent;
   background-color: transparent;
   font-weight: 600;
+}
+.kindsHead .inline {
+  flex: none;
+  margin: 0 0 0 auto;
+}
+.custom + .fine:has(+ .styleLinks) {
+  margin-bottom: 0;
+}
+.styleLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 18px;
+  margin: 0 0 14px;
 }
 .kindsHead select:hover {
   border-color: var(--pick-edge);
@@ -477,7 +491,6 @@ aside {
 .kind .count {
   flex: none;
   margin-left: auto;
-  padding-left: 10px;
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -505,7 +518,30 @@ aside {
 .around input::-webkit-inner-spin-button {
   appearance: none;
 }
-.kind > span:not(.count) {
+.kind {
+  display: flex;
+  align-items: center;
+}
+.kind .check {
+  flex: 1;
+  min-width: 0;
+}
+.kind .mark {
+  flex: none;
+  min-height: 28px;
+  margin: 1px 0 1px 6px;
+  padding: 3px 1px;
+  border-color: var(--field-edge);
+  border-radius: 5px;
+  background: var(--white);
+}
+.kind .mark:hover {
+  border-color: var(--pick-edge-hover);
+}
+.kind.muted .swatch {
+  opacity: 0.4;
+}
+.kind .check > span:not(.count) {
   min-width: 0;
   overflow-wrap: anywhere;
 }

@@ -4,10 +4,11 @@
 import { credit as offlineCredit } from './cells.js';
 import { fill, mapSlot, sceneOf, valueOf, varsOf } from './figures.js';
 import { picture, placeImage } from './images.js';
+import { fieldOf, kindOf, kindStyles } from './layerKinds.js';
 import { layerLook, services, symbolOf } from './layers.js';
 import { drawnLayer } from './layerTrim.js';
 import { drawNotes } from './notes.js';
-import { areaFill, areaLook, dashes, drawMarker, siteLook, strokeWidth } from './symbols.js';
+import { areaFill, areaLook, dashes, drawMarker, otherColor, siteLook, strokeWidth } from './symbols.js';
 
 // Map symbols keep one size in these units. A letter page has 100 to the inch and
 // a larger one fewer, because it is read from farther away.
@@ -24,7 +25,32 @@ export function outlineEntries(p, ids) {
   return [
     ...(own.length < ids.length ? [['Review area', 'area', areaLook(p)]] : []),
     ...own.slice(0, 12).map((g) => [g.name, 'area', areaLook(p, g.id)]),
-    ...(own.length > 12 ? [['Other groups', 'area', { ...areaLook(p), color: '#748087' }]] : []),
+    ...(own.length > 12 ? [['Other groups', 'area', { ...areaLook(p), color: otherColor }]] : []),
+  ];
+}
+// One line for a layer, and one for each kind that looks different from it.
+function layerEntries(l, features) {
+  const styles = kindStyles(l);
+  const look = layerLook(l);
+  if (!styles.size) return [[l.name, symbolOf(features), look]];
+  const by = fieldOf(l);
+  const own = new Map();
+  const rest = [];
+  for (const f of features) {
+    const value = kindOf(f, by);
+    if (!styles.has(value)) rest.push(f);
+    else if (own.has(value)) own.get(value).push(f);
+    else own.set(value, [f]);
+  }
+  const kinds = [...own].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0], undefined, { numeric: true }));
+  // Kinds that share the gray for the rest also share a line.
+  const gray = ([value]) => Object.entries(styles.get(value)).join() === 'color,' + otherColor;
+  const shared = kinds.filter(gray).length > 1 ? kinds.filter(gray) : [];
+  const others = shared.flatMap(([, list]) => list);
+  return [
+    ...(rest.length ? [[l.name, symbolOf(rest), look]] : []),
+    ...kinds.filter((k) => !shared.includes(k)).map(([value, list]) => [`${l.name}: ${value || 'No value'}`, symbolOf(list), { ...look, ...styles.get(value) }]),
+    ...(others.length ? [[`${l.name}: other kinds`, symbolOf(others), { ...look, color: otherColor }]] : []),
   ];
 }
 // `data` holds what the boundary produced: included and excluded features, and result.
@@ -40,7 +66,8 @@ export function legendEntries(p, scene, { included, excluded, result }) {
   // The symbol is that of the features drawn. A layer whose filter leaves none is not on the map.
   for (const l of scene.layers) {
     const { features } = drawnLayer(l, p, included, result);
-    if (features.length || !l.features.length) entries.push([l.name, features.length ? symbolOf(features) : 'area', layerLook(l)]);
+    if (features.length) entries.push(...layerEntries(l, features));
+    else if (!l.features.length) entries.push([l.name, 'area', layerLook(l)]);
   }
   if (scene.excluded && excluded.length) entries.push(['Excluded features', 'excluded']);
   if (scene.ghost && result) entries.push(['Convex outline', 'ghost']);
@@ -217,8 +244,16 @@ function drawLegend(c, el, [left, top, width, height], job) {
     c.textAlign = 'left';
     c.textBaseline = 'middle';
     const room = colW / scale - 45;
-    if (c.measureText(name).width > room * 1.5) job.unfit.add('Legend');
-    c.fillText(name, 35, 1, Math.max(10, room));
+    const wide = c.measureText(name).width;
+    // A long name takes two smaller lines before it is squeezed, if they stay clear of the next row.
+    c.font = `400 12.5px "${t.font}", sans-serif`;
+    const lines = wide > room && gap / scale >= 28 ? wrap(c, name, room) : [];
+    if (lines.length === 2 && lines.every((line) => c.measureText(line).width <= room)) lines.forEach((line, n) => c.fillText(line, 35, n ? 7.5 : -5.5));
+    else {
+      c.font = `400 16px "${t.font}", sans-serif`;
+      if (wide > room * 1.5) job.unfit.add('Legend');
+      c.fillText(name, 35, 1, Math.max(10, room));
+    }
     c.restore();
   });
 }

@@ -5,6 +5,7 @@ import { MapCanvas } from './mapCanvas.js';
 import { legacy } from './cells.js';
 import { fitTo, mapSlot, mark, marks, sceneOf, templateOf } from './figures.js';
 import { groupName } from './groups.js';
+import { looksOf } from './layers.js';
 import { drawnLayer } from './layerTrim.js';
 import { picture } from './images.js';
 import { noteBoxes, outsideFrame } from './notes.js';
@@ -25,7 +26,7 @@ export function mapOptions(p, scene, result, included = []) {
     ringIds: parts.map((r) => r.id),
     outline: scene.outline,
     sites: scene.sites,
-    layers: scene.layers.map((l) => ({ ...drawnLayer(l, p, included, result), visible: true })),
+    layers: scene.layers.map((l) => ({ ...drawnLayer(l, p, included, result), lookOf: looksOf(l), visible: true })),
     rings: result?.rings || [],
     holes: result?.holes || [],
     ghosts: parts.map((r) => r.convexRingWgs84),
@@ -61,7 +62,7 @@ export function figureRenderer(getData) {
       t,
       p.values,
       ...['name', 'location', 'units', 'sample', 'siteStyle', 'areaStyle', 'groups'].map((k) => p[k]),
-      scene.layers.map((l) => [l.id, l.name, l.color, l.style, l.kind, l.service, l.source, l.filter, marks(l.features)]),
+      scene.layers.map((l) => [l.id, l.name, l.color, l.style, l.kind, l.service, l.source, l.filter, l.kindStyles, marks(l.features)]),
       f.image || !t ? '' : [marks(p.features), p.types, p.hidden, p.foldersOff, mark(result)],
       used.filter((id) => id && Object.hasOwn(p.images, id)).map((id) => mark(p.images[id])),
       mark(p.offline[scene.base]?.tiles),

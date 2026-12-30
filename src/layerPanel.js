@@ -1,13 +1,18 @@
 // The sidebar panel of one reference layer: how far from the site it is drawn, which
 // kinds of features it shows, and whether hidden kinds are still screened.
 import { formatDistance } from './geo.js';
-import { byKind, farthest, fieldLabel, fieldOf, kindFields, kindsOf, screened, setFilter } from './layerKinds.js';
-import { leftOut } from './layers.js';
+import { byKind, clearKindStyles, farthest, fieldLabel, fieldOf, kindFields, kindsOf, kindStyles, screened, setFilter } from './layerKinds.js';
+import { layerLook, leftOut, symbolOf } from './layers.js';
 import { drawnLayer, extentBeyond, inZone, trimZone } from './layerTrim.js';
+import { sample } from './symbols.js';
 
 const count = (n) => n.toLocaleString('en-US');
 // The unit that distances are typed in, and what a new trim starts with, in meters.
 const unitOf = (p) => (p.units === 'metric' ? { size: 1000, name: 'km', first: 2000 } : { size: 1609.344, name: 'mi', first: 1609.344 });
+
+// Names one kind of a layer for the style panel. A value can hold any character, and
+// two attributes can share one. JSON also takes the broken characters that a URL cannot.
+export const styleId = (l, value) => `kind:${l.id}:${encodeURIComponent(JSON.stringify([fieldOf(l), value]))}`;
 
 export function layerPanel(app) {
   const { esc, icon, options, action, map, changed, notify } = app;
@@ -50,17 +55,21 @@ export function layerPanel(app) {
     const zone = zoneOf(l);
     const kinds = kindsOf(l, zone.length ? inZone(l, zone) : null);
     const on = kinds.filter((k) => k.on).length;
+    const look = layerLook(l),
+      styles = kindStyles(l),
+      symbols = new Map(kinds.map((k) => [k.value, symbolOf(k.features)]));
     const names = Object.fromEntries([...new Set([by, ...kindFields(l.features)])].map((k) => [k, fieldLabel(k)]));
     const heading =
       Object.keys(names).length > 1
         ? `<select data-layer="by" aria-label="List kinds by">${options(names, by)}</select>`
         : `<span aria-hidden="true">${esc(names[by])}</span>`;
     return `<div class="kinds" role="group" aria-label="${esc(names[by])}">
-      <div class="kindsHead"><input type="checkbox" data-layer="all" aria-label="All kinds" ${on === kinds.length ? 'checked' : on ? 'class="mixed"' : ''}>${heading}</div>
+      <div class="kindsHead"><input type="checkbox" data-layer="all" aria-label="All kinds" ${on === kinds.length ? 'checked' : on ? 'class="mixed"' : ''}>${heading}${styles.size ? `<button type="button" class="inline" data-act="plainKinds:${l.id}" title="Make every kind look like the layer">Match layer</button>` : ''}</div>
       ${kinds
         .map(
           (k) =>
-            `<label class="check kind"><input type="checkbox" data-kind="${esc(k.value).replace(/\r/g, '&#13;')}" ${k.on ? 'checked' : ''}><span>${esc(k.value || 'No value')}</span><span class="count">${count(k.count)}<span class="sr"> ${k.count === 1 ? 'feature' : 'features'}</span></span></label>`,
+            `<div class="kind ${k.on ? '' : 'muted'}"><label class="check"><input type="checkbox" data-kind="${esc(k.value).replace(/\r/g, '&#13;')}" ${k.on ? 'checked' : ''}><span>${esc(k.value || 'No value')}</span><span class="count">${count(k.count)}<span class="sr"> ${k.count === 1 ? 'feature' : 'features'}</span></span></label>
+              <button type="button" class="mark" data-act="style:${styleId(l, k.value)}" title="Change color and style" aria-label="Color and style of ${esc(k.value || 'No value')}">${sample(symbols.get(k.value), { ...look, ...styles.get(k.value) })}</button></div>`,
         )
         .join('')}</div>`;
   }
@@ -145,6 +154,15 @@ export function layerPanel(app) {
       apply(l, { within: undefined, off: undefined, skip: undefined }, 'show whole layer');
       // The button goes away with the filter.
       setTimeout(() => document.activeElement === document.body && document.querySelector('#inspector .panelTitle')?.focus({ preventScroll: true }));
+    },
+    plainKinds(l) {
+      const n = kindStyles(l).size;
+      clearKindStyles(l);
+      changed('match kinds to the layer');
+      app.render();
+      // The button goes away with the styles.
+      if (document.activeElement === document.body) document.querySelector('#inspector .panelTitle')?.focus({ preventScroll: true });
+      notify(`${count(n)} ${n === 1 ? 'kind now matches' : 'kinds now match'} ${l.name}.`, true);
     },
     trimAll(l) {
       const { within } = l.filter;

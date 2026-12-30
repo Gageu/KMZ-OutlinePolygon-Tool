@@ -67,6 +67,15 @@ export const siteLook = (p) => lookOf('site', p.siteStyle);
 // A group can replace parts of the whole-site outline style with its own.
 export const areaLook = (p, id) => lookOf('area', p.areaStyle, p.groups?.find((g) => g.id === id)?.style);
 
+// What is left when the colors run out shares this one.
+export const otherColor = '#748087';
+// Give a color to each kind that has none. Repeating a color would make the map say
+// one kind is another, so the smaller kinds, which come last, share a gray.
+export function colorKinds(kinds) {
+  const free = groupColors.filter((c) => !kinds.some((k) => k.style?.color === c));
+  return kinds.map(({ value, style }) => ({ value, style: { ...style, color: style?.color || free.shift() || otherColor } }));
+}
+
 // Give a color to each group that has none, or take the colors away.
 export function colorGroups(groups, none = false) {
   const free = groupColors.filter((c) => !groups.some((g) => g.style?.color === c));
@@ -228,6 +237,12 @@ function fillSvg(fill, w, h) {
   return d;
 }
 // `symbol` is area, line, route or point, as in the legend.
+// A layer whose parts have colors of their own.
+export function mixedSample(colors) {
+  const bars = colors.slice(0, 4);
+  const w = 18 / bars.length;
+  return `<svg class="swatch" aria-hidden="true" width="24" height="18" viewBox="-12 -9 24 18">${bars.map((c, i) => `<rect x="${round(-9 + i * w)}" y="-6.5" width="${round(w)}" height="13" fill="${c}"/>`).join('')}</svg>`;
+}
 export function sample(symbol, look, extra = '') {
   const { color, fill, marker } = look;
   const width = Math.min(3.4, Math.max(0.9, strokeWidth(look) * 0.8));

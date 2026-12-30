@@ -15,8 +15,8 @@ import {
 } from './figures.js';
 import { figureUI } from './figureUI.js';
 import { sitePoints } from './sitePoints.js';
-import { layerPanel } from './layerPanel.js';
-import { kindFields, screened, setFilter, skipped } from './layerKinds.js';
+import { layerPanel, styleId } from './layerPanel.js';
+import { keepsField, kindsOf, kindStyles, screened, setFilter, setKindStyle, skipped } from './layerKinds.js';
 import { figureExport } from './figureExport.js';
 import { layoutEditor } from './layoutEditor.js';
 import { figureRenderer } from './renderer.js';
@@ -65,9 +65,10 @@ import {
   point,
   assess,
   layerLook,
+  layerSample,
   symbolOf,
 } from './layers.js';
-import { areaLook, choices, colorGroups, lookOf, palette, sample, siteLook } from './symbols.js';
+import { areaLook, choices, colorGroups, colorKinds, lookOf, palette, sample, siteLook } from './symbols.js';
 import { categories, mapSites, coverageWarning, covers, originOf, originsChecked } from './catalog.js';
 import { originHtml } from './origins.js';
 import { products } from './cells.js';
@@ -867,7 +868,7 @@ function mapGuide() {
   }[id];
   bar.innerHTML = `<p><strong>${title}</strong> ${text}</p><div class="actions">${actions}<button type="button" data-act="hideGuide" aria-label="Hide this tip">${icon('x')}</button></div>`;
 }
-const layerSwatch = (l) => sample(l.features.length ? symbolOf(l.features) : 'area', layerLook(l));
+const layerSwatch = layerSample;
 // The sidebar: two tabs, panels that take a tab's place, and the result below.
 const area = (m) => formatArea(m, p.units).primary;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
@@ -898,6 +899,8 @@ function goBack() {
   if (side() !== 'template') tab = was?.from || tab;
   view = was?.back || null;
   inspector();
+  // A panel inside another returns to the row it was opened from.
+  if (view && side() !== 'template') panel.scrollTop = scrolls[shownPanel] || 0;
   if (kindOf(place) === 'figure') figures.handles();
   else if (place !== 'map') editor.boxes();
   const back = {
@@ -1115,10 +1118,27 @@ function styled(id) {
       hidden: !p.outline && 'outline',
     };
   }
+  if (kind === 'kind') {
+    const l = p.layers.find((x) => x.id === arg);
+    const found = l && kindsOf(l).find((k) => styleId(l, k.value) === id);
+    if (!found) return null;
+    return {
+      name: found.value || 'No value',
+      part: l.name,
+      features: found.features,
+      base: layerLook(l),
+      own: kindStyles(l).get(found.value),
+      set: (style) => setKindStyle(l, found.value, style),
+      hidden: !l.visible && String(p.layers.indexOf(l)),
+      off: !found.on,
+    };
+  }
   const l = p.layers[arg];
   if (!l) return null;
   return {
     name: l.name,
+    kinds: kindsOf(l),
+    layer: l,
     features: l.features,
     base: layerLook({ kind: l.kind, service: l.service }),
     own: { ...(l.color && l.color !== originalColor(l) && { color: l.color }), ...l.style },
@@ -1144,17 +1164,25 @@ function styleView() {
       )
       .join('')}</div></fieldset>`;
   const custom = !Object.hasOwn(palette, look.color.toLowerCase());
-  const all = view.id === 'area' && p.groups.length;
-  const colored = all && p.groups.every((g) => g.style?.color);
-  return `${backTo()}${title(s.name)}<p class="groupFacts">Color and style</p>
+  const all = (view.id === 'area' && p.groups.length) || s.kinds?.length > 1;
+  const styles = s.kinds && kindStyles(s.layer);
+  const colored = all && (s.kinds ? s.kinds.every((k) => styles.get(k.value)?.color) : p.groups.every((g) => g.style?.color));
+  const [one, many] = s.kinds ? ['kind', 'Kinds'] : ['group', 'Groups'];
+  const link = (act, text) => `<button type="button" class="inline" data-act="${act}">${text}</button>`;
+  const together = [
+    !colored && link('groupColors', `Color each ${one}`),
+    s.kinds ? styles.size > 0 && link('plainKinds:' + s.layer.id, 'Match all to the layer') : colored && link('oneColor', 'Use one color for all'),
+  ].filter(Boolean);
+  return `${backTo()}${title(s.name)}<p class="groupFacts">Color and style${s.part ? ` in ${esc(s.part)}` : ''}</p>
+    ${s.off ? '<p class="fine">This kind is hidden on the map.</p>' : ''}
     ${s.hidden ? `<p class="fine">Hidden on the map. <button type="button" class="inline" data-act="toggle:${s.hidden}">Show it</button></p>` : ''}
     ${picks('color', 'Color', (c) => `<i style="background:${c}"></i>`, 'colors')}
     <label class="custom ${custom ? 'on' : ''}">Custom color<input type="color" data-look="color" value="${look.color}"></label>
-    ${all ? `<p class="fine">${colored ? 'Each group has its own color.' : 'Groups can have their own colors.'} <button type="button" class="inline" data-act="${colored ? 'oneColor' : 'groupColors'}">${colored ? 'Use one color for all' : 'Color each group'}</button></p>` : ''}
+    ${all ? `<p class="fine">${colored ? `Each ${one} has its own color.` : `${many} can have their own colors.`}</p><div class="styleLinks">${together.join('')}</div>` : ''}
     ${points ? picks('marker', 'Point shape', (marker) => sample('point', { ...look, marker, size: 'medium' })) + picks('size', 'Point size', null, 'words') : ''}
     ${lines ? picks('line', areas ? 'Outline' : 'Line', (line) => sample('line', { ...look, kind: 'site', line, weight: 'medium' })) + picks('weight', areas ? 'Outline width' : 'Line width', null, 'words') : ''}
     ${areas ? picks('fill', 'Fill', (fill) => sample('area', { ...look, fill, line: 'solid', weight: 'medium' })) : ''}
-    <button type="button" class="outline wide" data-act="plainStyle" ${s.own && Object.keys(s.own).length ? '' : 'disabled'}>${view.id.startsWith('group:') ? 'Match the whole site' : 'Reset to default'}</button>`;
+    <button type="button" class="outline wide" data-act="plainStyle" ${s.own && Object.keys(s.own).length ? '' : 'disabled'}>${view.id.startsWith('group:') ? 'Match the whole site' : s.part ? 'Match the layer' : 'Reset to default'}</button>`;
 }
 function setLook({ dataset, value }, done) {
   const key = dataset.look,
@@ -1163,8 +1191,8 @@ function setLook({ dataset, value }, done) {
   // Closing the color window reports its last color again.
   if (value.toLowerCase() !== { ...s.base, ...s.own }[key].toLowerCase()) {
     const { [key]: _, ...own } = s.own || {};
-    // A color picked for a group stays, even if it matches the site for now.
-    const keep = key === 'color' && view.id.startsWith('group:');
+    // A color picked for a group or a kind stays, even if it matches the rest for now.
+    const keep = key === 'color' && /^(group|kind):/.test(view.id);
     if (keep || value.toLowerCase() !== s.base[key].toLowerCase()) own[key] = value;
     s.set(own);
     changed('change map style', `style:${view.id}:${key}`);
@@ -2036,13 +2064,13 @@ async function replaceLayer(i) {
   if (!same)
     throw Error([`None of the shapefiles with features in this ZIP is named "${old.name}". It has ${found.layers.map((l) => l.name).join(', ') || 'none'}. Rename the layer to match one of them, or choose another file.`, ...found.warnings].join(' '));
   const kept = Object.fromEntries(
-    ['id', 'name', 'kind', 'visible', 'notes', 'color', 'style', 'clear', 'filter'].filter((k) => old[k] !== undefined).map((k) => [k, old[k]]),
+    ['id', 'name', 'kind', 'visible', 'notes', 'color', 'style', 'kindStyles', 'clear', 'filter'].filter((k) => old[k] !== undefined).map((k) => [k, old[k]]),
   );
   // Without a color of its own it keeps the one it had on the map.
   if (!old.color && old.service) kept.color = originalColor(old);
   p.layers[at] = { ...same, ...kept };
   // A file without the attribute that told kinds apart shows, and screens, everything.
-  if (kept.filter?.by && !kindFields(same.features).includes(kept.filter.by)) setFilter(p.layers[at], { by: undefined, off: undefined, skip: undefined });
+  if (!keepsField(p.layers[at])) setFilter(p.layers[at], { by: undefined, off: undefined, skip: undefined });
   changed('replace layer data');
   refresh();
   const limits = found.warnings.filter((w) => !/ has no features\./.test(w));
@@ -3006,10 +3034,16 @@ async function act(id) {
       break;
     case 'groupColors':
     case 'oneColor':
-      p.groups = colorGroups(p.groups, key === 'oneColor');
-      changed(key === 'oneColor' ? 'use one color for all groups' : 'give each group a color');
+      if (view.id === 'area') p.groups = colorGroups(p.groups, key === 'oneColor');
+      else {
+        const { layer, kinds } = styled(view.id);
+        const styles = kindStyles(layer);
+        for (const { value, style } of colorKinds(kinds.map(({ value }) => ({ value, style: styles.get(value) }))))
+          setKindStyle(layer, value, style);
+      }
+      changed(`${key === 'oneColor' ? 'use one color for all' : 'give a color to all'} ${view.id === 'area' ? 'groups' : 'kinds'}`);
       render();
-      panel.querySelector('[data-act=groupColors],[data-act=oneColor]')?.focus({ preventScroll: true });
+      panel.querySelector('.styleLinks button')?.focus({ preventScroll: true });
       break;
     case 'layer':
       editLayer(i);
@@ -3263,10 +3297,10 @@ async function act(id) {
       break;
     }
     case 'plus':
-      map.zoomBy(1.4);
+      map.glideZoom(1.4);
       break;
     case 'minus':
-      map.zoomBy(1 / 1.4);
+      map.glideZoom(1 / 1.4);
       break;
     case 'fit':
       if (place === 'map') fitMap();
