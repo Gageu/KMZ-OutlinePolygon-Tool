@@ -1,5 +1,6 @@
 import { parseKmlDocuments, parseKmlText } from './kmlParser.js';
-import { services, guessCategory } from './catalog.js';
+import { services, guessCategory, originOf, outlineOf, recordField, rectanglesOf } from './catalog.js';
+import { mergeLayers } from './cells.js';
 export { services };
 import { csvData, gpxData, shapes } from './gis.js';
 import { decodeXml, extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
@@ -411,12 +412,23 @@ function assessRing(ring, layers, radius, hollows = []) {
   });
 }
 
-export function queryURL(id, bounds, page) {
+// Cells that make one rectangle are asked for as that rectangle, others by their outline.
+function areaQuery(boxes) {
+  const rings = outlineOf(boxes);
+  if (rings.length === 1 && rings[0].length === 5) {
+    const [xs, ys] = [0, 1].map((k) => rings[0].map((c) => c[k]));
+    return {
+      geometry: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)].join(','),
+      geometryType: 'esriGeometryEnvelope',
+    };
+  }
+  return { geometry: JSON.stringify({ rings }), geometryType: 'esriGeometryPolygon' };
+}
+export function queryURL(id, boxes, page) {
   const [, url] = services[id];
   const params = new URLSearchParams({
     f: 'geojson',
-    geometry: bounds.join(','),
-    geometryType: 'esriGeometryEnvelope',
+    ...areaQuery(boxes),
     inSR: 4326,
     outSR: 4326,
     spatialRel: 'esriSpatialRelIntersects',
@@ -427,49 +439,98 @@ export function queryURL(id, bounds, page) {
   return url + '/query?' + params;
 }
 const truncated = (data) => !!(data?.exceededTransferLimit || data?.properties?.exceededTransferLimit);
-export async function requestLayer(id, bounds, signal) {
-  async function get(page) {
-    let response;
+// Features that were downloaded since the app was opened. A provider can number its
+// records anew, so an older copy does not tell which records to leave out.
+const fetched = new WeakSet();
+// Leave out the records on hand that reach into some boxes, as far as a web address has
+// room for them. A provider sends a feature in full to every cell that it touches.
+function onHand(id, boxes, have) {
+  const field = recordField(id);
+  const list = [];
+  let room = 1900 - queryURL(id, boxes, { orderByFields: field, resultOffset: 100000, where: `${field} NOT IN ()` }).length;
+  for (const f of have) {
+    const record = f.attributes?.[field];
+    if (!fetched.has(f) || !Number.isInteger(record)) continue;
+    const coords = [f.points, ...f.polylines].flat();
+    const reaches = ([w, s, e, n]) =>
+      coords.some(([x]) => x >= w) && coords.some(([x]) => x <= e) && coords.some(([, y]) => y >= s) && coords.some(([, y]) => y <= n);
+    if (!boxes.some(reaches)) continue;
+    // The comma takes three characters in an address.
+    room -= String(record).length + 3;
+    if (room < 0) break;
+    list.push(record);
+  }
+  return list.length ? { where: `${field} NOT IN (${list})` } : {};
+}
+// Download the features that touch some cells, in as few requests as the service allows.
+// `have` holds the features of the layer so far, `pages` keeps the answers so that
+// another try can go on from there, and `progress` gets the number of records received.
+export async function requestLayer(id, boxes, options = {}) {
+  const { signal, have = [], pages = new Map(), progress } = options;
+  // The answers so far stay good after one of these, so another try can go on.
+  const unfinished = (message) => Object.assign(Error(message), { unfinished: true });
+  async function get(area, page) {
+    const url = queryURL(id, area, page);
+    if (pages.has(url)) return pages.get(url);
+    let response, data;
     try {
-      response = await fetch(queryURL(id, bounds, page), {
-        signal,
-        referrerPolicy: 'no-referrer',
-        credentials: 'omit',
-      });
+      response = await fetch(url, { signal, referrerPolicy: 'no-referrer', credentials: 'omit' });
+      if (response.ok) data = await response.json();
     } catch (e) {
       if (signal?.aborted) throw e;
-      throw Error('This provider did not respond.');
+      throw unfinished('This provider did not respond. It may be busy or limiting downloads. Wait a few minutes, then download again.');
     }
-    if (!response.ok) throw Error('Map service unavailable. Try a local file.');
-    return response.json();
+    if (response.status === 429) throw unfinished('This provider is limiting downloads. Wait a few minutes, then download again.');
+    if (!response.ok) throw unfinished('Map service unavailable. Try again later or use a local file.');
+    if (data?.error) throw unfinished(data.error.message || 'The service returned an error.');
+    if (Array.isArray(data?.features)) pages.set(url, data);
+    return data;
   }
-  const data = await get();
-  return serviceLayer(id, bounds, truncated(data) ? await allPages(data, get) : data);
-}
-// A service sends a limited number of records at a time. Start again in record
-// order, because the first response has no fixed order to continue from.
-async function allPages(first, get) {
-  const orderByFields = Object.keys(first.features?.[0]?.properties || {}).find((k) =>
-    /^objectid(_\d+)?$/i.test(k),
-  );
-  if (!orderByFields) return first;
-  const features = [],
-    seen = new Set();
-  for (let i = 0; i < 20; i++) {
-    const data = await get({ orderByFields, resultOffset: features.length });
-    if (data?.error || !Array.isArray(data?.features)) return data;
-    for (const f of data.features) {
-      const record = f.properties?.[orderByFields];
-      if (seen.has(record)) throw Error('The records changed during the download. Try again.');
-      seen.add(record);
+  // Agencies can have a filter in front of their servers that turns away unusual
+  // questions, and that looks like no answer at all. They only get plain rectangles.
+  const { cloud } = originOf(id);
+  const parts = [];
+  try {
+    for (const area of cloud ? [boxes] : rectanglesOf(boxes)) {
+      const before = parts.reduce((n, l) => n + l.features.length, 0);
+      const data = await allPages(id, (page) => get(area, page), cloud ? onHand(id, area, have) : {}, 20 * area.length, (n) => progress?.(before + n));
+      parts.push(serviceLayer(id, area, data));
     }
-    features.push(...data.features);
-    if (!truncated(data)) return { ...data, features };
-    if (!data.features.length) return first;
+  } catch (e) {
+    // Something is wrong with the answers themselves, so another try starts over.
+    if (!e.unfinished && !signal?.aborted) pages.clear();
+    throw e;
   }
-  throw Error(`This cell has more than ${features.length} records. Use the provider’s GIS download.`);
+  const layer = parts.length > 1 ? mergeLayers(null, parts) : parts[0];
+  for (const f of layer.features) fetched.add(f);
+  return layer;
 }
-export function serviceLayer(id, bounds, data, filename = '') {
+// A service sends a limited number of records at a time. Each page starts with the last
+// record of the one before. If it does not, the provider has changed its records in the
+// meantime, and going on could skip one.
+async function allPages(id, get, except, most, progress) {
+  const orderByFields = recordField(id);
+  const features = [];
+  let last = null;
+  for (let i = 0; i < most; i++) {
+    const data = await get({ orderByFields, ...except, ...(i && { resultOffset: features.length - 1 }) });
+    if (!Array.isArray(data?.features)) return data;
+    const more = truncated(data);
+    if (!i && !more) return data;
+    const numbers = data.features.map((f) => f.properties?.[orderByFields]);
+    // Without numbers to go by, the rest cannot be asked for.
+    if (!i && !numbers.every(Number.isInteger)) return data;
+    if ((i && numbers[0] !== last) || numbers.some((n, k) => k && !(n > numbers[k - 1])))
+      throw Error('The records changed during the download. Download again.');
+    features.push(...data.features.slice(i ? 1 : 0));
+    if (!more) return { ...data, features };
+    if (data.features.length < 2) return data;
+    last = numbers.at(-1);
+    progress?.(features.length);
+  }
+  throw Error(`This area has more than ${features.length} records. Choose fewer cells or use the provider’s GIS download.`);
+}
+export function serviceLayer(id, boxes, data, filename = '') {
   const [name, url, kind, owner] = services[id];
   const limits = [];
   const features = geoFeatures(data, limits);
@@ -480,7 +541,7 @@ export function serviceLayer(id, bounds, data, filename = '') {
     kind,
     visible: true,
     features,
-    bounds,
+    cells: boxes,
     service: id,
     ...(limits.length && { limits }),
     ...(serviceColors[id] && { color: serviceColors[id] }),
@@ -488,7 +549,7 @@ export function serviceLayer(id, bounds, data, filename = '') {
       owner,
       url,
       filename ? filename + ' (saved response, verify date)' : new Date().toISOString().slice(0, 10) + ' UTC',
-      'extent ' + bounds.join(', '),
+      'extent ' + boxes.map((box) => box.join(', ')).join(' and '),
     ].join(' · '),
   };
 }

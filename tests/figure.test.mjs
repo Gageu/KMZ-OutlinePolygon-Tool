@@ -33,14 +33,14 @@ test('layer colors follow the category unless chosen, and survive saving and mer
     assert.throws(() => readProject(p), /layer color/);
   }
   const data = { type: 'FeatureCollection', features: [] };
-  const final = serviceLayer('habitat', publicBounds('Tacoma'), data);
-  const proposed = serviceLayer('proposed', publicBounds('Tacoma'), data);
+  const final = serviceLayer('habitat', [publicBounds('Tacoma')], data);
+  const proposed = serviceLayer('proposed', [publicBounds('Tacoma')], data);
   assert.notEqual(layerColor(final), layerColor(proposed));
   // The color of a dataset is its original look, not a choice.
   assert.equal(originalColor(proposed), layerColor(proposed));
   proposed.color = '#111111';
-  const more = serviceLayer('proposed', publicBounds('Olympia'), data);
-  assert.equal(layerColor(mergeLayers({ ...proposed, cells: [proposed.bounds] }, [more])), '#111111');
+  const more = serviceLayer('proposed', [publicBounds('Olympia')], data);
+  assert.equal(layerColor(mergeLayers(proposed, [more])), '#111111');
 });
 
 test('styles win over the category and the whole site, in that order', () => {
@@ -106,9 +106,9 @@ test('styles survive saving, undo and merging, and bad ones are refused', () => 
   assert.deepEqual([project.layers[0].style, project.groups[0].style], [{ fill: 'cross' }, { color: '#347ccb' }]);
 
   const data = { type: 'FeatureCollection', features: [] };
-  const first = { ...serviceLayer('habitat', publicBounds('Tacoma'), data), style: { fill: 'dots' } };
-  const more = serviceLayer('habitat', publicBounds('Olympia'), data);
-  assert.deepEqual(mergeLayers({ ...first, cells: [first.bounds] }, [more]).style, { fill: 'dots' });
+  const first = { ...serviceLayer('habitat', [publicBounds('Tacoma')], data), style: { fill: 'dots' } };
+  const more = serviceLayer('habitat', [publicBounds('Olympia')], data);
+  assert.deepEqual(mergeLayers(first, [more]).style, { fill: 'dots' });
 });
 
 test('coloring groups keeps chosen colors, and the legend names each styled group', () => {

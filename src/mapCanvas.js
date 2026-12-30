@@ -27,6 +27,8 @@ const busy = 1500;
 const patience = 4;
 // The surroundings: how many times as wide as the map, and how sharp.
 const wide = { reach: 3, sharp: 0.5 };
+// The bundled images of the sample, as [west, north, across, down] for each zoom.
+const sample = { 14: [2646, 5726, 4, 4], 15: [5292, 11452, 8, 6] };
 // The size of its tiles, in pixels. A tile is the least that is drawn at once, so the
 // more there is to draw, the smaller they are.
 const tileFor = (work) => Math.max(70, Math.min(180, 180 * Math.sqrt(20000 / work)));
@@ -1005,10 +1007,7 @@ export class MapCanvas {
   _loadSample() {
     // Always request the same static assets, even on a hosted copy. Never
     // encode a user-selected viewport in a tile request.
-    for (const [z, x, y, width, height] of [
-      [14, 2646, 5726, 4, 4],
-      [15, 5292, 11452, 8, 6],
-    ]) {
+    for (const [z, [x, y, width, height]] of Object.entries(sample)) {
       for (let col = x; col < x + width; col++)
         for (let row = y; row < y + height; row++) {
           const img = new Image();
@@ -1043,16 +1042,16 @@ export class MapCanvas {
     const yMin = Math.max(0, Math.floor(topLeftMy * numTiles));
     const yMax = Math.min(numTiles - 1, Math.floor(botRightMy * numTiles));
 
-    for (let ty = yMin; ty <= yMax; ty++) {
-      for (let tx = xMin; tx <= xMax; tx++) {
+    // Go through the images there are. Zoomed far out, the view has room for millions.
+    const [west, north, across, down] = sample[zoom];
+    const [east, south] = [west + across - 1, north + down - 1];
+    if (xMin < west || xMax > east || yMin < north || yMax > south) this.missing = true;
+    for (let ty = Math.max(yMin, north); ty <= Math.min(yMax, south); ty++) {
+      for (let tx = Math.max(xMin, west); tx <= Math.min(xMax, east); tx++) {
         const entry = this.tileCache.get([zoom, tx, ty].join('/'));
         const sx = (tx / numTiles - this.centerX) * this.worldPx + w / 2;
         const sy = (ty / numTiles - this.centerY) * this.worldPx + h / 2;
 
-        if (!entry) {
-          this.missing = true;
-          continue;
-        }
         if (entry.loaded) {
           ctx.drawImage(entry.img, sx, sy, tileScreenPx + 0.5, tileScreenPx + 0.5);
         } else {

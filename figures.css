@@ -179,6 +179,11 @@
 #stage.bare {
   padding: 0;
   background: var(--paper);
+  /* Nothing over the map may stretch the page. The scroll bars would resize the map. */
+  overflow: clip;
+}
+#stage.bare #viewport:focus-visible {
+  outline-offset: -3px;
 }
 #stage.bare #paper {
   width: 100%;

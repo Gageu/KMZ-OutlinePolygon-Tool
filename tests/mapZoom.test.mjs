@@ -109,3 +109,31 @@ test('the surroundings are ready again after every zoom out', () => {
     assert.ok(map._wide.worldPx / map.worldPx < 1.5);
   }
 });
+
+test('the sample map only looks for the images it has, however far out the view is', () => {
+  globalThis.Image = class {};
+  const map = new MapCanvas(fakeCanvas(), {}, true);
+  map.base = 'sample';
+  map.resize(900, 600);
+  map.render();
+  assert.equal(map.tileCache.size, 64);
+  for (const entry of map.tileCache.values()) entry.loaded = true;
+  let looked = 0;
+  const get = map.tileCache.get;
+  map.tileCache.get = function (key) {
+    looked++;
+    return get.call(this, key);
+  };
+  const look = (worldPx) => {
+    looked = 0;
+    Object.assign(map, { centerX: 2648 / 2 ** 14, centerY: 5728 / 2 ** 14, worldPx });
+    map.render();
+    return [looked, map.missing];
+  };
+  assert.deepEqual(look(1000), [16, true]);
+  assert.deepEqual(look(200000), [16, true]);
+  // Close in, the images cover the view.
+  const [some, missing] = look(2 ** 22);
+  assert.ok(some > 1 && some <= 16);
+  assert.equal(missing, false);
+});

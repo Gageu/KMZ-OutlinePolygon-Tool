@@ -146,5 +146,5 @@ test('government imports reject truncated responses and send only the extent', a
     assert.equal(params.get('geometry'), '1,2,3,4');
     return { ok: true, json: async () => ({ exceededTransferLimit: true }) };
   });
-  await assert.rejects(requestLayer('wetland', [1, 2, 3, 4]), /truncated/);
+  await assert.rejects(requestLayer('wetland', [[1, 2, 3, 4]]), /truncated/);
 });
