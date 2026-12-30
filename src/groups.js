@@ -462,6 +462,18 @@ export class GroupedSession {
   }
 }
 
+// Why an outline cannot be used, for the parts that failed the containment check.
+export function whyUnverified(parts) {
+  const failed = parts.filter((r) => !r.verification.valid);
+  const any = (test) => failed.some(({ verification: v }) => test(v));
+  const why = any((v) => !v.allPointsInside || !v.allSegmentsInside)
+    ? 'leaves part of the site outside'
+    : any((v) => !v.isSimple || !v.isCCW)
+      ? 'crosses itself'
+      : 'comes closer to the site than the buffer allows';
+  return { ids: failed.map((r) => r.id), why };
+}
+
 // Selection on the map. `project` turns a coordinate into a screen position.
 const drawn = (f, i, project) => pieceCoords(f, i).map((c) => project(...c));
 const isArea = (f) => f.type === 'polygon' || f.type === 'overlay';
@@ -483,6 +495,41 @@ export function pickAt(features, included, project, at) {
     }
   });
   return best?.key;
+}
+// The nearest site point to a spot, or the one drawn on top when two share a place.
+// `reach` is how far from its center a click still counts, in pixels.
+export function pointAt(features, included, project, at, reach) {
+  let best = null;
+  features.forEach((f, index) => {
+    if (f.type !== 'point') return;
+    f.points.forEach((c, i) => {
+      const d = Math.sqrt(gap(project(...c), at));
+      if (d <= reach && !(best?.d < d) && included(f)) best = { d, key: keyOf(index, i) };
+    });
+  });
+  return best?.key || '';
+}
+// Whether a feature is at a spot. `scale` is pixels for a degree of longitude and of
+// latitude there, and `reach` how close to a line or point still counts, in pixels.
+export function featureAt(f, [lon, lat], [kx, ky], reach) {
+  const near = (c) => ({ x: (c[0] - lon) * kx, y: (lat - c[1]) * ky });
+  const spot = { x: 0, y: 0 };
+  if (f.points.some((c) => gap(near(c), spot) <= reach * reach)) return true;
+  return f.polylines.some((path, i) => {
+    const line = path.map(near);
+    if (isArea(f)) {
+      if (pointInPolygon(spot, line) === 'outside') return false;
+      return !f.holes?.[i]?.some((hole) => pointInPolygon(spot, hole.map(near)) === 'inside');
+    }
+    return line.some((b, j) => j && pointToSegmentDistSq(spot, line[j - 1], b) <= reach * reach);
+  });
+}
+export function movePoint(features, key, coords) {
+  const [at, i] = key.split(':').map(Number);
+  return features.map((f, index) =>
+    // Anything after the position, such as an elevation, stays.
+    index === at ? { ...f, points: f.points.map((c, j) => (j === i ? [...coords, ...c.slice(2)] : c)) } : f,
+  );
 }
 // The outlines at a spot, smallest first, so one inside another can be reached.
 // With `edge`, only the line itself counts.

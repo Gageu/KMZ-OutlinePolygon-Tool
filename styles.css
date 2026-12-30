@@ -469,7 +469,13 @@ footer {
   min-width: max-content;
 }
 #hint {
+  width: max-content;
+  min-width: 0;
+  max-width: calc(100% - 28px);
+  overflow-wrap: anywhere;
   pointer-events: none;
+  text-align: center;
+  white-space: pre-line;
 }
 #toast {
   position: fixed;

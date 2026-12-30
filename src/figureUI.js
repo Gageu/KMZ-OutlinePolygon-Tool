@@ -370,8 +370,17 @@ export function figureUI(app) {
     app.closeView();
   }
 
+  // Without its outline and handles, a note looks the way it will export.
+  function deselect() {
+    if (app.view?.kind !== 'note') return false;
+    app.leaveField();
+    app.show(null, false);
+    handles();
+    return true;
+  }
   // A held view explains itself the first time someone tries to move it.
   $('#stage').addEventListener('pointerdown', (e) => {
+    if (!e.button && !e.target.closest('#handles, #zoom, #placer') && deselect()) return;
     if (e.target !== map.canvas || !current() || adjusting || told) return;
     told = true;
     notify('This view is held still so it does not move by accident.', false, btnIn('adjust', 'Adjust view'));
@@ -946,6 +955,7 @@ export function figureUI(app) {
       placing = '';
       showPlacer();
     },
+    deselect,
     // Escape stops placing a note. Says whether there was one.
     cancel() {
       if (!placing) return false;

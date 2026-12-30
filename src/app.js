@@ -14,6 +14,7 @@ import {
   viewOf,
 } from './figures.js';
 import { figureUI } from './figureUI.js';
+import { sitePoints } from './sitePoints.js';
 import { figureExport } from './figureExport.js';
 import { layoutEditor } from './layoutEditor.js';
 import { figureRenderer } from './renderer.js';
@@ -42,6 +43,7 @@ import {
   splitAtGaps,
   gapGroups,
   siteGaps,
+  whyUnverified,
 } from './groups.js';
 import { outlineOnly } from './contacts.js';
 import { MAX_VERTICES } from './polygonOptimizer.js';
@@ -157,7 +159,11 @@ const map = new MapCanvas($('#viewport'), {
     clearTimeout(moveTimer);
     moveTimer = setTimeout(commitView, 250);
   },
+  onHitPoint: (at, touch) => (page === 'map' && place === 'map' ? points.hit(at, touch) : ''),
   onHit: outlineAt,
+  onSelectPoint: (key) => points.select(key),
+  // A click on open ground lets go of the point.
+  onSelectNone: () => view?.kind === 'point' && show(null, false),
   onSelect: (id) => {
     tab = 'boundary';
     // Keep the keyboard on the map, where the mouse is.
@@ -271,6 +277,7 @@ function revert() {
   render();
 }
 function step(direction) {
+  points.cancel();
   commitView();
   recordEdit();
   const state = history[direction]();
@@ -490,6 +497,13 @@ const app = {
   redraw: figure,
   ready: boundaryReady,
   backTo: (label) => backTo(label),
+  title: (text) => title(text),
+  included,
+  compute: () => compute(),
+  groupOf: (f) => (p.groups.length ? groupName(p, f.group) : ''),
+  get tool() {
+    return tool;
+  },
   get p() {
     return p;
   },
@@ -536,6 +550,7 @@ let stageHint = '';
 const figures = figureUI(app);
 app.addImage = figures.addImage;
 const editor = layoutEditor(app);
+const points = sitePoints(app);
 const exporter = figureExport(app);
 new ResizeObserver(() => {
   if (place === 'map' && !$('#mapPage').hidden && stage.fillStage() && settled?.key === viewKey()) settleView(settled.fit);
@@ -585,7 +600,10 @@ function loadProject(data) {
   if (!p.view && !p.features.length) settleView(() => map.showBox(usa));
 }
 let revision = 0;
-const calculating = 'Calculating boundary…';
+const calculating = 'Calculating boundary…',
+  unverified = 'The review area could not be verified';
+// Which outlines failed the containment check and why, while `state` says so.
+let problem = null;
 const waiting = [];
 // Exports wait for the current settings instead of using an outdated boundary.
 // The outline that screening and exports should use is still on its way.
@@ -629,7 +647,7 @@ function compute(fit = false, reuse = false) {
   const sets = siteSets();
   const own = Object.fromEntries(sets.map(({ id }) => [id, outlineSettings(p, id)]));
   const finish = (res, error, quick = false) => {
-    const failed = error || (res.verification.valid ? '' : 'Boundary verification failed');
+    const failed = error || (res.verification.valid ? '' : unverified);
     if (outlines.quick) {
       // Keep the quick outline when the precise one fails or runs out of time.
       refining = false;
@@ -641,6 +659,7 @@ function compute(fit = false, reuse = false) {
       return settle();
     }
     state = failed;
+    if (failed === unverified) problem = whyUnverified(res.parts);
     if (!failed) outlines[quick ? 'quick' : 'precise'] = res;
     refining = quick && !failed;
     refresh();
@@ -878,6 +897,7 @@ function goBack() {
   const back = {
     group: `[data-act="group:${was?.id}"]`,
     filter: '[data-act=features]',
+    point: `[data-act="point:${was?.id}"]`,
     split: '[data-act=split]',
     style: `[data-act="style:${was?.id}"]`,
     element: `[data-act="elSelect:${was?.id}"]`,
@@ -900,7 +920,7 @@ function inspector() {
     // Replacing a field mid-entry moves its caret, and its change event would be
     // lost. Leave an uncommitted value alone and update only the results.
     const el = document.activeElement;
-    const typing = el.type === 'number' || el.dataset.own === 'name' || el.matches('textarea[data-fprop],input[data-fprop]:not([type=checkbox])');
+    const typing = el.type === 'number' || el.dataset.own === 'name' || el.dataset.point || el.matches('textarea[data-fprop],input[data-fprop]:not([type=checkbox])');
     if (typing && inPanel(el) && el.value !== el.defaultValue) return drawStrip();
     // A redraw would also close a list or color window the user has just opened.
     if ((hasOpenList && $('#inspector select:open, #props select:open')) || (choosingColor && $('#inspector [type=color], #props [type=color]'))) {
@@ -910,15 +930,16 @@ function inspector() {
   }
   const was = shownPanel;
   const rejected = panel.querySelectorAll('input[data-setting][aria-invalid=true]');
-  const rejectedOwn = panel.querySelectorAll('input[data-own][aria-invalid=true]');
+  const rejectedOwn = panel.querySelectorAll('input:is([data-own],[data-point])[aria-invalid=true]');
   keepFocus($('main'), drawInspector);
   if (was === shownPanel)
     for (const previous of rejectedOwn) {
-      const next = panel.querySelector(`input[data-own="${previous.dataset.own}"]`);
+      const { own, point } = previous.dataset;
+      const next = panel.querySelector(point ? `input[data-point="${point}"]` : `input[data-own="${own}"]`);
       // Text that is not a number cannot be read back, so the applied value returns.
       if (!next || next.defaultValue !== previous.defaultValue || previous.validity.badInput) continue;
       next.value = previous.value;
-      checkOwn(next);
+      point ? points.check(next) : checkOwn(next);
     }
   for (const previous of rejected) {
     const next = panel.querySelector(`input[data-setting="${previous.dataset.setting}"]`);
@@ -1156,7 +1177,7 @@ function filterView() {
   const count = (type) => p.features.filter((f) => f.type === type).length;
   const types = ['point', 'line', 'polygon', 'overlay'].filter(count);
   const folders = [...new Set(p.features.map((f) => f.folderId))];
-  // Points added by hand can be edited here.
+  // Points can be opened here, which selects them on the map too.
   const manual = (f) => !f.id && f.type === 'point' && f.points.length === 1;
   const rows = p.features.map((f, i) => [f, i]);
   const later = rows.slice(featureLimit);
@@ -1176,7 +1197,7 @@ function filterView() {
     <h3>Features</h3>
     <ul class="featureList">${listed
       .map(([f, i]) => {
-        return `<li><label class="check"><input type="checkbox" data-feature="${i}" ${included(f) ? 'checked' : ''} ${byRule(f) ? '' : 'disabled'}><span>${esc(f.name || `Unnamed ${f.type}`)}${byRule(f) ? '' : '<small class="fine">Left out by type or folder</small>'}</span></label>${manual(f) ? `<button type="button" aria-label="Edit ${esc(f.name)}" data-act="point:${i}">${icon('edit')}</button>` : ''}</li>`;
+        return `<li><label class="check"><input type="checkbox" data-feature="${i}" ${included(f) ? 'checked' : ''} ${byRule(f) ? '' : 'disabled'}><span>${esc(f.name || `Unnamed ${f.type}`)}${byRule(f) ? '' : '<small class="fine">Left out by type or folder</small>'}</span></label>${f.type === 'point' ? `<button type="button" aria-label="Edit ${esc(f.name || 'unnamed point')}" data-act="point:${i}:0">${icon('edit')}</button>` : ''}</li>`;
       })
       .join('')}</ul>
     ${p.features.length > listed.length ? `<p class="fine">Showing the first ${featureLimit}, with recent points and features you left out. Pick others on the map.</p>` : ''}
@@ -1271,7 +1292,7 @@ function drawStrip() {
   if (!on) return;
   if (!result) {
     fill('#resultNotes', '');
-    fill('#boundaryResult', `<p class="wait">${esc(state)}</p>`);
+    fill('#boundaryResult', state === unverified ? unverifiedNote() : `<p class="wait">${esc(state)}</p>`);
     return fill('#resultMore', '');
   }
   const v = result.verification;
@@ -1293,8 +1314,7 @@ function drawStrip() {
   fill('#resultNotes', notes.trim());
   fill(
     '#boundaryResult',
-    `<p class="total"><b>${area(result.areaSqMeters)}</b>${grouped() ? `${result.parts.length} outlines · ` : ''}${v.vertexCount} vertices</p>
-    <p class="verified">${icon('check')}Containment verified</p>`,
+    `<p class="total"><b>${area(result.areaSqMeters)}</b><span class="verified" title="Containment verified: every included feature and its buffer is inside">${icon('check')}<span class="sr">Containment verified.</span></span>${grouped() ? `${result.parts.length} outlines · ` : ''}${v.vertexCount} vertices</p>`,
   );
   fill(
     '#resultMore',
@@ -1331,6 +1351,7 @@ function drawInspector() {
     view = null;
   if (['group', 'filter', 'split'].includes(view?.kind) && !p.features.length) view = null;
   if (view?.kind === 'note' && !figures.hasNote(view.id)) view = null;
+  if (view?.kind === 'point' && !points.chosen()) view = view.back || null;
   if (side() === 'template' && !editor.valid()) view = null;
   // Undo can take away or move what the style panel was changing.
   if (view?.kind === 'style') {
@@ -1345,7 +1366,7 @@ function drawInspector() {
   panel.innerHTML = kind !== 'map'
     ? (kind === 'figure' ? figures : editor).panel()
     : view
-    ? { group: groupView, filter: filterView, split: splitView, style: styleView }[view.kind]()
+    ? { group: groupView, filter: filterView, split: splitView, style: styleView, point: points.panel }[view.kind]()
     : tab === 'layers'
       ? layersTab()
       : boundaryTab();
@@ -1358,20 +1379,29 @@ function drawInspector() {
   highlight();
 }
 
-// Outline the open group on the map, over the figure.
+// Mark the open group or the selected point on the map.
 function highlight() {
   const svg = $('#groupMark');
   const ring = page === 'map' && place === 'map' && view?.kind === 'group' && result?.parts.find((r) => r.id === view.id)?.ringWgs84;
-  svg.toggleAttribute('hidden', !ring);
-  if (!ring) return;
+  const marks = page === 'map' && place === 'map' ? points.mark() : '';
+  if (!marks) $('#pointHandle').hidden = true;
+  svg.toggleAttribute('hidden', !ring && !marks);
+  if (!ring) {
+    if (marks) frameMarks(svg);
+    svg.innerHTML = marks;
+    return;
+  }
+  frameMarks(svg);
+  const spots = ring.map((c) => toCanvas(...c)).map(({ x, y }) => x.toFixed(1) + ' ' + y.toFixed(1));
+  const d = 'M' + spots.join('L') + 'Z';
+  svg.innerHTML = `<path class="halo" d="${d}"/><path d="${d}"/>${marks}`;
+}
+function frameMarks(svg) {
   const c = $('#viewport');
   for (const [side, size] of Object.entries({ left: c.offsetLeft, top: c.offsetTop, width: c.offsetWidth, height: c.offsetHeight }))
     svg.style[side] = size + 'px';
   // The canvas draws at its own size, then scales to fit the page.
   svg.setAttribute('viewBox', `0 0 ${map.cssWidth} ${map.cssHeight}`);
-  const spots = ring.map((c) => toCanvas(...c)).map(({ x, y }) => x.toFixed(1) + ' ' + y.toFixed(1));
-  const d = 'M' + spots.join('L') + 'Z';
-  svg.innerHTML = `<path class="halo" d="${d}"/><path d="${d}"/>`;
 }
 
 // Row menus
@@ -1478,6 +1508,7 @@ const leave = (features, chosen, off) =>
 
 // Settings of one group apply as soon as a field is left, like the site's own.
 panel.addEventListener('change', ({ target: t }) => {
+  if (t.dataset.point) return points.change(t);
   if (t.dataset.feature !== undefined) {
     const at = Number(t.dataset.feature);
     p.features = leave(p.features, (i) => i === at, !t.checked);
@@ -1571,6 +1602,11 @@ function regrouped(next, label) {
 }
 
 // Which of the two outlines a large site is using.
+function unverifiedNote() {
+  const { ids, why } = problem;
+  const which = p.groups.length ? `The outline of ${ids.map((id) => groupName(p, id)).join(', ')}` : 'The outline';
+  return `<p class="warning"><b>${unverified}.</b> ${esc(which)} ${why}, so the review area is not shown, screened or exported. Try more vertices, a different buffer or the Convex hull method.</p>`;
+}
 function outlineNote() {
   if (result.coarse)
     return '<p class="warning">This site took too long to outline in detail, so this outline is coarse. Filter features or split the site into groups for a closer fit.</p>';
@@ -1728,9 +1764,27 @@ function setTool(next) {
   mapGuide();
   updateHint();
 }
+// Name the layer features under the mouse, one to a line, and mark their layers in
+// the sidebar when it lists them.
+const short = (text) => (text.length > 60 ? text.slice(0, 59) + '…' : text);
+const underText = (under) =>
+  under.map(({ f, layer }) => `${f.name && f.name !== layer.name ? short(f.name) + ' · ' : ''}${short(layer.name)}${/layer$/i.test(layer.name) ? '' : ' layer'}`).join('\n');
+function showUnder(under) {
+  const at = under.map(({ layer }) => p.layers.findIndex((l) => l.features === layer.features));
+  const rows = at.map((i) => {
+    const id = p.layers[i]?.id;
+    const control = panel.querySelector(place === 'map' ? `[data-act="layer:${i}"]` : `[data-show="layer:${id}"]`);
+    return control?.closest('.layer,.check');
+  });
+  for (const row of panel.querySelectorAll('.under')) if (!rows.includes(row)) row.classList.remove('under');
+  for (const row of rows) row?.classList.add('under');
+}
 function updateHint() {
   let msg = '';
+  const under = kindOf(place) === 'template' || !$('#toast').hidden ? [] : map.hoverOver;
+  showUnder(under);
   if (stageHint) msg = stageHint;
+  else if (place !== 'map' && under.length) msg = underText(under);
   else if (place !== 'map') msg = map.missing && stage.job?.live && !map.saved ? 'Incomplete basemap · Zoom in or change basemap' : '';
   else if (tool === 'measure') {
     const pts = map.measure;
@@ -1748,8 +1802,14 @@ function updateHint() {
     }
     msg = `${formatDistance(distance, p.units)}${pts.length > 2 ? ' · ' + formatArea(enclosed, p.units).primary + ' enclosed' : ''} · Click to measure · Esc to clear`;
   } else if (tool === 'point') msg = 'Click to add points · Esc to finish';
-  else if (map.hoverRing >= 0 && $('#toast').hidden)
-    msg = p.groups.length ? `${groupName(p, map.ringIds[map.hoverRing])} · Click for its settings` : 'Click to edit the boundary';
+  else if (points.hint()) msg = points.hint();
+  else if ((map.hoverRing >= 0 || under.length) && $('#toast').hidden)
+    msg = [
+      underText(under),
+      map.hoverRing >= 0 && (p.groups.length ? `${groupName(p, map.ringIds[map.hoverRing])} · Click for its settings` : 'Click to edit the boundary'),
+    ]
+      .filter(Boolean)
+      .join('\n');
   else if (map.missing)
     msg = map.saved
       ? 'Outside downloaded coverage · Zoom in or add cells'
@@ -3116,33 +3176,23 @@ async function act(id) {
       compute();
       panel.querySelector('[data-act=split]')?.focus({ preventScroll: true });
       break;
-    case 'point': {
-      const f = p.features[i];
-      dialog(
-        'Edit point',
-        field('name', 'Name', f.name, 'required') +
-          field(
-            'lon',
-            'Longitude',
-            f.points[0][0],
-            'type="number" min="-180" max="180" step="any" required',
-          ) +
-          field('lat', 'Latitude', f.points[0][1], 'type="number" min="-85" max="85" step="any" required') +
-          action('removePoint:' + i, 'Delete point', 'x'),
-        (d) => {
-          p.features[i] = { ...f, name: d.name, points: [[Number(d.lon), Number(d.lat)]] };
-          changed('edit point');
-          compute();
-        },
-      );
+    case 'point':
+      points.select(whole, true, view?.kind === 'filter' ? view : null);
+      points.reveal();
+      break;
+    case 'leavePoint':
+    case 'removePoint': {
+      const { f, index } = points.chosen();
+      if (key === 'removePoint') p.features = p.features.filter((_, at) => at !== index);
+      else p.features = leavePicked(p.features, new Set([view.id]));
+      changed(key === 'removePoint' ? 'delete point' : 'leave out features');
+      notify(key === 'removePoint' ? `Deleted ${f.name}.` : `Left ${f.name || 'the point'} out of the review area.`, true);
+      view = view.back || null;
+      compute();
+      // The button that was used is gone.
+      (panelTitle() || $('#viewport')).focus({ preventScroll: true });
       break;
     }
-    case 'removePoint':
-      changed('delete point');
-      notify('Deleted ' + p.features.splice(i, 1)[0].name, true);
-      compute();
-      modal.close();
-      break;
     case 'plus':
       map.zoomBy(1.4);
       break;
@@ -3378,7 +3428,14 @@ const textField = (el) => el.matches?.('textarea,input:not([type=checkbox],[type
 document.addEventListener('keydown', (e) => {
   const open = document.querySelector('dialog[open]');
   // Escape closes an open row menu first, and keeps the tool.
-  if (e.key === 'Escape' && !open && !rowMenu.matches(':popover-open') && !figures.cancel() && !map.cancel() && tool !== 'pan') setTool('pan');
+  if (e.key === 'Escape' && !open && !rowMenu.matches(':popover-open') && !figures.cancel() && !points.cancel() && !map.cancel()) {
+    if (tool !== 'pan') setTool('pan');
+    else if (view?.kind === 'point' && !textField(e.target)) {
+      const held = document.activeElement === $('#pointHandle');
+      show(view.back, !!view.back && panel.contains(e.target));
+      if (held) $('#viewport').focus({ preventScroll: true });
+    } else if (!textField(e.target)) figures.deselect();
+  }
   if (e.key === 'Enter' && ['groupCount', 'groupGap'].includes(e.target.id)) {
     e.preventDefault();
     if (!e.repeat) applyAutoGroups(e.target.id === 'groupGap');
@@ -3395,7 +3452,7 @@ document.addEventListener('keydown', (e) => {
     if (open || !$('#start').hidden) return;
     // A number still being typed is applied only when its field loses focus.
     const el = document.activeElement;
-    if (el.matches('input[data-setting][type=number],input[data-own],#props :is([data-fprop],[data-prop],[data-tprop])')) {
+    if (el.matches('input[data-setting][type=number],input[data-own],input[data-point],#props :is([data-fprop],[data-prop],[data-tprop])')) {
       el.blur();
       el.focus();
       // Keep the attempted value and its inline correction on screen.

@@ -11,6 +11,7 @@ import { covers } from './catalog.js';
 import { layerLook } from './layers.js';
 import { areaFill, dashes, drawMarker, inkOf, lookOf, markerRadius, markerReach, strokeWidth } from './symbols.js';
 import { METERS_PER_FOOT, ringList } from './geo.js';
+import { featureAt } from './groups.js';
 
 // Draw on the processor. A site can hold thousands of lines, which overloads a
 // weak graphics chip, and a graphics crash would erase the map.
@@ -60,8 +61,9 @@ function niceRound(val) {
 export class MapCanvas {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {object} callbacks onMove (the view changed), onHoverCoords, onHit (which outline is at a spot, or
-   *   -1), onSelect (the id of a clicked outline), onPlace, onLoop and onRender
+   * @param {object} callbacks onMove (the view changed), onHoverCoords, onHitPoint (the key of the site point
+   *   at a spot, or ''), onHit (which outline is there, or -1), onSelectPoint, onSelect (the id of a clicked
+   *   outline), onSelectNone, onPlace, onLoop and onRender
    */
   constructor(canvas, callbacks = {}, still = false) {
     this.canvas = canvas;
@@ -116,6 +118,9 @@ export class MapCanvas {
     this.press = null;
     this.pinch = null;
     this.hoverRing = -1;
+    this.hoverPoint = '';
+    // The layer features under the mouse, on top first, each with its layer.
+    this.hoverOver = [];
     // Space held over the map pans with any tool.
     this.spaceHeld = false;
     this._motion = null;
@@ -138,7 +143,17 @@ export class MapCanvas {
     this.ghosts = ringList(ghosts);
     this.holes = holes;
     this.hoveredVertexIdx = this.hoverRing = -1;
+    this.hoverPoint = '';
     this.scheduleRender();
+  }
+  // Show a site feature somewhere else while it is being moved. Says whether it was there.
+  swapFeature(was, now) {
+    const i = this.includedFeatures.indexOf(was);
+    if (i < 0) return false;
+    this.includedFeatures[i] = now;
+    this._glide();
+    this.scheduleRender();
+    return true;
   }
 
   setOptions(opts) {
@@ -147,6 +162,7 @@ export class MapCanvas {
       this.savedImages?.clear();
     }
     Object.assign(this, opts);
+    if ('layers' in opts) this.hoverOver = [];
     if (this.hoverRing >= this.rings.length) this.hoverRing = -1;
     this._cursor();
     this.scheduleRender();
@@ -403,6 +419,7 @@ export class MapCanvas {
       if (!layer.visible) continue;
       this._drawFeatures(ctx, layer.features, this._styleOf(layerLook(layer)));
     }
+    if (this.hoverOver.length && !this.exporting) this._drawHovered(ctx, this.hoverOver[0]);
     if (this.showConvexGhost)
       for (const ring of this.ghosts)
         this._drawPolygonOutline(ctx, ring, { stroke: '#465361', lineWidth: 2, dash: [7, 5] });
@@ -453,6 +470,20 @@ export class MapCanvas {
     this.callbacks.onRender?.(this);
   }
 
+  // Outline the layer feature under the mouse in its own color.
+  _drawHovered(ctx, { f, layer }) {
+    const look = this._styleOf(layerLook(layer));
+    const lineWidth = look.lineWidth + 2;
+    for (const line of [
+      { stroke: '#fff', lineWidth: lineWidth + 4 },
+      { stroke: look.stroke, lineWidth },
+    ])
+      this._drawFeatures(ctx, [{ ...f, points: [] }], line);
+    for (const c of f.points) {
+      const { x, y } = this.toScreen(...c);
+      drawMarker(ctx, look.marker, x, y, look.radius + 3, look.pointFill, 3);
+    }
+  }
   // What the drawing functions need for a look. Patterns are made once.
   _styleOf(look) {
     const key = [look.kind, look.color, look.fill].join();
@@ -1098,11 +1129,11 @@ export class MapCanvas {
         slop: e.pointerType === 'mouse' ? 4 : 9,
         moved: false,
         trail: [],
-        hit: kind === 'tap' && !placing() ? this._hit(pos) : -1,
+        ...(kind === 'tap' && !placing() ? this._hit(pos, e.pointerType !== 'mouse') : nothing),
       };
       // Leaving a field in the sidebar can clear the outlines before the button
       // comes up, so note which one this was.
-      this.press.ringId = this.ringIds[this.press.hit];
+      this.press.ringId = this.ringIds[this.press.ring];
       if (kind === 'loop') this.loop = [this.toWgs84(pos.x, pos.y)];
       this._cursor();
     });
@@ -1136,7 +1167,7 @@ export class MapCanvas {
         if (Math.hypot(e.clientX - press.client[0], e.clientY - press.client[1]) < press.slop) return;
         press.moved = true;
         press.last = press.at;
-        this._point(-1);
+        this._point(nothing);
         this._cursor();
       }
       if (press.kind === 'box') this.box = [press.at, pos];
@@ -1175,7 +1206,11 @@ export class MapCanvas {
         } else if (press.moved) this._fling(press.trail, e.timeStamp);
         else if (press.kind === 'tap') {
           if (placing()) this.callbacks.onPlace?.(this.toWgs84(press.at.x, press.at.y));
-          else if (press.hit >= 0) this.callbacks.onSelect?.(press.ringId);
+          else if (press.point) this.callbacks.onSelectPoint?.(press.point);
+          else if (press.ring >= 0) this.callbacks.onSelect?.(press.ringId);
+          else this.callbacks.onSelectNone?.();
+          // A finger cannot hover, so a tap names what is under it.
+          if (e.pointerType === 'touch' && !placing() && !press.point) this._point({ ...nothing, over: this._layersAt(press.at, true) });
         }
       }
       this._cursor();
@@ -1184,10 +1219,11 @@ export class MapCanvas {
     canvas.addEventListener('pointerup', endPointer);
     canvas.addEventListener('pointercancel', endPointer);
     canvas.addEventListener('pointerenter', () => (this.over = true));
-    canvas.addEventListener('pointerleave', () => {
+    canvas.addEventListener('pointerleave', (e) => {
       this.over = false;
       this._hoverAt = null;
-      this._point(-1);
+      // This also follows every tap.
+      if (e.pointerType !== 'touch') this._point(nothing);
       this._cursor();
       this.scheduleRender();
     });
@@ -1259,12 +1295,36 @@ export class MapCanvas {
     this.scheduleRender();
     return true;
   }
-  _hit(pos) {
-    return this.callbacks.onHit?.(pos) ?? -1;
+  // A site point sits on top of the outline around it.
+  _hit(pos, touch = false) {
+    const point = this.callbacks.onHitPoint?.(pos, touch) || '';
+    return { point, ring: point ? -1 : (this.callbacks.onHit?.(pos) ?? -1) };
   }
-  _point(ring) {
-    if (ring === this.hoverRing) return;
+  // The top feature of each layer at a spot, at most three.
+  _layersAt(pos, touch = false) {
+    const [lon, lat] = this.toWgs84(pos.x, pos.y);
+    const [mx, my] = [lonToMercX(lon), latToMercY(lat)];
+    const kx = this.worldPx / 360;
+    const scale = [kx, kx / Math.cos((lat * Math.PI) / 180)];
+    const found = [];
+    for (const layer of [...(this.layers || [])].reverse()) {
+      if (!layer.visible) continue;
+      const reach = markerReach(layerLook(layer)) + (touch ? 10 : 3);
+      const pad = reach / this.worldPx;
+      const f = layer.features.findLast((f) => {
+        const [west, north, east, south] = this._featureBounds(f);
+        return mx >= west - pad && mx <= east + pad && my >= north - pad && my <= south + pad && featureAt(f, [lon, lat], scale, reach);
+      });
+      if (f && found.push({ f, layer }) === 3) break;
+    }
+    return found;
+  }
+  _point({ point, ring, over }) {
+    const same = over.length === this.hoverOver.length && over.every(({ f }, i) => f === this.hoverOver[i].f);
+    if (ring === this.hoverRing && point === this.hoverPoint && same) return;
+    this.hoverOver = over;
     this.hoverRing = ring;
+    this.hoverPoint = point;
     this.scheduleRender();
   }
   // Look at most once a frame, because a site can have many long outlines.
@@ -1298,7 +1358,8 @@ export class MapCanvas {
         this.scheduleRender();
       }
       const free = !(this.tool && this.tool !== 'pan') && !this.spaceHeld && !shift;
-      this._point(free ? this._hit(at) : -1);
+      const hit = free ? this._hit(at) : nothing;
+      this._point({ ...hit, over: free && !hit.point ? this._layersAt(at) : [] });
       this._cursor();
     });
   }
@@ -1307,7 +1368,7 @@ export class MapCanvas {
     const placing = this.tool && this.tool !== 'pan';
     const next = this.locked
       ? 'default'
-      : press && (press.kind === 'pan' || (press.kind === 'tap' && (press.moved || (!placing && press.hit < 0))))
+      : press && (press.kind === 'pan' || (press.kind === 'tap' && (press.moved || (!placing && !press.point && press.ring < 0))))
         ? 'grabbing'
         : this.spaceHeld
           ? 'grab'
@@ -1315,12 +1376,14 @@ export class MapCanvas {
             ? 'crosshair'
             : this.shiftHeld
               ? 'zoom-in'
-              : this.hoverRing >= 0 || this.hoveredVertexIdx >= 0
+              : this.hoverPoint || this.hoverRing >= 0 || this.hoveredVertexIdx >= 0
                 ? 'pointer'
                 : 'grab';
     if (this.canvas.style.cursor !== next) this.canvas.style.cursor = next;
   }
 }
+
+const nothing = { point: '', ring: -1, over: [] };
 
 // The middle of two fingers and the distance between them.
 function pinchOf(pointers) {

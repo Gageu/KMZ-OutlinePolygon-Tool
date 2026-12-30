@@ -147,6 +147,12 @@ aside {
   align-items: center;
   margin-inline: -4px;
 }
+/* The layer of the feature under the mouse, on the map */
+#inspector .under {
+  border-radius: 6px;
+  background: var(--pale);
+  box-shadow: 0 0 0 1px var(--pick-edge);
+}
 .layer button {
   padding: 5px;
   min-height: 34px;
@@ -466,20 +472,18 @@ aside {
   letter-spacing: -0.3px;
 }
 #resultStrip .verified {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  display: inline-block;
+  margin: 0 9px 0 -4px;
   color: var(--green);
-  font-size: 13px;
-  font-weight: 600;
+  vertical-align: -3px;
 }
 #resultStrip .verified svg {
-  width: 16px;
-  margin-left: -2px;
+  display: block;
+  width: 17px;
 }
 /* As tall as a finished result, so the panel above does not jump. */
 #resultStrip .wait {
-  min-height: 75px;
+  min-height: 55px;
   font-size: 13px;
 }
 #resultStrip dl {
@@ -531,6 +535,7 @@ aside {
   font-size: 13px;
 }
 #resultNotes > .warning,
+#boundaryResult > .warning,
 .note {
   padding: 9px 11px;
   border-radius: 6px;
@@ -627,6 +632,68 @@ aside {
 #groupMark .halo {
   stroke: var(--white);
   stroke-width: 9;
+}
+#groupMark :is(circle, line) {
+  fill: none;
+  stroke: var(--map-selection);
+  stroke-width: 2.5;
+}
+#groupMark :is(circle, line).halo {
+  stroke: var(--white);
+  stroke-width: 6;
+}
+#groupMark .was {
+  stroke-dasharray: 4 4;
+}
+#groupMark .hover {
+  stroke-width: 2;
+}
+
+/* Arrows that step by a degree are no use here. */
+#inspector input[data-point]::-webkit-inner-spin-button {
+  appearance: none;
+}
+#inspector input[data-point] {
+  appearance: textfield;
+}
+
+/* Moves the selected site point. It sits beside the point, so a click on the point
+   itself never moves it. */
+#pointHandle {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  margin: -16px 0 0 -16px;
+  padding: 0;
+  border: 2px solid var(--white);
+  border-radius: 50%;
+  background: var(--map-selection);
+  box-shadow: 0 2px 9px var(--shadow-strong);
+  color: var(--white);
+  cursor: grab;
+  touch-action: none;
+}
+#pointHandle svg {
+  width: 18px;
+}
+#pointHandle:hover {
+  background: var(--green-deep);
+  color: var(--white);
+}
+#pointHandle:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+#pointHandle.moving {
+  cursor: grabbing;
+}
+@media (pointer: coarse) {
+  #pointHandle {
+    width: 44px;
+    height: 44px;
+    margin: -22px 0 0 -22px;
+  }
 }
 
 @media (max-width: 1060px) {
