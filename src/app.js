@@ -560,7 +560,11 @@ const points = sitePoints(app);
 const layers = layerPanel(app);
 const exporter = figureExport(app);
 new ResizeObserver(() => {
-  if (place === 'map' && !$('#mapPage').hidden && stage.fillStage() && settled?.key === viewKey()) settleView(settled.fit);
+  if (place === 'map' && !$('#mapPage').hidden && stage.fillStage()) {
+    if (settled?.key === viewKey()) settleView(settled.fit);
+    // A new size empties the canvas. Draw now, before the page shows it empty.
+    map.render();
+  }
   if (kindOf(place) === 'template') {
     editor.toolbar();
     inspector();
@@ -1437,21 +1441,14 @@ function highlight() {
   const marks = page === 'map' && place === 'map' ? points.mark() + trimEdge() : '';
   if (view?.kind !== 'point' || !marks) $('#pointHandle').hidden = true;
   svg.toggleAttribute('hidden', !ring && !marks);
+  // The canvas draws at its own size, then scales to fit the page.
+  svg.setAttribute('viewBox', `0 0 ${map.cssWidth} ${map.cssHeight}`);
   if (!ring) {
-    if (marks) frameMarks(svg);
     svg.innerHTML = marks;
     return;
   }
-  frameMarks(svg);
   const d = pathOf(ring);
   svg.innerHTML = `<path class="halo" d="${d}"/><path d="${d}"/>${marks}`;
-}
-function frameMarks(svg) {
-  const c = $('#viewport');
-  for (const [side, size] of Object.entries({ left: c.offsetLeft, top: c.offsetTop, width: c.offsetWidth, height: c.offsetHeight }))
-    svg.style[side] = size + 'px';
-  // The canvas draws at its own size, then scales to fit the page.
-  svg.setAttribute('viewBox', `0 0 ${map.cssWidth} ${map.cssHeight}`);
 }
 
 // Row menus

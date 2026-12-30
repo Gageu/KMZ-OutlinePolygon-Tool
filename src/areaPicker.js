@@ -81,6 +81,8 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
     atlas,
     controller,
     failed,
+    // Answers of a download that did not finish, so another try goes on from there.
+    pages = new Map(),
     choices = [],
     width,
     height,
@@ -493,6 +495,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
     busy(true);
     const timer = setTimeout(() => task.abort(new Error('Download timed out. Try fewer cells.')), 240000);
     failed = null;
+    let got = 0;
     try {
       if (raster()) {
         const current = p.offline[kind];
@@ -503,15 +506,22 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
         task.signal.throwIfAborted();
         p.offline[kind] = next;
       } else {
-        const added = [];
-        for (const box of boxes) {
-          failed = box;
-          note(`Downloading cells · ${added.length + 1} of ${boxes.length}`);
-          added.push(await requestLayer(kind, box, task.signal));
-        }
+        failed = boxes[0];
+        const cells = `Downloading ${boxes.length} cell${boxes.length === 1 ? '' : 's'}`;
+        note(cells + '…');
+        const added = await requestLayer(kind, boxes, {
+          signal: task.signal,
+          have: old?.features,
+          pages,
+          progress: (n) => {
+            got = n;
+            note(`${cells} · ${n.toLocaleString()} records so far`);
+          },
+        });
         task.signal.throwIfAborted();
         failed = null;
-        addLayer(old, added);
+        pages.clear();
+        addLayer(old, [added]);
       }
       apply(kind, selected);
       note(
@@ -525,7 +535,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
         note(task.signal.reason?.name === 'AbortError' ? 'Download cancelled.' : task.signal.reason.message);
       } else if (failed) {
         const [provider, site] = portals[services[kind][2]];
-        status.innerHTML = `${esc(e.message.replace(/\.$/, ''))}. Batch unchanged. <a target="_blank" rel="noreferrer" href="${esc(queryURL(kind, failed))}">Open GeoJSON for ${label(failed)} ↗</a><p>Save the full response and import only this cell’s file.</p><button data-do="response" class="outline">Load saved response</button><p>Or check the provider’s own map: <a target="_blank" rel="noreferrer" href="${esc(site)}">${esc(provider)} ↗</a></p>`;
+        status.innerHTML = `${esc(e.message.replace(/\.$/, ''))}. ${got && e.unfinished ? `Nothing was added yet. The ${got.toLocaleString()} records that arrived are kept while this window is open.` : 'Nothing was added.'}<p>You can also add one cell by hand. <a target="_blank" rel="noreferrer" href="${esc(queryURL(kind, [failed]))}">Open GeoJSON for ${label(failed)} ↗</a>, save the full response, then load that file.</p><button data-do="response" class="outline">Load saved response</button><p>Or check the provider’s own map: <a target="_blank" rel="noreferrer" href="${esc(site)}">${esc(provider)} ↗</a></p>`;
       } else note(e.message);
     } finally {
       task.abort();
@@ -609,7 +619,7 @@ export function areaPicker({ project: p, site, initial, esc, commit, save, close
             try {
               const file = input.files[0];
               if (!file) return;
-              const cell = serviceLayer(kind, box, JSON.parse(await file.text()), file.name);
+              const cell = serviceLayer(kind, [box], JSON.parse(await file.text()), file.name);
               if (!modal.open || kind !== source.value || controller) return;
               addLayer(layer(), [cell]);
               apply(kind, [box]);

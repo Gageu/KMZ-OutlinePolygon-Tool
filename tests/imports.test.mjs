@@ -467,38 +467,39 @@ function pagedService(t, ids, change = (page) => page) {
 
 test('a public layer larger than one response is downloaded in pages', async (t) => {
   const calls = pagedService(t, [1, 2, 3, 4, 5]);
-  const layer = await requestLayer('wetland', [0, 0, 9, 9]);
+  const layer = await requestLayer('wetland', [[0, 0, 9, 9]]);
   assert.deepEqual(
     layer.features.map((f) => f.attributes.OBJECTID),
     [1, 2, 3, 4, 5],
   );
   assert.deepEqual(
     calls.map((q) => q.get('resultOffset')),
-    [null, '0', '2', '4'],
+    // Each page repeats the last record of the one before.
+    [null, '1', '2', '3'],
   );
   assert.ok(calls.every((q) => q.get('geometry') === '0,0,9,9'));
 });
 
 test('a download that repeats records, stops early or gets no answer adds nothing', async (t) => {
-  const box = [0, 0, 9, 9];
+  const boxes = [[0, 0, 9, 9]];
   const same = {
     type: 'Feature',
     properties: { OBJECTID: 1 },
     geometry: { type: 'Point', coordinates: [1, 1] },
   };
-  pagedService(t, [1, 2, 3, 4, 5], (page) => ({ ...page, features: [same] }));
-  await assert.rejects(requestLayer('wetland', box), /changed during/);
+  pagedService(t, [1, 2, 3, 4, 5], (page) => ({ ...page, features: [same, same] }));
+  await assert.rejects(requestLayer('wetland', boxes), /changed during/);
   pagedService(t, [1, 2, 3, 4, 5], (page, at) => (at ? { ...page, features: [] } : page));
-  await assert.rejects(requestLayer('wetland', box), /truncated/);
+  await assert.rejects(requestLayer('wetland', boxes), /changed during/);
   pagedService(
     t,
     Array.from({ length: 99 }, (_, i) => i + 1),
   );
-  await assert.rejects(requestLayer('wetland', box), /more than 40 records/);
+  await assert.rejects(requestLayer('wetland', boxes), /more than 21 records/);
   pagedService(t, [1, 2, 3], (page, at) => (at ? { error: { message: 'Service busy' } } : page));
-  await assert.rejects(requestLayer('wetland', box), /Service busy/);
+  await assert.rejects(requestLayer('wetland', boxes), /Service busy/);
   t.mock.method(globalThis, 'fetch', async () => {
     throw new TypeError('Failed to fetch');
   });
-  await assert.rejects(requestLayer('wetland', box), /did not respond/);
+  await assert.rejects(requestLayer('wetland', boxes), /did not respond/);
 });

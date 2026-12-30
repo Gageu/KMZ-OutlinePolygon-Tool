@@ -1,4 +1,4 @@
-import { regions, publicBounds, gridBounds } from './catalog.js';
+import { regions, publicBounds, gridBounds, recordField } from './catalog.js';
 import { checkImage } from './images.js';
 
 export const products = { topo: 'USGS Topo', aerial: 'USGS imagery' };
@@ -125,24 +125,26 @@ export function credit(p, base = p.base) {
   );
 }
 
+const shapeOf = (f) => JSON.stringify([f.points, f.polylines, f.holes]);
 export function mergeLayers(old, added) {
   const layers = [...(old ? [old] : []), ...added];
   const cells = [],
-    seen = new Set(),
+    seen = new Map(),
     features = [];
   for (const l of layers) {
     if (l.service !== layers[0].service) throw Error('Incompatible data sources.');
     for (const c of l.cells || [l.bounds]) if (!cells.some((b) => same(b, c))) cells.push(c);
     // ArcGIS can return the same entire feature for adjacent cells.
     // Preserve coincident but distinct records within one response.
-    const local = new Set();
+    // A provider can number its records anew, so the shape has to match too.
+    const local = [];
     for (const f of l.features) {
-      const id = f.attributes?.OBJECTID ?? f.attributes?.OBJECTID_1 ?? f.attributes?.FID;
+      const id = f.attributes?.[recordField(l.service)] ?? f.attributes?.OBJECTID ?? f.attributes?.OBJECTID_1 ?? f.attributes?.FID;
       const key = id != null ? 'id:' + id : JSON.stringify(f);
-      if (!seen.has(key)) features.push(f);
-      local.add(key);
+      if (!seen.get(key)?.some((old) => shapeOf(old) === shapeOf(f))) features.push(f);
+      local.push([key, f]);
     }
-    for (const key of local) seen.add(key);
+    for (const [key, f] of local) seen.set(key, [...(seen.get(key) || []), f]);
   }
   const limits = [...new Set(layers.flatMap((l) => l.limits || []))];
   const result = {

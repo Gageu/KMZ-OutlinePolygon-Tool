@@ -157,7 +157,7 @@ test('all supplied portals have adapters, public requests use fixed cells and om
     assert.equal(new URL(url).searchParams.get('geometry'), bounds.join(','));
     return { ok: true, json: async () => ({ type: 'FeatureCollection', features: [] }) };
   });
-  const layer = await requestLayer('cleanup', bounds);
+  const layer = await requestLayer('cleanup', [bounds]);
   assert.equal(layer.kind, 'cleanup');
   assert.match(coverageWarning(layer, ring), /incomplete/);
   assert.equal(coverageWarning(layer, [[-121.85, 47.5]]), '');
@@ -166,7 +166,7 @@ test('all supplied portals have adapters, public requests use fixed cells and om
 
 test('saved responses preserve provenance and refuse partial or projected data', async () => {
   const data = { type: 'FeatureCollection', features: [] };
-  const l = serviceLayer('districts', publicBounds('Tacoma'), data, 'records.geojson');
+  const l = serviceLayer('districts', [publicBounds('Tacoma')], data, 'records.geojson');
   assert.match(l.source, /NPS.*records\.geojson/);
   assert.equal(l.kind, 'historic');
   await assert.rejects(

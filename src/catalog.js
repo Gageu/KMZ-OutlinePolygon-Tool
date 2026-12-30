@@ -109,6 +109,9 @@ export const services = {
     'USFWS',
   ],
 };
+// The field with a number for each record. The other services call it OBJECTID.
+const recordFields = { wilderness: 'OBJECTID_1', river: 'objectid', streams: 'objectid' };
+export const recordField = (service) => recordFields[service] || 'OBJECTID';
 // Who publishes each download and what it holds, following the provider's own
 // service page where it says. Read those again before changing this text.
 export const originsChecked = 'December 29, 2026';
@@ -252,6 +255,60 @@ export function covers(boxes, [west, south, east, north]) {
     }
     return false;
   });
+}
+// The outline of the ground that boxes cover together, as closed rings. Outer rings run
+// clockwise and holes the other way. No ring meets itself, because services refuse that.
+export function outlineOf(boxes) {
+  const lines = (a, b) => [...new Set(boxes.flatMap((box) => [box[a], box[b]]))].sort((p, q) => p - q);
+  const xs = lines(0, 2),
+    ys = lines(1, 3);
+  const full = (i, j) => boxes.some(([w, s, e, n]) => w <= xs[i] && e >= xs[i + 1] && s <= ys[j] && n >= ys[j + 1]);
+  // Each side of a full square that has nothing on its other side.
+  const sides = [];
+  for (let i = 0; i + 1 < xs.length; i++)
+    for (let j = 0; j + 1 < ys.length; j++) {
+      if (!full(i, j)) continue;
+      if (!full(i - 1, j)) sides.push([i, j, i, j + 1]);
+      if (!full(i, j + 1)) sides.push([i, j + 1, i + 1, j + 1]);
+      if (!full(i + 1, j)) sides.push([i + 1, j + 1, i + 1, j]);
+      if (!full(i, j - 1)) sides.push([i + 1, j, i, j]);
+    }
+  const rings = [];
+  while (sides.length) {
+    const path = [sides[0].slice(0, 2)];
+    do {
+      const [x, y] = path.at(-1);
+      const [[, , a, b]] = sides.splice(sides.findIndex((s) => s[0] === x && s[1] === y), 1);
+      // Coming back to a corner closes a ring there.
+      const at = path.findIndex((c) => c[0] === a && c[1] === b);
+      if (at < 0) path.push([a, b]);
+      else rings.push([...path.splice(at + 1), [a, b]]);
+    } while (path.length > 1);
+  }
+  return rings.map((ring) => {
+    const turns = ring.filter(([x, y], i) => {
+      const [a, b] = ring.at(i - 1),
+        [c, d] = ring[(i + 1) % ring.length];
+      return (x - a) * (d - y) !== (y - b) * (c - x);
+    });
+    return [...turns, turns[0]].map(([i, j]) => [xs[i], ys[j]]);
+  });
+}
+const rectangular = (boxes) => {
+  const rings = outlineOf(boxes);
+  return rings.length === 1 && rings[0].length === 5;
+};
+// The boxes in groups that each cover one rectangle, as few as joining neighbors gives.
+export function rectanglesOf(boxes) {
+  const groups = boxes.map((box) => [box]);
+  for (let i = 0; i < groups.length; i++) {
+    const j = groups.findIndex((g, k) => k > i && rectangular([...groups[i], ...g]));
+    if (j < 0) continue;
+    groups[i].push(...groups.splice(j, 1)[0]);
+    // The larger group may fit one that was passed over.
+    i = -1;
+  }
+  return groups;
 }
 export function coverageWarning(layer, rings, meters = 0) {
   if (!layer.bounds && !layer.cells?.length) return '';
