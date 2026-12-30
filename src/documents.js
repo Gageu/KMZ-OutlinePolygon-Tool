@@ -117,7 +117,7 @@ export function readDocumentTemplate(data) {
   if (data?.format !== 'review-document-template')
     throw Error(
       data?.format === 'review-figure-template'
-        ? 'This is a figure template. Import it from Figure templates on the Map screen.'
+        ? 'This is a figure template. Import it from Figure templates on the Figures page.'
         : 'This is not a document template from this version of the app.',
     );
   validateDoc(data.doc);

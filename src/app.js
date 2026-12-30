@@ -312,7 +312,10 @@ const sideTabs = {
     ['figure', 'Figure', 'layout'],
     ['shown', 'Layers shown', 'layers'],
   ],
-  template: [['template', 'Template', 'layout']],
+  template: [
+    ['fields', 'Fields', 'checklist'],
+    ['items', 'On the sheet', 'layers'],
+  ],
 };
 function placeExists(x) {
   const [kind, id] = x.split(':');
@@ -474,7 +477,7 @@ const app = {
   // Finish what is typed in the sidebar before the panel shows something else.
   leaveField() {
     const el = document.activeElement;
-    if ($('#inspector').contains(el)) el.blur();
+    if (inPanel(el) || el.id === 'writer') el.blur();
   },
   download,
   fileName,
@@ -702,9 +705,35 @@ function drawBase() {
     `<div class="thumb ${base === 'overview' ? 'overview' : base === 'grid' ? 'grid' : ''}">${base === 'overview' ? icon('globe') : ''}</div><div><h3>Basemap</h3>${esc(bases[base])}${p.offline[base] ? ' · ' + plural(p.offline[base].cells.length, 'cell') : ''}</div>${icon('down')}`;
   $('#basemap').hidden = side() === 'template' || (side() === 'figure' && !stage.job?.live);
 }
+// Editing a layout takes over the space of the map page.
+const editorShown = () => $('main').classList.toggle('editingLayout', page === 'map' && kindOf(place) === 'template');
+// The zoom buttons sit in the corner of the map, also when it is part of a sheet.
+function zoomAt(on, job) {
+  const box = $('#zoom');
+  box.hidden = !on;
+  if (!on) return;
+  let right = 0,
+    bottom = 0;
+  if (job) {
+    const { w, h, slot, boxes } = job.layout;
+    const px = 1 / stage.scale(),
+      [wide, tall] = [62 * px, 134 * px];
+    let foot = slot[1] + slot[3];
+    // Go above a legend or title that the template puts in this corner of the map.
+    const over = job.t.elements.filter((e) => e.type !== 'map' && !(e.type === 'box' && !e.fill)).map((e) => boxes[e.id]);
+    const inWay = () => over.find(([x, y, ew, eh]) => x + ew > slot[0] + slot[2] - wide && x < slot[0] + slot[2] && y < foot && y + eh > foot - tall);
+    for (let hit = inWay(); hit; hit = inWay()) foot = hit[1];
+    if (foot - tall < slot[1]) foot = slot[1] + slot[3];
+    right = 1 - (slot[0] + slot[2]) / w;
+    bottom = 1 - foot / h;
+  }
+  box.style.right = `calc(${100 * right}% + 12px)`;
+  box.style.bottom = `calc(${100 * bottom}% + var(--zoom-gap, 12px))`;
+}
 // Draw what is on the stage, and the controls that go with it.
 function figure() {
   if (!placeExists(place)) setPlace('map');
+  editorShown();
   const kind = kindOf(place),
     f = figures.current(),
     t = f && templateOf(p, f);
@@ -721,6 +750,7 @@ function figure() {
   const live = kind === 'map' || (f && stage.job.live);
   $('#handles').classList.toggle('editing', kind === 'template');
   $('.tools').hidden = kind !== 'map';
+  zoomAt(kind === 'map' || (live && figures.isAdjusting()), f && stage.job);
   $('#coords').hidden = $('#projection').hidden = !live;
   drawBase();
   figures.toolbar();
@@ -835,11 +865,12 @@ function show(next, focus = true) {
   inspector();
   if (!focus) return;
   // Land on the panel title, so the keyboard and a screen reader follow the swap.
-  (panel.querySelector('.panelTitle') || $('.tabs [aria-selected=true]'))?.focus({ preventScroll: true });
+  (panelTitle() || $('.tabs [aria-selected=true]'))?.focus({ preventScroll: true });
 }
 function goBack() {
   const was = view;
-  tab = was?.from || tab;
+  // The lists of a layout stay where they are, whatever is selected.
+  if (side() !== 'template') tab = was?.from || tab;
   view = was?.back || null;
   inspector();
   if (kindOf(place) === 'figure') figures.handles();
@@ -850,11 +881,16 @@ function goBack() {
     split: '[data-act=split]',
     style: `[data-act="style:${was?.id}"]`,
     element: `[data-act="elSelect:${was?.id}"]`,
+    field: `[data-act="fieldEdit:${was?.id}"]`,
   }[was?.kind];
   ((back && panel.querySelector(back)) || $('.tabs [aria-selected=true]'))?.focus({ preventScroll: true });
 }
 
-const panelKey = () => place + (view ? view.kind + (view.id ?? '') : tab);
+// The panel of a layout lists things, and their settings open beside the sheet.
+const panelKey = () => place + (view && side() !== 'template' ? view.kind + (view.id ?? '') : tab);
+const settings = $('#props');
+const inPanel = (el) => panel.contains(el) || settings.contains(el);
+const panelTitle = () => (side() === 'template' ? settings : panel).querySelector('.panelTitle');
 const hasOpenList = CSS.supports('selector(select:open)');
 let listTimer,
   choosingColor = false;
@@ -864,10 +900,10 @@ function inspector() {
     // Replacing a field mid-entry moves its caret, and its change event would be
     // lost. Leave an uncommitted value alone and update only the results.
     const el = document.activeElement;
-    const typing = el.type === 'number' || el.dataset.own === 'name';
-    if (typing && panel.contains(el) && el.value !== el.defaultValue) return drawStrip();
+    const typing = el.type === 'number' || el.dataset.own === 'name' || el.matches('textarea[data-fprop],input[data-fprop]:not([type=checkbox])');
+    if (typing && inPanel(el) && el.value !== el.defaultValue) return drawStrip();
     // A redraw would also close a list or color window the user has just opened.
-    if ((hasOpenList && panel.querySelector('select:open')) || (choosingColor && panel.querySelector('[type=color]'))) {
+    if ((hasOpenList && $('#inspector select:open, #props select:open')) || (choosingColor && $('#inspector [type=color], #props [type=color]'))) {
       listTimer = setTimeout(inspector, 150);
       return drawStrip();
     }
@@ -1109,7 +1145,7 @@ function setLook({ dataset, value }, done) {
     letGo();
   });
 }
-panel.addEventListener('click', ({ target: t }) => t.type === 'color' && (choosingColor = true));
+document.addEventListener('click', ({ target: t }) => t.type === 'color' && inPanel(t) && (choosingColor = true));
 for (const type of ['pointerdown', 'keydown', 'change', 'focusout'])
   document.addEventListener(type, () => (choosingColor = false), true);
 panel.addEventListener('input', ({ target: t }) => t.dataset.look && t.type === 'color' && setLook(t));
@@ -1295,7 +1331,7 @@ function drawInspector() {
     view = null;
   if (['group', 'filter', 'split'].includes(view?.kind) && !p.features.length) view = null;
   if (view?.kind === 'note' && !figures.hasNote(view.id)) view = null;
-  if (view?.kind === 'element' && !editor.valid()) view = null;
+  if (side() === 'template' && !editor.valid()) view = null;
   // Undo can take away or move what the style panel was changing.
   if (view?.kind === 'style') {
     const name = styled(view.id)?.name;
@@ -1315,8 +1351,9 @@ function drawInspector() {
       : boundaryTab();
   if (shownPanel !== key) {
     shownPanel = key;
-    panel.scrollTop = view ? 0 : scrolls[key] || 0;
+    panel.scrollTop = view && kind !== 'template' ? 0 : scrolls[key] || 0;
   }
+  if (kind === 'template') editor.settings();
   drawStrip();
   highlight();
 }
@@ -1342,7 +1379,14 @@ function menuItems(key) {
   const [kind, n] = key.split(':'),
     i = Number(n);
   if (kind === 'places' || kind === 'figure') return figures.menu(kind);
-  if (kind === 'addElement') return editor.menu();
+  if (kind === 'template') return editor.menu();
+  if (kind === 'more')
+    return [
+      { id: 'resources', label: 'Resources', on: page === 'resources' || undefined },
+      { id: 'comments', label: 'Comment review (new tab)' },
+      '-',
+      { id: 'privacy', label: 'How project data is handled…' },
+    ];
   const flag = (id, label, off) => ({ id: 'flag:' + id, label, on: p[id], off });
   if (kind === 'site')
     return [
@@ -1418,7 +1462,7 @@ $('.tabs').addEventListener('keydown', (e) => {
     at = list.indexOf(tab);
   const next = { Home: list[0], End: list.at(-1) }[e.key] || list.at((at + (e.key === 'ArrowLeft' ? -1 : 1)) % list.length);
   if (next === tab) return;
-  view = null;
+  if (side() !== 'template') view = null;
   tab = next;
   inspector();
   $('#tab-' + tab).focus();
@@ -1665,6 +1709,8 @@ function navigate(next) {
   page = next;
   drawBase();
   $('main').classList.toggle('workflow', page === 'workflow');
+  $('#moreMenu').classList.toggle('here', page === 'resources');
+  editorShown();
   inspector();
   all('header [data-page]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.page === page));
   $('#mapPage').hidden = next !== 'map';
@@ -2682,6 +2728,12 @@ async function act(id) {
       changed('remove document logo');
       workspace();
       break;
+    case 'resources':
+      navigate('resources');
+      break;
+    case 'comments':
+      open('./comments/', '_blank', 'noopener');
+      break;
     case 'home':
       if ($('#start').hidden) start.show(p.name);
       break;
@@ -3212,7 +3264,8 @@ document.addEventListener('click', (e) => {
   }
   else if (d.tab) {
     tab = d.tab;
-    view = null;
+    // What is selected on a sheet stays selected.
+    if (side() !== 'template') view = null;
     inspector();
     if (kindOf(place) === 'template') editor.boxes();
     else figures.handles();
@@ -3255,7 +3308,7 @@ document.addEventListener('input', ({ target: t }) => {
   }
 });
 document.addEventListener('change', ({ target: t }) => {
-  if (page === 'map' && panel.contains(t)) {
+  if (page === 'map' && (inPanel(t) || t.id === 'writer')) {
     figures.change(t);
     editor.change(t);
   }
@@ -3342,7 +3395,7 @@ document.addEventListener('keydown', (e) => {
     if (open || !$('#start').hidden) return;
     // A number still being typed is applied only when its field loses focus.
     const el = document.activeElement;
-    if (el.matches('input[data-setting][type=number],input[data-own]')) {
+    if (el.matches('input[data-setting][type=number],input[data-own],#props :is([data-fprop],[data-prop],[data-tprop])')) {
       el.blur();
       el.focus();
       // Keep the attempted value and its inline correction on screen.

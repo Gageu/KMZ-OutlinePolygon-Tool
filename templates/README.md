@@ -4,7 +4,7 @@ A template is the layout of a figure: the paper, where the map sits, the title b
 
 ## Use a template
 
-1. Choose **New figure** on the map screen and pick a template. The project gets its own copy the first time you use one of the built-in five.
+1. Choose **New figure** on the Figures page and pick a template. The project gets its own copy the first time you use one of the built-in five.
 2. Fill in the fields under **Figure** in the sidebar.
 3. Choose **Change** to give a figure another template. Values the new one has no field for are kept, and return if you change back.
 
@@ -12,12 +12,13 @@ A template is the layout of a figure: the paper, where the map sits, the title b
 
 ## Edit the layout
 
-Choose **Edit layout**. The sheet shows a real figure while you work.
+Choose **Edit layout**. The sheet shows a real figure while you work. Lists are on the left, and the settings of what you select are on the right. With nothing selected, the right side has the template's name, paper and font.
 
-- Drag elements to move them and pull the handles to resize. They snap to edges and centers nearby. Hold Alt to turn that off, or Shift to move in a straight line. Arrow keys nudge the selected element, and the sidebar takes exact inches.
-- Elements can sit on top of the map. The list in the sidebar runs from front to back. A filled box carries what is on it when you move it.
-- **Add field** creates something to fill in: one line, a paragraph or an image. Choose whether each figure has its own value or all figures share one, and whether it is required before export.
-- A change reaches every figure that uses the template. The toolbar names them. **Change only Figure N** makes a copy for that figure instead.
+- The row over the sheet adds text, fields, images, boxes and lines. Double-click text to write on the sheet, and press Escape when you are done.
+- Drag elements to move them and pull the handles to resize. They snap to edges and centers nearby. Hold Alt to turn that off, or Shift to move in a straight line. Arrow keys nudge the selected element, and its settings take exact inches.
+- Elements can sit on top of the map. **Bring forward** and **Send back** move an element past the next one it touches. **On the sheet** lists everything by kind, and pointing at a row shows where it is. A filled box carries what is on it when you move it.
+- **Add field** creates something to fill in: one line, a paragraph or an image. Choose whether each figure has its own value or all figures share one. Select a field to add help text, a default, or make it required before export. The sheet shows where it is used.
+- A change reaches every figure that uses the template. The bar at the top names them. **Change only Figure N** makes a copy for that figure instead.
 
 ## Have an AI agent write one
 

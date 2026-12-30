@@ -8,12 +8,15 @@
   gap: 6px;
   flex-shrink: 0;
   height: 43px;
-  padding: 0 21px 0 10px;
-  border-bottom: 1px solid var(--line);
+  padding: 0 21px 0 14px;
+  background: var(--paper);
+  /* The open sheet covers this line and joins its toolbar. */
+  box-shadow: inset 0 -1px var(--line);
 }
 #placeTabs {
   display: flex;
-  height: 100%;
+  align-self: flex-end;
+  height: 37px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -27,8 +30,10 @@
   height: 100%;
   max-width: 220px;
   gap: 7px;
-  padding-inline: 13px;
-  border-radius: 0;
+  padding-inline: 14px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 5px 5px 0 0;
   color: var(--prose);
   font-size: 13.5px;
   font-weight: 550;
@@ -48,17 +53,10 @@
   text-overflow: ellipsis;
 }
 #placeTabs [aria-selected='true'] {
+  border-color: var(--line);
+  background: var(--white);
   color: var(--green);
-}
-#placeTabs [aria-selected='true']::after {
-  content: '';
-  position: absolute;
-  height: 3px;
-  bottom: 0;
-  left: 6px;
-  right: 6px;
-  background: var(--green);
-  border-radius: 3px 3px 0 0;
+  font-weight: 650;
 }
 #placeTabs .mark {
   flex-shrink: 0;
@@ -73,7 +71,7 @@
 #places > [data-act='newFigure'] {
   flex-shrink: 0;
   min-height: 31px;
-  margin-left: 4px;
+  margin: 5px 0 0 4px;
   padding: 4px 11px 4px 8px;
   border-style: dashed;
   box-shadow: none;
@@ -89,6 +87,52 @@
   white-space: nowrap;
 }
 
+/* The bar that takes the place of the tabs while a layout is edited */
+#editorBar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  height: 43px;
+  padding: 0 14px 0 21px;
+  border-bottom: 1px solid var(--band-edge);
+  background: var(--band);
+  font-size: 13px;
+}
+#editorBar p {
+  flex: 0 1 auto;
+  overflow: hidden;
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#editorBar b {
+  font-weight: 650;
+}
+#editorBar span {
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--prose);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#editorBar button {
+  flex-shrink: 0;
+  min-height: 31px;
+  font-size: 13px;
+}
+#editorBar button:not(.inline) {
+  padding: 4px 12px;
+}
+#editorBar .inline {
+  margin: 0;
+}
+#editorBar .outline {
+  margin-left: auto;
+}
+
 /* Toolbars of a figure and of a layout */
 #mapPage .toolbar {
   flex-shrink: 0;
@@ -102,11 +146,11 @@
   gap: 4px;
   min-width: 0;
 }
-#figureTools button:not(.outline) {
+:is(#figureTools, #editorTools) button:not(.outline) {
   padding: 7px 8px;
   color: var(--tool-ink);
 }
-#figureTools button {
+:is(#figureTools, #editorTools) button {
   font-size: 13px;
 }
 #figureTools [aria-pressed='true'] {
@@ -114,20 +158,21 @@
   border-color: var(--green);
   color: var(--green);
 }
-#figureTools b {
+:is(#figureTools, #editorTools) b {
   height: 21px;
   margin: 0 8px;
   border-left: 1px solid var(--line);
 }
-:is(#figureTools, #editorTools) .end {
+#figureTools .end {
   margin: 0 0 0 auto;
 }
-#editorTools p {
-  overflow: hidden;
-  margin: 0 8px;
+#editorTools span {
+  margin-right: 6px;
+  color: var(--muted);
   font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+#editorTools svg {
+  width: 17px;
 }
 
 /* The working map fills the space, without a sheet around it */
@@ -150,6 +195,32 @@
 }
 #stage.bare #hint {
   bottom: 14px;
+}
+
+/* Zoom, in the corner of the map */
+#zoom {
+  position: absolute;
+  border: 1px solid var(--field-edge);
+  border-radius: 7px;
+  background: var(--white);
+  box-shadow: 0 2px 9px var(--shadow-soft);
+}
+#zoom button {
+  width: 36px;
+  height: 36px;
+  min-height: 0;
+  padding: 0;
+  color: var(--tool-ink);
+}
+#zoom button:hover {
+  color: var(--green);
+}
+#zoom button + button {
+  border-top-color: var(--line);
+  border-radius: 0;
+}
+#zoom button:last-child {
+  border-radius: 0 0 6px 6px;
 }
 
 /* Notes */
@@ -223,7 +294,10 @@
 .elBox.on {
   outline: 2px solid var(--map-selection);
 }
-.elBox.on:focus-visible {
+.elBox.uses {
+  outline: 2px dashed var(--map-selection);
+}
+.elBox:focus-visible {
   outline: 3px solid var(--focus);
 }
 .grip {
@@ -249,6 +323,92 @@
   border: 0 solid var(--redline);
   border-width: 1px 0 0 1px;
   pointer-events: none;
+}
+
+#writer {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 2px solid var(--green);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 3px var(--white);
+  color: var(--ink);
+  field-sizing: content;
+  resize: none;
+}
+/* Lists on the left, the sheet in the middle, settings on the right. */
+#bench {
+  display: contents;
+}
+.editingLayout #bench {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.editingLayout #stage {
+  min-width: 0;
+}
+.editingLayout .project {
+  display: none;
+}
+.editingLayout .tabs {
+  border-top: 0;
+}
+.editingLayout .groups [aria-current='true'] {
+  background: var(--pale);
+  color: var(--green);
+}
+.sheetList {
+  margin-bottom: 0;
+}
+.sheetList button {
+  gap: 10px;
+  min-height: 32px;
+  padding-block: 4px;
+  font-size: 13.5px;
+  font-weight: 450;
+}
+.sheetList svg {
+  flex-shrink: 0;
+}
+.sheetList span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sheetList [aria-current='true'] {
+  font-weight: 600;
+}
+.sheetList [aria-current='true'] svg {
+  color: var(--green);
+}
+#props {
+  flex: 0 0 264px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px 19px 14px;
+  border-left: 1px solid var(--line);
+  background: var(--white);
+  scrollbar-width: thin;
+  scrollbar-color: var(--pick-edge) transparent;
+}
+#props .panelTitle {
+  margin-bottom: 12px;
+}
+#props .panelTitle + .fine {
+  margin: -8px 0 14px;
+}
+#inspector .tip,
+#props .tip {
+  margin-top: 16px;
+}
+#props .pair :is(input, select) {
+  height: 38px;
+}
+.usesFields .inline {
+  margin: 0;
 }
 
 /* Sidebar */
@@ -287,7 +447,7 @@
 .figureField {
   margin-bottom: 12px;
 }
-:where(main:not(.workflow)) #inspector .figureField label {
+:where(main:not(.workflow)) :is(#inspector, #props) .figureField label {
   margin: 0;
 }
 .figureField > .fine {
@@ -309,7 +469,7 @@
 dialog .needed {
   color: var(--caution-ink);
 }
-#inspector label + .needed {
+:is(#inspector, #props) label + .needed {
   margin-top: -6px;
   margin-bottom: 11px;
 }
@@ -353,19 +513,19 @@ dialog .needed {
   line-height: 1.45;
   white-space: normal;
 }
-#inspector .kept {
+:is(#inspector, #props) .kept {
   margin-top: 16px;
 }
-#inspector .props .custom input {
+:is(#inspector, #props) .props .custom input {
   margin-left: auto;
 }
-#inspector .props .pair {
+:is(#inspector, #props) .props .pair {
   align-items: flex-end;
 }
 #insertField {
   margin: -3px 0 12px;
 }
-#inspector input:user-invalid {
+:is(#inspector, #props) input:user-invalid {
   border-color: var(--invalid);
 }
 
@@ -616,8 +776,18 @@ progress {
     max-width: 150px;
     padding-inline: 9px;
   }
-  #figureTools b {
+  :is(#figureTools, #editorTools) b {
     margin-inline: 3px;
+  }
+  #editorTools :is(svg, span) {
+    display: none;
+  }
+  #editorBar {
+    padding-inline: 12px 8px;
+  }
+  #props {
+    flex-basis: 226px;
+    padding-inline: 14px;
   }
 }
 @media (max-width: 780px) {
@@ -638,14 +808,15 @@ progress {
   #figureTools {
     overflow-x: auto;
   }
-  #figureTools span {
-    display: none;
-  }
-  #editorTools p {
+  :is(#figureTools, .tools) span {
     display: none;
   }
   #stage.bare #paper {
     width: 100% !important;
+  }
+  /* Room for the hint, which is as wide as the map here. */
+  #stage.bare #zoom {
+    --zoom-gap: 56px;
   }
   dialog.wideDialog {
     width: 100%;
@@ -668,7 +839,22 @@ progress {
     max-height: 6.2in;
   }
 }
+/* Too narrow to edit a layout: the sheet, a way back and the reason. */
+@media (max-width: 899px) {
+  .editingLayout .tabs,
+  .editingLayout .toolbar,
+  #editorBar span,
+  #editorBar .inline {
+    display: none;
+  }
+}
+@media (max-width: 780px) {
+  .editingLayout #bench {
+    display: contents;
+  }
+}
 /* Hidden labels are positioned, and without this they stretch the whole page. */
-#inspector {
+#inspector,
+#props {
   position: relative;
 }

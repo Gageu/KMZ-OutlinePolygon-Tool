@@ -25,7 +25,7 @@ import { documentTemplate, lostFigures, readDocumentTemplate } from '../src/docu
 import { carryOver } from '../src/groups.js';
 import { agentGuide, problemText } from '../src/guideText.js';
 import { point } from '../src/layers.js';
-import { ridersOf, snapTo } from '../src/layoutEditor.js';
+import { contents, elementPlace, nextOver, ridersOf, snapTo } from '../src/layoutEditor.js';
 import { anchorAt, spotOf } from '../src/notes.js';
 import { pdfFile } from '../src/pdf.js';
 import { createProject, readProject, withoutSpareImages } from '../src/project.js';
@@ -385,4 +385,14 @@ test('newer site data keeps the group and filter state of each feature', () => {
   assert.equal(carryOver(old, [site(), site(), site(), site()]).unsure, 4);
   assert.equal(carryOver([site({ group: 'g1' })], [site(), site()]).unsure, 0);
   assert.equal(carryOver(old, [site({ name: 'Well' })]).unsure, 1);
+});
+
+test('the sheet list groups by kind, and order moves past what an element touches', () => {
+  const e = (id, type, x, y, w, h) => ({ id, type, x, y, w, h });
+  const t = { elements: [e('a', 'text', 0, 5, 2, 1), e('far', 'line', 9, 0, 0, 3), e('b', 'text', 0, 1, 2, 1), e('top', 'box', 1, 4, 3, 3)] };
+  assert.deepEqual(contents(t).map(([name, list]) => [name, ...list.map((x) => x.id)]), [['Text', 'b', 'a'], ['Lines and boxes', 'far', 'top']]);
+  assert.equal(elementPlace(t.elements[1]), '9 in from left');
+  assert.equal(nextOver(t, t.elements[0], 1), 3);
+  assert.equal(nextOver(t, t.elements[0], -1), -1);
+  assert.equal(nextOver(t, t.elements[3], -1), 0);
 });
