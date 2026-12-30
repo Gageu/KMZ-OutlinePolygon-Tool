@@ -406,6 +406,118 @@ aside {
 .way {
   margin-top: 16px;
 }
+/* One reference layer. Settings under a checkbox line up with its text. */
+:is(#inspector, #props) .tied {
+  margin-left: 25px;
+}
+.layerHead {
+  align-items: flex-start;
+}
+/* The symbol opens its color and style, so it is framed like a list to choose from. */
+.layerHead .mark {
+  align-self: flex-start;
+  gap: 2px;
+  margin: 1px 3px 0 4px;
+  padding: 3px 4px 3px 5px;
+  min-height: 32px;
+  border-color: var(--field-edge);
+  border-radius: 5px;
+  background: var(--white);
+}
+.layerHead .mark svg:not(.swatch) {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.4;
+}
+.layerHead .panelTitle {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 5px 0;
+}
+.layerHead + .groupFacts {
+  margin-top: 0;
+}
+.layerHead + .groupFacts .inline {
+  margin-inline: 0;
+  padding-inline: 0;
+}
+.kindsHead {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 30px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.kindsHead input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--green);
+}
+.kindsHead select {
+  width: auto;
+  max-width: 100%;
+  min-height: 30px;
+  margin: 0 0 0 -5px;
+  padding: 3px 4px;
+  border-color: transparent;
+  background-color: transparent;
+  font-weight: 600;
+}
+.kindsHead select:hover {
+  border-color: var(--pick-edge);
+}
+:is(#inspector, #props) :is(.kinds, .screenHidden) {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.kind .count {
+  flex: none;
+  margin-left: auto;
+  padding-left: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+:is(#inspector, #props) .around {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+:is(#inspector, #props) .around label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.around input[type='number'] {
+  width: 58px;
+  min-height: 32px;
+  margin: 0;
+  padding: 4px 8px;
+  appearance: textfield;
+}
+.around input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.kind > span:not(.count) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#groupMark .cut {
+  stroke-width: 2;
+  stroke-dasharray: 7 6;
+}
+#groupMark .halo.cut {
+  stroke-width: 5;
+  stroke-dasharray: none;
+  opacity: 0.7;
+}
 .groupCount {
   display: flex;
   align-items: flex-end;
@@ -782,6 +894,9 @@ aside {
 .layer .mark {
   flex: none;
   padding: 5px 4px;
+}
+.layer .mark:hover {
+  border-color: var(--pick-edge-hover);
 }
 .layer .rowName {
   padding-left: 5px;

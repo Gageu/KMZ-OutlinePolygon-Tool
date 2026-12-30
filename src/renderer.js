@@ -5,13 +5,15 @@ import { MapCanvas } from './mapCanvas.js';
 import { legacy } from './cells.js';
 import { fitTo, mapSlot, mark, marks, sceneOf, templateOf } from './figures.js';
 import { groupName } from './groups.js';
+import { drawnLayer } from './layerTrim.js';
 import { picture } from './images.js';
 import { noteBoxes, outsideFrame } from './notes.js';
 import { paintNotes, paintSheet, sheetJob } from './sheet.js';
 import { areaLook, siteLook } from './symbols.js';
 
 // What a map canvas needs to draw a scene, for Map and for figures alike.
-export function mapOptions(p, scene, result) {
+// `included` holds the site features that a trimmed layer is measured from.
+export function mapOptions(p, scene, result, included = []) {
   const parts = result?.parts || [];
   return {
     base: scene.base,
@@ -23,7 +25,7 @@ export function mapOptions(p, scene, result) {
     ringIds: parts.map((r) => r.id),
     outline: scene.outline,
     sites: scene.sites,
-    layers: scene.layers.map((l) => ({ ...l, visible: true })),
+    layers: scene.layers.map((l) => ({ ...drawnLayer(l, p, included, result), visible: true })),
     rings: result?.rings || [],
     holes: result?.holes || [],
     ghosts: parts.map((r) => r.convexRingWgs84),
@@ -59,7 +61,7 @@ export function figureRenderer(getData) {
       t,
       p.values,
       ...['name', 'location', 'units', 'sample', 'siteStyle', 'areaStyle', 'groups'].map((k) => p[k]),
-      scene.layers.map((l) => [l.id, l.name, l.color, l.style, l.kind, l.service, l.source, marks(l.features)]),
+      scene.layers.map((l) => [l.id, l.name, l.color, l.style, l.kind, l.service, l.source, l.filter, marks(l.features)]),
       f.image || !t ? '' : [marks(p.features), p.types, p.hidden, p.foldersOff, mark(result)],
       used.filter((id) => id && Object.hasOwn(p.images, id)).map((id) => mark(p.images[id])),
       mark(p.offline[scene.base]?.tiles),
@@ -87,7 +89,7 @@ export function figureRenderer(getData) {
       map.sharp = scale;
       map.resize(slot[2], slot[3]);
       map.setData({ includedFeatures: included, excludedFeatures: excluded });
-      map.setOptions({ ...mapOptions(p, job.scene, result), ...slotOptions(t) });
+      map.setOptions({ ...mapOptions(p, job.scene, result, included), ...slotOptions(t) });
       view = fitTo(f.view, slot[2], slot[3]);
       map.setView(view);
       map.avoid = noteBoxes(job, view);

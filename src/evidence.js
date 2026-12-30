@@ -1,6 +1,7 @@
 import { coverageWarning } from './catalog.js';
 import { formatArea, formatDistance } from './geo.js';
 import { leftOut } from './layers.js';
+import { screened } from './layerKinds.js';
 import { groupName } from './groups.js';
 
 const ringsOf = (result) => result.rings || result.ringWgs84;
@@ -49,15 +50,18 @@ export function groupTable(p, result) {
   ];
 }
 
+const nothingChecked = (l) =>
+  l.features.length ? 'No features of this layer were screened.' : 'No features returned. Check source coverage.';
 export function summary(p, i, result, hits, near) {
   const layer = p.layers[i];
   if (!result) return 'Screening unavailable until a boundary is verified.';
   const inside = hits[i] || [],
-    around = near?.[i] || [];
+    around = near?.[i] || [],
+    checked = screened(layer).features.length;
   return [
-    layer.features.length
-      ? `${inside.length} of ${layer.features.length} features touch or overlap the review area.`
-      : 'No features returned. Check source coverage.',
+    checked
+      ? `${inside.length} of ${checked} features touch or overlap the review area.`
+      : nothingChecked(layer),
     byGroup(p, i, result, inside),
     reachNote(p, i, result, inside),
     hollowNote(i, result, around),
@@ -85,12 +89,12 @@ export function screeningTable(p, result, hits, near) {
     ];
     return [
       l.name,
-      `${inside.length} of ${l.features.length}`,
+      `${inside.length} of ${screened(l).features.length}`,
       ...(p.searchMeters ? [String(around.length)] : []),
       [...matches.slice(0, shown), matches.length > shown ? `and ${matches.length - shown} more` : '']
         .filter(Boolean)
         .join('\n') ||
-        (l.features.length ? 'No mapped match' : 'No features returned. Check source coverage.'),
+        (screened(l).features.length ? 'No mapped match' : nothingChecked(l)),
       [hollowNote(i, result, around), leftOut(l), coverageWarning(l, ringsOf(result), p.searchMeters), l.notes].filter(Boolean).join('\n'),
     ];
   });
@@ -204,7 +208,7 @@ export function screeningLog(p, result, hits, near) {
   p.layers.forEach((l, i) => {
     const prefix = [p.name, l.name, l.source, summary(p, i, result, hits, near)];
     if (!hits[i]?.length && !near[i]?.length)
-      rows.push([...prefix, '', result ? 'No mapped match' : 'Not screened', '', l.notes, '']);
+      rows.push([...prefix, '', result && (screened(l).features.length || !l.features.length) ? 'No mapped match' : 'Not screened', '', l.notes, '']);
     for (const f of hits[i] || [])
       rows.push([
         ...prefix,

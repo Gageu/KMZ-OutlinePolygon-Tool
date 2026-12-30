@@ -1,3 +1,5 @@
+import { screened } from './layerKinds.js';
+
 // Undo history for the open project. It lives in memory only and is never
 // written to browser storage.
 
@@ -80,7 +82,7 @@ export class History {
 
 const geometryKeys = ['hidden', 'mode', 'vertices', 'buffer', 'units', 'hollows', 'hollowMin'];
 // Layers that the outline stays off while it is simplified.
-export const clearLayers = (p) => p.layers.filter((l) => l.clear);
+export const clearLayers = (p) => p.layers.filter((l) => l.clear).map(screened);
 // Restoring a text edit should not rebuild an identical boundary.
 export function sameBoundary(a, b) {
   const list = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);

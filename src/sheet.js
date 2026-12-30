@@ -5,6 +5,7 @@ import { credit as offlineCredit } from './cells.js';
 import { fill, mapSlot, sceneOf, valueOf, varsOf } from './figures.js';
 import { picture, placeImage } from './images.js';
 import { layerLook, services, symbolOf } from './layers.js';
+import { drawnLayer } from './layerTrim.js';
 import { drawNotes } from './notes.js';
 import { areaFill, areaLook, dashes, drawMarker, siteLook, strokeWidth } from './symbols.js';
 
@@ -36,7 +37,11 @@ export function legendEntries(p, scene, { included, excluded, result }) {
       symbolOf(included),
       siteLook(p),
     ]);
-  for (const l of scene.layers) entries.push([l.name, l.features.length ? symbolOf(l.features) : 'area', layerLook(l)]);
+  // The symbol is that of the features drawn. A layer whose filter leaves none is not on the map.
+  for (const l of scene.layers) {
+    const { features } = drawnLayer(l, p, included, result);
+    if (features.length || !l.features.length) entries.push([l.name, features.length ? symbolOf(features) : 'area', layerLook(l)]);
+  }
   if (scene.excluded && excluded.length) entries.push(['Excluded features', 'excluded']);
   if (scene.ghost && result) entries.push(['Convex outline', 'ghost']);
   return entries;

@@ -5,6 +5,7 @@ import { validateImages } from './images.js';
 import { validateTemplates } from './templates.js';
 import { colors, validateFeature } from './layers.js';
 import { validateGroups } from './groups.js';
+import { validateFilter } from './layerKinds.js';
 import { SQ_METERS_PER_ACRE } from './geo.js';
 import { checkStyle } from './symbols.js';
 import { MAX_VERTICES } from './polygonOptimizer.js';
@@ -146,6 +147,7 @@ export function readProject(data) {
     if (![undefined, true, false].includes(l.clear)) throw Error('Invalid layer settings.');
     if (l.color !== undefined && !/^#[0-9a-f]{6}$/i.test(l.color)) throw Error('Invalid layer color.');
     checkStyle(l.style, false);
+    validateFilter(l.filter);
     l.features.forEach(validateFeature);
     if (l.limits !== undefined && !texts(l.limits)) throw Error('Invalid layer import notes.');
     if (l.omitted !== undefined) {

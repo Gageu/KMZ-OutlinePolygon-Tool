@@ -47,7 +47,7 @@ export function createStage({ map, stage, paper, sheet, over }) {
     sheet.hidden = over.hidden = true;
     viewport.hidden = false;
     fillStage();
-    map.setOptions({ ...mapOptions(p, sceneOf(p), result), showScale: true, showNorth: true, avoid: [], locked: false });
+    map.setOptions({ ...mapOptions(p, sceneOf(p), result, map.includedFeatures), showScale: true, showNorth: true, avoid: [], locked: false });
   }
   function drawFigure(p, f, t, data, locked) {
     job = sheetJob(p, f, t, data, { screen: true });
@@ -69,7 +69,7 @@ export function createStage({ map, stage, paper, sheet, over }) {
       const wanted = fitTo(f.view, w, h);
       // Rounding alone is no reason to interrupt a map that is still gliding.
       if (Object.entries(wanted).some(([k, v]) => Math.abs(map[k] - v) > 1e-9 * v)) map.setView(wanted);
-      map.setOptions({ ...mapOptions(p, job.scene, data.result), ...slotOptions(t), avoid: noteBoxes(job, wanted), locked });
+      map.setOptions({ ...mapOptions(p, job.scene, data.result, data.included), ...slotOptions(t), avoid: noteBoxes(job, wanted), locked });
     }
     drawOver();
   }

@@ -5,6 +5,7 @@ import { csvData, gpxData, shapes } from './gis.js';
 import { decodeXml, extractKmz, isZipBytes, parseZipDirectory } from './zip.js';
 import { LocalProjection, ringList } from './geo.js';
 import { lookOf } from './symbols.js';
+import { skipped } from './layerKinds.js';
 import { SpatialIndex, buildPolyYSlabIndex, pointInPolyFast, pointInPolygon } from './geometry.js';
 
 export const colors = {
@@ -197,14 +198,16 @@ export async function readLayer(file) {
   };
 }
 
-// What screening cannot see in a layer's source file. Features switched off in
+// What screening does not see of a layer, because of its file or a choice made here. Features switched off in
 // Google Earth stay with the layer, so that they can be included later.
-export function leftOut({ omitted = [], limits = [] }) {
+export function leftOut(layer) {
+  const { omitted = [], limits = [] } = layer;
   const n = omitted.length;
   return [
     n
       ? `${n} ${n === 1 ? 'feature' : 'features'} switched off in the source file ${n === 1 ? 'was' : 'were'} not screened.`
       : '',
+    skipped(layer),
     ...limits,
   ]
     .filter(Boolean)

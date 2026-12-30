@@ -12,6 +12,7 @@ import { layerLook } from './layers.js';
 import { areaFill, dashes, drawMarker, inkOf, lookOf, markerRadius, markerReach, strokeWidth } from './symbols.js';
 import { METERS_PER_FOOT, ringList } from './geo.js';
 import { featureAt } from './groups.js';
+import { pointInPolygon } from './geometry.js';
 
 // Draw on the processor. A site can hold thousands of lines, which overloads a
 // weak graphics chip, and a graphics crash would erase the map.
@@ -417,7 +418,7 @@ export class MapCanvas {
     } else this._drawTiles(ctx, w, h);
     for (const layer of this.layers || []) {
       if (!layer.visible) continue;
-      this._drawFeatures(ctx, layer.features, this._styleOf(layerLook(layer)));
+      this._drawLayer(ctx, layer.features, this._styleOf(layerLook(layer)), layer.clip);
     }
     if (this.hoverOver.length && !this.exporting) this._drawHovered(ctx, this.hoverOver[0]);
     if (this.showConvexGhost)
@@ -478,11 +479,24 @@ export class MapCanvas {
       { stroke: '#fff', lineWidth: lineWidth + 4 },
       { stroke: look.stroke, lineWidth },
     ])
-      this._drawFeatures(ctx, [{ ...f, points: [] }], line);
+      this._drawLayer(ctx, [{ ...f, points: [] }], line, layer.clip);
     for (const c of f.points) {
+      if (!within(layer.clip, c)) continue;
       const { x, y } = this.toScreen(...c);
       drawMarker(ctx, look.marker, x, y, look.radius + 3, look.pointFill, 3);
     }
+  }
+  // Draw a layer, cut off at the rings of `clip`. The cut has no line of its own,
+  // because the feature goes on past it. A marker is drawn whole or not at all.
+  _drawLayer(ctx, features, style, clip) {
+    if (!clip) return this._drawFeatures(ctx, features, style);
+    ctx.save();
+    ctx.beginPath();
+    for (const ring of clip) this._trace(ctx, ring, true);
+    ctx.clip();
+    this._drawFeatures(ctx, features, { ...style, keep: () => false });
+    ctx.restore();
+    this._drawFeatures(ctx, features, { ...style, pointsOnly: true, keep: (c) => within(clip, c) });
   }
   // What the drawing functions need for a look. Patterns are made once.
   _styleOf(look) {
@@ -864,7 +878,9 @@ export class MapCanvas {
 
     for (const f of features) {
       if (!this._inView(f)) continue;
-      if (f.type === 'polygon' || f.type === 'overlay') {
+      if (style.pointsOnly) {
+        // The shapes are drawn already.
+      } else if (f.type === 'polygon' || f.type === 'overlay') {
         for (const [idx, outer] of f.polylines.entries()) {
           ctx.beginPath();
           for (const ring of [outer, ...(f.holes?.[idx] || [])]) {
@@ -888,6 +904,7 @@ export class MapCanvas {
       if (f.points.length > 0) {
         if (style.marker) ctx.setLineDash([]);
         for (const [lon, lat] of f.points) {
+          if (style.keep && !style.keep([lon, lat])) continue;
           const { x, y } = this.toScreen(lon, lat);
           drawMarker(ctx, style.marker, x, y, style.radius || 5, style.pointFill, style.edge || 1.4);
         }
@@ -1308,7 +1325,7 @@ export class MapCanvas {
     const scale = [kx, kx / Math.cos((lat * Math.PI) / 180)];
     const found = [];
     for (const layer of [...(this.layers || [])].reverse()) {
-      if (!layer.visible) continue;
+      if (!layer.visible || !within(layer.clip, [lon, lat])) continue;
       const reach = markerReach(layerLook(layer)) + (touch ? 10 : 3);
       const pad = reach / this.worldPx;
       const f = layer.features.findLast((f) => {
@@ -1383,6 +1400,13 @@ export class MapCanvas {
   }
 }
 
+const corners = new WeakMap();
+// Whether a place is inside any of the rings a layer is cut off at, if it is.
+function within(clip, [x, y]) {
+  if (!clip) return true;
+  if (!corners.has(clip)) corners.set(clip, clip.map((ring) => ring.map((c) => ({ x: c[0], y: c[1] }))));
+  return corners.get(clip).some((ring) => pointInPolygon({ x, y }, ring) !== 'outside');
+}
 const nothing = { point: '', ring: -1, over: [] };
 
 // The middle of two fingers and the distance between them.

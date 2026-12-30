@@ -223,7 +223,7 @@ export function figureUI(app) {
       ${line('excluded', 'Features left out', show.excluded)}
       ${p.mode === 'convex' ? '' : line('ghost', 'Convex outline', show.ghost)}
       <button type="button" class="outline wide" data-act="matchMap">Show what Map shows</button>
-      <p class="fine">Colors and styles are set on Map and are the same on every figure.</p>`;
+      <p class="fine">Colors, styles and layer filters are set on Map and are the same on every figure.</p>`;
   }
 
   // Sidebar: one note
