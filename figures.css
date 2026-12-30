@@ -318,7 +318,7 @@
 .grip:is(.ne, .sw) {
   cursor: nesw-resize;
 }
-.guide {
+.snapLine {
   position: absolute;
   border: 0 solid var(--redline);
   border-width: 1px 0 0 1px;
