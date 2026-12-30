@@ -27,7 +27,7 @@ import {
 } from './figures.js';
 import { agentGuide, problemText } from './guideText.js';
 import { decode, picture, readImage, readPhoto } from './images.js';
-import { layerLook, symbolOf } from './layers.js';
+import { symbolOf } from './layers.js';
 import { anchorAt, noteSize, placeNote } from './notes.js';
 import { areaLook, sample, siteLook } from './symbols.js';
 import { checkTemplate, freeName, parseTemplate, sheetName, starters, templateFile } from './templates.js';
@@ -211,7 +211,7 @@ export function figureUI(app) {
       ${line('outline', 'Review area', show.outline, sample('area', areaLook(p)))}
       <hr><h3>Reference layers</h3>
       ${p.layers
-        .map((l) => line('layer:' + l.id, l.name, show.layers.includes(l.id), sample(l.features.length ? symbolOf(l.features) : 'area', layerLook(l))))
+        .map((l) => line('layer:' + l.id, l.name, show.layers.includes(l.id), app.layerSwatch(l)))
         .reverse()
         .join('')}
       ${p.layers.length ? '' : '<p class="fine">None in this project yet.</p>'}
@@ -223,7 +223,7 @@ export function figureUI(app) {
       ${line('excluded', 'Features left out', show.excluded)}
       ${p.mode === 'convex' ? '' : line('ghost', 'Convex outline', show.ghost)}
       <button type="button" class="outline wide" data-act="matchMap">Show what Map shows</button>
-      <p class="fine">Colors and styles are set on Map and are the same on every figure.</p>`;
+      <p class="fine">Colors, styles and layer filters are set on Map and are the same on every figure.</p>`;
   }
 
   // Sidebar: one note
@@ -370,8 +370,17 @@ export function figureUI(app) {
     app.closeView();
   }
 
+  // Without its outline and handles, a note looks the way it will export.
+  function deselect() {
+    if (app.view?.kind !== 'note') return false;
+    app.leaveField();
+    app.show(null, false);
+    handles();
+    return true;
+  }
   // A held view explains itself the first time someone tries to move it.
   $('#stage').addEventListener('pointerdown', (e) => {
+    if (!e.button && !e.target.closest('#handles, #zoom, #placer') && deselect()) return;
     if (e.target !== map.canvas || !current() || adjusting || told) return;
     told = true;
     notify('This view is held still so it does not move by accident.', false, btnIn('adjust', 'Adjust view'));
@@ -946,6 +955,7 @@ export function figureUI(app) {
       placing = '';
       showPlacer();
     },
+    deselect,
     // Escape stops placing a note. Says whether there was one.
     cancel() {
       if (!placing) return false;

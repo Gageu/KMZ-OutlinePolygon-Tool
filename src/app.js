@@ -14,6 +14,9 @@ import {
   viewOf,
 } from './figures.js';
 import { figureUI } from './figureUI.js';
+import { sitePoints } from './sitePoints.js';
+import { layerPanel, styleId } from './layerPanel.js';
+import { keepsField, kindsOf, kindStyles, screened, setFilter, setKindStyle, skipped } from './layerKinds.js';
 import { figureExport } from './figureExport.js';
 import { layoutEditor } from './layoutEditor.js';
 import { figureRenderer } from './renderer.js';
@@ -42,6 +45,7 @@ import {
   splitAtGaps,
   gapGroups,
   siteGaps,
+  whyUnverified,
 } from './groups.js';
 import { outlineOnly } from './contacts.js';
 import { MAX_VERTICES } from './polygonOptimizer.js';
@@ -61,9 +65,10 @@ import {
   point,
   assess,
   layerLook,
+  layerSample,
   symbolOf,
 } from './layers.js';
-import { areaLook, choices, colorGroups, lookOf, palette, sample, siteLook } from './symbols.js';
+import { areaLook, choices, colorGroups, colorKinds, lookOf, palette, sample, siteLook } from './symbols.js';
 import { categories, mapSites, coverageWarning, covers, originOf, originsChecked } from './catalog.js';
 import { originHtml } from './origins.js';
 import { products } from './cells.js';
@@ -157,7 +162,11 @@ const map = new MapCanvas($('#viewport'), {
     clearTimeout(moveTimer);
     moveTimer = setTimeout(commitView, 250);
   },
+  onHitPoint: (at, touch) => (page === 'map' && place === 'map' ? points.hit(at, touch) : ''),
   onHit: outlineAt,
+  onSelectPoint: (key) => points.select(key),
+  // A click on open ground lets go of the point.
+  onSelectNone: () => view?.kind === 'point' && show(null, false),
   onSelect: (id) => {
     tab = 'boundary';
     // Keep the keyboard on the map, where the mouse is.
@@ -271,6 +280,7 @@ function revert() {
   render();
 }
 function step(direction) {
+  points.cancel();
   commitView();
   recordEdit();
   const state = history[direction]();
@@ -490,6 +500,16 @@ const app = {
   redraw: figure,
   ready: boundaryReady,
   backTo: (label) => backTo(label),
+  title: (text) => title(text),
+  included,
+  compute: () => compute(),
+  refresh: () => refresh(),
+  layerSwatch: (l) => layerSwatch(l),
+  openLayer,
+  groupOf: (f) => (p.groups.length ? groupName(p, f.group) : ''),
+  get tool() {
+    return tool;
+  },
   get p() {
     return p;
   },
@@ -536,6 +556,8 @@ let stageHint = '';
 const figures = figureUI(app);
 app.addImage = figures.addImage;
 const editor = layoutEditor(app);
+const points = sitePoints(app);
+const layers = layerPanel(app);
 const exporter = figureExport(app);
 new ResizeObserver(() => {
   if (place === 'map' && !$('#mapPage').hidden && stage.fillStage() && settled?.key === viewKey()) settleView(settled.fit);
@@ -585,7 +607,10 @@ function loadProject(data) {
   if (!p.view && !p.features.length) settleView(() => map.showBox(usa));
 }
 let revision = 0;
-const calculating = 'Calculating boundary…';
+const calculating = 'Calculating boundary…',
+  unverified = 'The review area could not be verified';
+// Which outlines failed the containment check and why, while `state` says so.
+let problem = null;
 const waiting = [];
 // Exports wait for the current settings instead of using an outdated boundary.
 // The outline that screening and exports should use is still on its way.
@@ -629,7 +654,7 @@ function compute(fit = false, reuse = false) {
   const sets = siteSets();
   const own = Object.fromEntries(sets.map(({ id }) => [id, outlineSettings(p, id)]));
   const finish = (res, error, quick = false) => {
-    const failed = error || (res.verification.valid ? '' : 'Boundary verification failed');
+    const failed = error || (res.verification.valid ? '' : unverified);
     if (outlines.quick) {
       // Keep the quick outline when the precise one fails or runs out of time.
       refining = false;
@@ -641,6 +666,7 @@ function compute(fit = false, reuse = false) {
       return settle();
     }
     state = failed;
+    if (failed === unverified) problem = whyUnverified(res.parts);
     if (!failed) outlines[quick ? 'quick' : 'precise'] = res;
     refining = quick && !failed;
     refresh();
@@ -685,7 +711,7 @@ function refresh() {
   // A layer that the outline stays off was added, changed or removed.
   if (!sameList(toKeepClear(), kept)) return compute(false, true);
   result = (p.precise && outlines.precise) || outlines.quick || outlines.precise || null;
-  const checks = assess(result?.rings, p.layers, p.searchMeters, result?.holes);
+  const checks = assess(result?.rings, p.layers.map(screened), p.searchMeters, result?.holes);
   hits = checks.map((c) => c.hits);
   near = checks.map((c) => c.near);
   if (result) {
@@ -842,7 +868,7 @@ function mapGuide() {
   }[id];
   bar.innerHTML = `<p><strong>${title}</strong> ${text}</p><div class="actions">${actions}<button type="button" data-act="hideGuide" aria-label="Hide this tip">${icon('x')}</button></div>`;
 }
-const layerSwatch = (l) => sample(l.features.length ? symbolOf(l.features) : 'area', layerLook(l));
+const layerSwatch = layerSample;
 // The sidebar: two tabs, panels that take a tab's place, and the result below.
 const area = (m) => formatArea(m, p.units).primary;
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
@@ -873,11 +899,15 @@ function goBack() {
   if (side() !== 'template') tab = was?.from || tab;
   view = was?.back || null;
   inspector();
+  // A panel inside another returns to the row it was opened from.
+  if (view && side() !== 'template') panel.scrollTop = scrolls[shownPanel] || 0;
   if (kindOf(place) === 'figure') figures.handles();
   else if (place !== 'map') editor.boxes();
   const back = {
     group: `[data-act="group:${was?.id}"]`,
     filter: '[data-act=features]',
+    layer: `[data-act="filterLayer:${p.layers.findIndex((l) => l.id === was?.id)}"]`,
+    point: `[data-act="point:${was?.id}"]`,
     split: '[data-act=split]',
     style: `[data-act="style:${was?.id}"]`,
     element: `[data-act="elSelect:${was?.id}"]`,
@@ -900,7 +930,7 @@ function inspector() {
     // Replacing a field mid-entry moves its caret, and its change event would be
     // lost. Leave an uncommitted value alone and update only the results.
     const el = document.activeElement;
-    const typing = el.type === 'number' || el.dataset.own === 'name' || el.matches('textarea[data-fprop],input[data-fprop]:not([type=checkbox])');
+    const typing = el.type === 'number' || el.dataset.own === 'name' || el.dataset.point || el.matches('textarea[data-fprop],input[data-fprop]:not([type=checkbox])');
     if (typing && inPanel(el) && el.value !== el.defaultValue) return drawStrip();
     // A redraw would also close a list or color window the user has just opened.
     if ((hasOpenList && $('#inspector select:open, #props select:open')) || (choosingColor && $('#inspector [type=color], #props [type=color]'))) {
@@ -910,15 +940,16 @@ function inspector() {
   }
   const was = shownPanel;
   const rejected = panel.querySelectorAll('input[data-setting][aria-invalid=true]');
-  const rejectedOwn = panel.querySelectorAll('input[data-own][aria-invalid=true]');
+  const rejectedOwn = panel.querySelectorAll('input:is([data-own],[data-point],[data-layer])[aria-invalid=true]');
   keepFocus($('main'), drawInspector);
   if (was === shownPanel)
     for (const previous of rejectedOwn) {
-      const next = panel.querySelector(`input[data-own="${previous.dataset.own}"]`);
+      const { own, point, layer } = previous.dataset;
+      const next = panel.querySelector(layer ? `input[data-layer="${layer}"]` : point ? `input[data-point="${point}"]` : `input[data-own="${own}"]`);
       // Text that is not a number cannot be read back, so the applied value returns.
       if (!next || next.defaultValue !== previous.defaultValue || previous.validity.badInput) continue;
       next.value = previous.value;
-      checkOwn(next);
+      (layer ? layers : point ? points : { check: checkOwn }).check(next);
     }
   for (const previous of rejected) {
     const next = panel.querySelector(`input[data-setting="${previous.dataset.setting}"]`);
@@ -937,6 +968,10 @@ function row({ mark, style, name, note = '', act, visible, toggle, menu }) {
     <button aria-label="${visible ? 'Hide' : 'Show'} ${esc(name)}" data-act="toggle:${toggle}">${icon(visible ? 'eye' : 'off')}</button>
     <button aria-label="Actions for ${esc(name)}" aria-haspopup="menu" data-menu="${menu}">${icon('more')}</button></div>`;
 }
+const filterNote = (l) => {
+  const note = layers.note(l);
+  return note && `${note} · ${go('Filter')}`;
+};
 const go = (text) => `<span class="go">${text}</span>`;
 
 function layersTab() {
@@ -967,7 +1002,7 @@ function layersTab() {
     <button type="button" class="outline wide add" data-act="import">${icon('upload')}Add site data</button>
     <hr><h3>Reference layers</h3>
     ${p.layers
-      .map((l, i) => row({ mark: layerSwatch(l), style: 'layer:' + i, name: l.name, act: 'layer:' + i, visible: l.visible, toggle: i, menu: 'layer:' + i }))
+      .map((l, i) => row({ mark: layerSwatch(l), style: 'layer:' + i, name: l.name, note: filterNote(l), act: 'filterLayer:' + i, visible: l.visible, toggle: i, menu: 'layer:' + i }))
       .reverse()
       .join('')}
     ${hidden ? '<p class="fine hiddenNote">Hidden layers are still screened.</p>' : ''}
@@ -1015,7 +1050,7 @@ function boundaryTab() {
 }
 
 const backTo = (label) =>
-  `<button type="button" class="back" data-act="back">${icon('right')}${label ? label : view.back ? esc(groupName(p, view.back.id)) : view.from === 'layers' ? 'Layers' : 'Boundary'}</button>`;
+  `<button type="button" class="back" data-act="back">${icon('right')}${label ? label : view.back ? esc(view.back.kind === 'layer' ? p.layers.find((l) => l.id === view.back.id)?.name || 'Layers' : groupName(p, view.back.id)) : view.from === 'layers' ? 'Layers' : 'Boundary'}</button>`;
 const title = (text) => `<h2 class="panelTitle" tabindex="-1">${esc(text)}</h2>`;
 
 function groupView() {
@@ -1083,10 +1118,27 @@ function styled(id) {
       hidden: !p.outline && 'outline',
     };
   }
+  if (kind === 'kind') {
+    const l = p.layers.find((x) => x.id === arg);
+    const found = l && kindsOf(l).find((k) => styleId(l, k.value) === id);
+    if (!found) return null;
+    return {
+      name: found.value || 'No value',
+      part: l.name,
+      features: found.features,
+      base: layerLook(l),
+      own: kindStyles(l).get(found.value),
+      set: (style) => setKindStyle(l, found.value, style),
+      hidden: !l.visible && String(p.layers.indexOf(l)),
+      off: !found.on,
+    };
+  }
   const l = p.layers[arg];
   if (!l) return null;
   return {
     name: l.name,
+    kinds: kindsOf(l),
+    layer: l,
     features: l.features,
     base: layerLook({ kind: l.kind, service: l.service }),
     own: { ...(l.color && l.color !== originalColor(l) && { color: l.color }), ...l.style },
@@ -1112,17 +1164,25 @@ function styleView() {
       )
       .join('')}</div></fieldset>`;
   const custom = !Object.hasOwn(palette, look.color.toLowerCase());
-  const all = view.id === 'area' && p.groups.length;
-  const colored = all && p.groups.every((g) => g.style?.color);
-  return `${backTo()}${title(s.name)}<p class="groupFacts">Color and style</p>
+  const all = (view.id === 'area' && p.groups.length) || s.kinds?.length > 1;
+  const styles = s.kinds && kindStyles(s.layer);
+  const colored = all && (s.kinds ? s.kinds.every((k) => styles.get(k.value)?.color) : p.groups.every((g) => g.style?.color));
+  const [one, many] = s.kinds ? ['kind', 'Kinds'] : ['group', 'Groups'];
+  const link = (act, text) => `<button type="button" class="inline" data-act="${act}">${text}</button>`;
+  const together = [
+    !colored && link('groupColors', `Color each ${one}`),
+    s.kinds ? styles.size > 0 && link('plainKinds:' + s.layer.id, 'Match all to the layer') : colored && link('oneColor', 'Use one color for all'),
+  ].filter(Boolean);
+  return `${backTo()}${title(s.name)}<p class="groupFacts">Color and style${s.part ? ` in ${esc(s.part)}` : ''}</p>
+    ${s.off ? '<p class="fine">This kind is hidden on the map.</p>' : ''}
     ${s.hidden ? `<p class="fine">Hidden on the map. <button type="button" class="inline" data-act="toggle:${s.hidden}">Show it</button></p>` : ''}
     ${picks('color', 'Color', (c) => `<i style="background:${c}"></i>`, 'colors')}
     <label class="custom ${custom ? 'on' : ''}">Custom color<input type="color" data-look="color" value="${look.color}"></label>
-    ${all ? `<p class="fine">${colored ? 'Each group has its own color.' : 'Groups can have their own colors.'} <button type="button" class="inline" data-act="${colored ? 'oneColor' : 'groupColors'}">${colored ? 'Use one color for all' : 'Color each group'}</button></p>` : ''}
+    ${all ? `<p class="fine">${colored ? `Each ${one} has its own color.` : `${many} can have their own colors.`}</p><div class="styleLinks">${together.join('')}</div>` : ''}
     ${points ? picks('marker', 'Point shape', (marker) => sample('point', { ...look, marker, size: 'medium' })) + picks('size', 'Point size', null, 'words') : ''}
     ${lines ? picks('line', areas ? 'Outline' : 'Line', (line) => sample('line', { ...look, kind: 'site', line, weight: 'medium' })) + picks('weight', areas ? 'Outline width' : 'Line width', null, 'words') : ''}
     ${areas ? picks('fill', 'Fill', (fill) => sample('area', { ...look, fill, line: 'solid', weight: 'medium' })) : ''}
-    <button type="button" class="outline wide" data-act="plainStyle" ${s.own && Object.keys(s.own).length ? '' : 'disabled'}>${view.id.startsWith('group:') ? 'Match the whole site' : 'Reset to default'}</button>`;
+    <button type="button" class="outline wide" data-act="plainStyle" ${s.own && Object.keys(s.own).length ? '' : 'disabled'}>${view.id.startsWith('group:') ? 'Match the whole site' : s.part ? 'Match the layer' : 'Reset to default'}</button>`;
 }
 function setLook({ dataset, value }, done) {
   const key = dataset.look,
@@ -1131,8 +1191,8 @@ function setLook({ dataset, value }, done) {
   // Closing the color window reports its last color again.
   if (value.toLowerCase() !== { ...s.base, ...s.own }[key].toLowerCase()) {
     const { [key]: _, ...own } = s.own || {};
-    // A color picked for a group stays, even if it matches the site for now.
-    const keep = key === 'color' && view.id.startsWith('group:');
+    // A color picked for a group or a kind stays, even if it matches the rest for now.
+    const keep = key === 'color' && /^(group|kind):/.test(view.id);
     if (keep || value.toLowerCase() !== s.base[key].toLowerCase()) own[key] = value;
     s.set(own);
     changed('change map style', `style:${view.id}:${key}`);
@@ -1156,7 +1216,7 @@ function filterView() {
   const count = (type) => p.features.filter((f) => f.type === type).length;
   const types = ['point', 'line', 'polygon', 'overlay'].filter(count);
   const folders = [...new Set(p.features.map((f) => f.folderId))];
-  // Points added by hand can be edited here.
+  // Points can be opened here, which selects them on the map too.
   const manual = (f) => !f.id && f.type === 'point' && f.points.length === 1;
   const rows = p.features.map((f, i) => [f, i]);
   const later = rows.slice(featureLimit);
@@ -1176,7 +1236,7 @@ function filterView() {
     <h3>Features</h3>
     <ul class="featureList">${listed
       .map(([f, i]) => {
-        return `<li><label class="check"><input type="checkbox" data-feature="${i}" ${included(f) ? 'checked' : ''} ${byRule(f) ? '' : 'disabled'}><span>${esc(f.name || `Unnamed ${f.type}`)}${byRule(f) ? '' : '<small class="fine">Left out by type or folder</small>'}</span></label>${manual(f) ? `<button type="button" aria-label="Edit ${esc(f.name)}" data-act="point:${i}">${icon('edit')}</button>` : ''}</li>`;
+        return `<li><label class="check"><input type="checkbox" data-feature="${i}" ${included(f) ? 'checked' : ''} ${byRule(f) ? '' : 'disabled'}><span>${esc(f.name || `Unnamed ${f.type}`)}${byRule(f) ? '' : '<small class="fine">Left out by type or folder</small>'}</span></label>${f.type === 'point' ? `<button type="button" aria-label="Edit ${esc(f.name || 'unnamed point')}" data-act="point:${i}:0">${icon('edit')}</button>` : ''}</li>`;
       })
       .join('')}</ul>
     ${p.features.length > listed.length ? `<p class="fine">Showing the first ${featureLimit}, with recent points and features you left out. Pick others on the map.</p>` : ''}
@@ -1266,12 +1326,12 @@ function fill(selector, html) {
 }
 // The result stays in view under every Boundary panel. Warnings are always shown.
 function drawStrip() {
-  const on = page === 'map' && place === 'map' && p.features.length && (view ? view.kind !== 'style' : tab === 'boundary');
+  const on = page === 'map' && place === 'map' && p.features.length && (view ? !['style', 'layer'].includes(view.kind) : tab === 'boundary');
   strip.hidden = !on;
   if (!on) return;
   if (!result) {
     fill('#resultNotes', '');
-    fill('#boundaryResult', `<p class="wait">${esc(state)}</p>`);
+    fill('#boundaryResult', state === unverified ? unverifiedNote() : `<p class="wait">${esc(state)}</p>`);
     return fill('#resultMore', '');
   }
   const v = result.verification;
@@ -1293,8 +1353,7 @@ function drawStrip() {
   fill('#resultNotes', notes.trim());
   fill(
     '#boundaryResult',
-    `<p class="total"><b>${area(result.areaSqMeters)}</b>${grouped() ? `${result.parts.length} outlines · ` : ''}${v.vertexCount} vertices</p>
-    <p class="verified">${icon('check')}Containment verified</p>`,
+    `<p class="total"><b>${area(result.areaSqMeters)}</b><span class="verified" title="Containment verified: every included feature and its buffer is inside">${icon('check')}<span class="sr">Containment verified.</span></span>${grouped() ? `${result.parts.length} outlines · ` : ''}${v.vertexCount} vertices</p>`,
   );
   fill(
     '#resultMore',
@@ -1331,6 +1390,8 @@ function drawInspector() {
     view = null;
   if (['group', 'filter', 'split'].includes(view?.kind) && !p.features.length) view = null;
   if (view?.kind === 'note' && !figures.hasNote(view.id)) view = null;
+  if (view?.kind === 'layer' && !layers.chosen()) view = null;
+  if (view?.kind === 'point' && !points.chosen()) view = view.back || null;
   if (side() === 'template' && !editor.valid()) view = null;
   // Undo can take away or move what the style panel was changing.
   if (view?.kind === 'style') {
@@ -1345,10 +1406,12 @@ function drawInspector() {
   panel.innerHTML = kind !== 'map'
     ? (kind === 'figure' ? figures : editor).panel()
     : view
-    ? { group: groupView, filter: filterView, split: splitView, style: styleView }[view.kind]()
+    ? { group: groupView, filter: filterView, split: splitView, style: styleView, point: points.panel, layer: layers.panel }[view.kind]()
     : tab === 'layers'
       ? layersTab()
       : boundaryTab();
+  // Some of a list is on. HTML has no attribute for it.
+  for (const box of panel.querySelectorAll('input.mixed')) box.indeterminate = true;
   if (shownPanel !== key) {
     shownPanel = key;
     panel.scrollTop = view && kind !== 'template' ? 0 : scrolls[key] || 0;
@@ -1358,20 +1421,37 @@ function drawInspector() {
   highlight();
 }
 
-// Outline the open group on the map, over the figure.
+// Mark the open group or the selected point on the map.
+function pathOf(ring) {
+  const spots = ring.map((c) => toCanvas(...c)).map(({ x, y }) => x.toFixed(1) + ' ' + y.toFixed(1));
+  return 'M' + spots.join('L') + 'Z';
+}
+// Where the layer in the sidebar is cut off.
+const trimEdge = () => {
+  const d = layers.edge().map(pathOf).join('');
+  return d && `<path class="halo cut" d="${d}"/><path class="cut" d="${d}"/>`;
+};
 function highlight() {
   const svg = $('#groupMark');
   const ring = page === 'map' && place === 'map' && view?.kind === 'group' && result?.parts.find((r) => r.id === view.id)?.ringWgs84;
-  svg.toggleAttribute('hidden', !ring);
-  if (!ring) return;
+  const marks = page === 'map' && place === 'map' ? points.mark() + trimEdge() : '';
+  if (view?.kind !== 'point' || !marks) $('#pointHandle').hidden = true;
+  svg.toggleAttribute('hidden', !ring && !marks);
+  if (!ring) {
+    if (marks) frameMarks(svg);
+    svg.innerHTML = marks;
+    return;
+  }
+  frameMarks(svg);
+  const d = pathOf(ring);
+  svg.innerHTML = `<path class="halo" d="${d}"/><path d="${d}"/>${marks}`;
+}
+function frameMarks(svg) {
   const c = $('#viewport');
   for (const [side, size] of Object.entries({ left: c.offsetLeft, top: c.offsetTop, width: c.offsetWidth, height: c.offsetHeight }))
     svg.style[side] = size + 'px';
   // The canvas draws at its own size, then scales to fit the page.
   svg.setAttribute('viewBox', `0 0 ${map.cssWidth} ${map.cssHeight}`);
-  const spots = ring.map((c) => toCanvas(...c)).map(({ x, y }) => x.toFixed(1) + ' ' + y.toFixed(1));
-  const d = 'M' + spots.join('L') + 'Z';
-  svg.innerHTML = `<path class="halo" d="${d}"/><path d="${d}"/>`;
 }
 
 // Row menus
@@ -1411,6 +1491,8 @@ function menuItems(key) {
   return [
     { id: 'zoomTo:layer:' + i, label: 'Zoom to layer' },
     { id: 'style:layer:' + i, label: 'Color and style…' },
+    ...(view?.kind === 'layer' ? [] : [{ id: 'filterLayer:' + i, label: 'Filter layer…' }]),
+    ...layers.menu(p.layers[i]),
     { id: 'layer:' + i, label: 'Edit details…' },
     ...(p.figures.length ? [{ id: 'showIn:' + p.layers[i].id, label: 'Show in figures…' }] : []),
     { id: 'replaceLayer:' + i, label: 'Replace with a newer file…' },
@@ -1478,6 +1560,8 @@ const leave = (features, chosen, off) =>
 
 // Settings of one group apply as soon as a field is left, like the site's own.
 panel.addEventListener('change', ({ target: t }) => {
+  if (t.dataset.point) return points.change(t);
+  if (t.dataset.layer || t.dataset.kind !== undefined) return layers.change(t);
   if (t.dataset.feature !== undefined) {
     const at = Number(t.dataset.feature);
     p.features = leave(p.features, (i) => i === at, !t.checked);
@@ -1549,6 +1633,14 @@ function zoomTo(coords) {
   const pad = Math.max(e - w, n - s) ? 0 : 0.002;
   map.showBox([w - pad, s - pad, e + pad, n + pad], 0.68);
 }
+// Where a layer shows on the map. A trimmed layer ends at the edge of its area.
+function shownCoords(l) {
+  const { features, clip } = layers.drawn(l);
+  if (!clip) return coordsOf(features);
+  const area = boundsOf(clip.flat());
+  const boxes = features.map((f) => boundsOf(coordsOf([f])).map(([a, b], k) => [Math.max(a, area[k][0]), Math.min(b, area[k][1])]));
+  return boxes.filter((box) => box.every(([a, b]) => a <= b)).flatMap(([[w, e], [s, n]]) => [[w, s], [e, n]]);
+}
 const coordsOf = (features) => features.flatMap((f) => [...f.points, ...f.polylines.flat()]);
 // One place reports what a new set of groups replaced.
 function regrouped(next, label) {
@@ -1571,6 +1663,11 @@ function regrouped(next, label) {
 }
 
 // Which of the two outlines a large site is using.
+function unverifiedNote() {
+  const { ids, why } = problem;
+  const which = p.groups.length ? `The outline of ${ids.map((id) => groupName(p, id)).join(', ')}` : 'The outline';
+  return `<p class="warning"><b>${unverified}.</b> ${esc(which)} ${why}, so the review area is not shown, screened or exported. Try more vertices, a different buffer or the Convex hull method.</p>`;
+}
 function outlineNote() {
   if (result.coarse)
     return '<p class="warning">This site took too long to outline in detail, so this outline is coarse. Filter features or split the site into groups for a closer fit.</p>';
@@ -1728,9 +1825,27 @@ function setTool(next) {
   mapGuide();
   updateHint();
 }
+// Name the layer features under the mouse, one to a line, and mark their layers in
+// the sidebar when it lists them.
+const short = (text) => (text.length > 60 ? text.slice(0, 59) + '…' : text);
+const underText = (under) =>
+  under.map(({ f, layer }) => `${f.name && f.name !== layer.name ? short(f.name) + ' · ' : ''}${short(layer.name)}${/layer$/i.test(layer.name) ? '' : ' layer'}`).join('\n');
+function showUnder(under) {
+  const at = under.map(({ layer }) => p.layers.findIndex((l) => l.id === layer.id));
+  const rows = at.map((i) => {
+    const id = p.layers[i]?.id;
+    const control = panel.querySelector(place === 'map' ? `.layer [data-act="filterLayer:${i}"]` : `[data-show="layer:${id}"]`);
+    return control?.closest('.layer,.check');
+  });
+  for (const row of panel.querySelectorAll('.under')) if (!rows.includes(row)) row.classList.remove('under');
+  for (const row of rows) row?.classList.add('under');
+}
 function updateHint() {
   let msg = '';
+  const under = kindOf(place) === 'template' || !$('#toast').hidden ? [] : map.hoverOver;
+  showUnder(under);
   if (stageHint) msg = stageHint;
+  else if (place !== 'map' && under.length) msg = underText(under);
   else if (place !== 'map') msg = map.missing && stage.job?.live && !map.saved ? 'Incomplete basemap · Zoom in or change basemap' : '';
   else if (tool === 'measure') {
     const pts = map.measure;
@@ -1748,8 +1863,14 @@ function updateHint() {
     }
     msg = `${formatDistance(distance, p.units)}${pts.length > 2 ? ' · ' + formatArea(enclosed, p.units).primary + ' enclosed' : ''} · Click to measure · Esc to clear`;
   } else if (tool === 'point') msg = 'Click to add points · Esc to finish';
-  else if (map.hoverRing >= 0 && $('#toast').hidden)
-    msg = p.groups.length ? `${groupName(p, map.ringIds[map.hoverRing])} · Click for its settings` : 'Click to edit the boundary';
+  else if (points.hint()) msg = points.hint();
+  else if ((map.hoverRing >= 0 || under.length) && $('#toast').hidden)
+    msg = [
+      underText(under),
+      map.hoverRing >= 0 && (p.groups.length ? `${groupName(p, map.ringIds[map.hoverRing])} · Click for its settings` : 'Click to edit the boundary'),
+    ]
+      .filter(Boolean)
+      .join('\n');
   else if (map.missing)
     msg = map.saved
       ? 'Outside downloaded coverage · Zoom in or add cells'
@@ -1802,6 +1923,14 @@ function projectMenu() {
       SAMPLES.map((s, i) => action('example:' + i, s.label, 'map')).join(''),
   );
 }
+// Open the panel of one layer. Beside the screening results, it stays there so that
+// they can be seen to change. On a narrow screen the sidebar is under the map.
+function openLayer(id) {
+  const beside = page === 'screen' && matchMedia('(min-width: 781px)').matches;
+  if (place !== 'map' || (page !== 'map' && !beside)) showMap();
+  tab = 'layers';
+  show({ kind: 'layer', id });
+}
 function addLayer() {
   dialog(
     'Add reference layer',
@@ -1852,6 +1981,8 @@ function basemaps() {
 function areas(kind) {
   modal.close();
   const back = focused();
+  let added = null,
+    addedNew = false;
   const site = result?.rings || [map.includedFeatures.flatMap((f) => [...f.points, ...f.polylines.flat()])];
   areaPicker({
     project: p,
@@ -1868,10 +1999,19 @@ function areas(kind) {
     save,
     closed: () => {
       if (document.activeElement === document.body) back?.()?.focus({ preventScroll: true });
+      const l = added && p.layers.find((x) => x.id === added),
+        far = l && layers.offer(l);
+      if (!far) return;
+      const elsewhere = addedNew && p.figures.length ? `<button type="button" data-act="showIn:${l.id}">Show in figures…</button>` : '';
+      notify(far.text, false, far.button + elsewhere);
     },
     commit: (source, boxes, label = source ? 'add map cells' : 'remove map cell') => {
       const fresh = p.layers.filter((l) => !l.id);
       figures.joined(fresh);
+      if (label && Object.hasOwn(services, source || '')) {
+        added = p.layers.find((l) => l.service === source)?.id;
+        addedNew ||= fresh.length > 0;
+      }
       const lost = repairBases(p);
       if (label) changed(label);
       refresh();
@@ -1924,11 +2064,13 @@ async function replaceLayer(i) {
   if (!same)
     throw Error([`None of the shapefiles with features in this ZIP is named "${old.name}". It has ${found.layers.map((l) => l.name).join(', ') || 'none'}. Rename the layer to match one of them, or choose another file.`, ...found.warnings].join(' '));
   const kept = Object.fromEntries(
-    ['id', 'name', 'kind', 'visible', 'notes', 'color', 'style', 'clear'].filter((k) => old[k] !== undefined).map((k) => [k, old[k]]),
+    ['id', 'name', 'kind', 'visible', 'notes', 'color', 'style', 'kindStyles', 'clear', 'filter'].filter((k) => old[k] !== undefined).map((k) => [k, old[k]]),
   );
   // Without a color of its own it keeps the one it had on the map.
   if (!old.color && old.service) kept.color = originalColor(old);
   p.layers[at] = { ...same, ...kept };
+  // A file without the attribute that told kinds apart shows, and screens, everything.
+  if (!keepsField(p.layers[at])) setFilter(p.layers[at], { by: undefined, off: undefined, skip: undefined });
   changed('replace layer data');
   refresh();
   const limits = found.warnings.filter((w) => !/ has no features\./.test(w));
@@ -2629,7 +2771,7 @@ function screening() {
           count = focus.length + close.length;
         const portal = mapSites[l.kind];
         return `<section class="block">
-        <div class="line"><h2>${layerSwatch(l)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.rings, p.searchMeters) ? 'Check extent' : leftOut(l) ? 'Check source file' : 'No mapped match'}</strong></div>
+        <div class="line"><h2>${layerSwatch(l)}${esc(l.name)}</h2><strong class="${count ? 'flag' : ''}">${!result ? 'Not screened' : count ? count + ' to review' : coverageWarning(l, result.rings, p.searchMeters) ? 'Check extent' : skipped(l) ? (screened(l).features.length ? 'Partly screened' : 'Not screened') : leftOut(l) ? 'Check source file' : 'No mapped match'}</strong></div>
         <p class="fine">${esc(l.source)}</p><p class="${leftOut(l) || coverageWarning(l, result?.rings, p.searchMeters) ? 'warning' : ''}">${esc(summary(p, i, result, hits, near))}</p>
         <div class="findings">${focus
           .slice(0, 30)
@@ -2641,7 +2783,7 @@ function screening() {
         ${count > 30 ? '<p>First 30 shown. Export CSV to see every match.</p>' : ''}
         <p>${esc(followup[l.kind])} ${portal ? `<a target="_blank" rel="noreferrer" href="${portal[1]}">Open source ↗</a>` : ''}</p>
         <label>Review notes<textarea data-note="${i}" rows="2" placeholder="Record source checks, dates and follow-up…">${esc(l.notes)}</textarea></label>
-        <div class="line"><button data-act="locate:${i}">${icon('map')}View on map</button><button data-act="layer:${i}">Layer details</button></div>
+        <div class="line"><button data-act="locate:${i}">${icon('map')}View on map</button><button data-act="filterLayer:${i}">Filter layer</button><button data-act="layer:${i}">Layer details</button></div>
       </section>`;
       })
       .join('')}
@@ -2692,6 +2834,7 @@ async function act(id) {
   const whole = id.includes(':') ? id.slice(key.length + 1) : undefined;
   if (figures.owns(key)) return figures.act(key, whole, id);
   if (editor.owns(key)) return editor.act(key, whole);
+  if (layers.owns(key)) return layers.act(key, whole);
   switch (key) {
     case 'close':
       modal.close();
@@ -2880,7 +3023,7 @@ async function act(id) {
     case 'style': {
       const target = id.slice(6);
       if (view?.kind === 'style' && view.id === target) break;
-      show({ kind: 'style', id: target, back: view?.kind === 'group' ? view : null });
+      show({ kind: 'style', id: target, back: ['group', 'layer'].includes(view?.kind) ? view : null });
       break;
     }
     case 'plainStyle':
@@ -2891,13 +3034,22 @@ async function act(id) {
       break;
     case 'groupColors':
     case 'oneColor':
-      p.groups = colorGroups(p.groups, key === 'oneColor');
-      changed(key === 'oneColor' ? 'use one color for all groups' : 'give each group a color');
+      if (view.id === 'area') p.groups = colorGroups(p.groups, key === 'oneColor');
+      else {
+        const { layer, kinds } = styled(view.id);
+        const styles = kindStyles(layer);
+        for (const { value, style } of colorKinds(kinds.map(({ value }) => ({ value, style: styles.get(value) }))))
+          setKindStyle(layer, value, style);
+      }
+      changed(`${key === 'oneColor' ? 'use one color for all' : 'give a color to all'} ${view.id === 'area' ? 'groups' : 'kinds'}`);
       render();
-      panel.querySelector('[data-act=groupColors],[data-act=oneColor]')?.focus({ preventScroll: true });
+      panel.querySelector('.styleLinks button')?.focus({ preventScroll: true });
       break;
     case 'layer':
       editLayer(i);
+      break;
+    case 'filterLayer':
+      openLayer(p.layers[i].id);
       break;
     case 'remove': {
       modal.close();
@@ -2926,7 +3078,7 @@ async function act(id) {
       changed('include switched-off features');
       refresh();
       modal.querySelector('.leftOut').innerHTML =
-        `<p>Included ${n} ${n === 1 ? 'feature' : 'features'} in the map and screening.</p>${leftOutHtml(l, i)}`;
+        `<p>Included ${n} ${n === 1 ? 'feature' : 'features'}${l.filter ? '' : ' in the map and screening'}.</p>${leftOutHtml(l, i)}`;
       modal.querySelector('[name=name]').focus();
       break;
     }
@@ -2947,6 +3099,17 @@ async function act(id) {
       p.outline = true;
       render();
       map.fitToBounds();
+      {
+        const shown = new Set(layers.drawn(p.layers[i]).features);
+        const matches = [...(hits[i] || []), ...(near[i] || []).map(({ feature }) => feature)];
+        const away = matches.filter((f) => !shown.has(f)).length;
+        if (away)
+          notify(
+            `${away} of ${matches.length} ${matches.length === 1 ? 'match is' : 'matches are'} hidden by the filter of ${p.layers[i].name}.`,
+            false,
+            `<button type="button" data-act="filterLayer:${i}">Filter layer</button>`,
+          );
+      }
       break;
     case 'boundary':
       showMap();
@@ -3001,7 +3164,7 @@ async function act(id) {
         changed('show layer');
         render();
       }
-      zoomTo(layer ? coordsOf(layer.features) : arg === 'area' ? result.rings.flat() : coordsOf(p.features.filter(included)));
+      zoomTo(layer ? shownCoords(layer) : arg === 'area' ? result.rings.flat() : coordsOf(p.features.filter(included)));
       break;
     }
     case 'sources':
@@ -3116,38 +3279,28 @@ async function act(id) {
       compute();
       panel.querySelector('[data-act=split]')?.focus({ preventScroll: true });
       break;
-    case 'point': {
-      const f = p.features[i];
-      dialog(
-        'Edit point',
-        field('name', 'Name', f.name, 'required') +
-          field(
-            'lon',
-            'Longitude',
-            f.points[0][0],
-            'type="number" min="-180" max="180" step="any" required',
-          ) +
-          field('lat', 'Latitude', f.points[0][1], 'type="number" min="-85" max="85" step="any" required') +
-          action('removePoint:' + i, 'Delete point', 'x'),
-        (d) => {
-          p.features[i] = { ...f, name: d.name, points: [[Number(d.lon), Number(d.lat)]] };
-          changed('edit point');
-          compute();
-        },
-      );
+    case 'point':
+      points.select(whole, true, view?.kind === 'filter' ? view : null);
+      points.reveal();
+      break;
+    case 'leavePoint':
+    case 'removePoint': {
+      const { f, index } = points.chosen();
+      if (key === 'removePoint') p.features = p.features.filter((_, at) => at !== index);
+      else p.features = leavePicked(p.features, new Set([view.id]));
+      changed(key === 'removePoint' ? 'delete point' : 'leave out features');
+      notify(key === 'removePoint' ? `Deleted ${f.name}.` : `Left ${f.name || 'the point'} out of the review area.`, true);
+      view = view.back || null;
+      compute();
+      // The button that was used is gone.
+      (panelTitle() || $('#viewport')).focus({ preventScroll: true });
       break;
     }
-    case 'removePoint':
-      changed('delete point');
-      notify('Deleted ' + p.features.splice(i, 1)[0].name, true);
-      compute();
-      modal.close();
-      break;
     case 'plus':
-      map.zoomBy(1.4);
+      map.glideZoom(1.4);
       break;
     case 'minus':
-      map.zoomBy(1 / 1.4);
+      map.glideZoom(1 / 1.4);
       break;
     case 'fit':
       if (place === 'map') fitMap();
@@ -3357,7 +3510,7 @@ let menuPressed = false;
 document.addEventListener(
   'pointerdown',
   (e) => {
-    pressing = !!e.target.closest('button,a');
+    pressing = !!e.target.closest('button,a,label,[type=checkbox]');
     menuPressed = rowMenu.matches(':popover-open') && e.target.closest('[data-menu]')?.dataset.menu === menuFor;
   },
   true,
@@ -3378,7 +3531,14 @@ const textField = (el) => el.matches?.('textarea,input:not([type=checkbox],[type
 document.addEventListener('keydown', (e) => {
   const open = document.querySelector('dialog[open]');
   // Escape closes an open row menu first, and keeps the tool.
-  if (e.key === 'Escape' && !open && !rowMenu.matches(':popover-open') && !figures.cancel() && !map.cancel() && tool !== 'pan') setTool('pan');
+  if (e.key === 'Escape' && !open && !rowMenu.matches(':popover-open') && !figures.cancel() && !points.cancel() && !map.cancel()) {
+    if (tool !== 'pan') setTool('pan');
+    else if (view?.kind === 'point' && !textField(e.target)) {
+      const held = document.activeElement === $('#pointHandle');
+      show(view.back, !!view.back && panel.contains(e.target));
+      if (held) $('#viewport').focus({ preventScroll: true });
+    } else if (!textField(e.target)) figures.deselect();
+  }
   if (e.key === 'Enter' && ['groupCount', 'groupGap'].includes(e.target.id)) {
     e.preventDefault();
     if (!e.repeat) applyAutoGroups(e.target.id === 'groupGap');
@@ -3395,7 +3555,7 @@ document.addEventListener('keydown', (e) => {
     if (open || !$('#start').hidden) return;
     // A number still being typed is applied only when its field loses focus.
     const el = document.activeElement;
-    if (el.matches('input[data-setting][type=number],input[data-own],#props :is([data-fprop],[data-prop],[data-tprop])')) {
+    if (el.matches('input[data-setting][type=number],input[data-own],input[data-point],input[data-layer=distance],#props :is([data-fprop],[data-prop],[data-tprop])')) {
       el.blur();
       el.focus();
       // Keep the attempted value and its inline correction on screen.

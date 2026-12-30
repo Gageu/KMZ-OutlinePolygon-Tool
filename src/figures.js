@@ -2,6 +2,7 @@
 // map it frames, what it shows, and the values for the fields of its template.
 import { builtIns, starters } from './templates.js';
 import { products } from './cells.js';
+import { screened } from './layerKinds.js';
 
 // What Map and each figure decide for themselves. Map keeps its own choices on the
 // project and on each layer, and a figure keeps a list of the layers it shows.
@@ -293,7 +294,7 @@ export function marks(list) {
 // The project data behind a figure, without how it looks.
 export function dataBehind(p) {
   const site = marks(p.features.filter((f) => !f.off)) + JSON.stringify([p.types, p.hidden, p.foldersOff]);
-  const clear = p.layers.filter((l) => l.clear).map((l) => [l.id, marks(l.features)]);
+  const clear = p.layers.filter((l) => l.clear).map((l) => [l.id, marks(screened(l).features)]);
   const boundary = JSON.stringify([
     site,
     clear,
@@ -301,7 +302,9 @@ export function dataBehind(p) {
     p.groups.map((g) => [g.id, g.vertices, g.buffer, g.hollows]),
     ...['mode', 'vertices', 'buffer', 'units', 'hollows', 'hollowMin', 'precise'].map((k) => p[k]),
   ]);
-  const layers = Object.fromEntries(p.layers.map((l) => [l.id, marks(l.features) + l.name]));
+  // Only what changes the drawing counts. A trimmed layer ends at a distance from the site.
+  const drawn = ({ filter: { by, off, within } = {} }) => JSON.stringify([off?.length ? [by, off] : 0, within ? [within, boundary] : 0]);
+  const layers = Object.fromEntries(p.layers.map((l) => [l.id, marks(l.features) + l.name + drawn(l)]));
   return { site, boundary, layers };
 }
 export function dataChanged(f, before, after) {

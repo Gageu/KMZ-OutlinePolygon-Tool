@@ -271,12 +271,16 @@
   pointer-events: auto;
   touch-action: none;
 }
+/* Faint until it is wanted, so it does not look like part of the figure. */
 .noteSpot {
   border-radius: 50%;
+  opacity: 0.4;
   cursor: move;
 }
-.noteSpot:hover {
+.noteSpot:hover,
+.noteBox:focus-visible + .noteSpot {
   background: var(--green-deep);
+  opacity: 1;
 }
 
 /* Layout editor */
@@ -318,7 +322,7 @@
 .grip:is(.ne, .sw) {
   cursor: nesw-resize;
 }
-.guide {
+.snapLine {
   position: absolute;
   border: 0 solid var(--redline);
   border-width: 1px 0 0 1px;

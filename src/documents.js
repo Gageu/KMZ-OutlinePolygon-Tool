@@ -4,6 +4,7 @@ import { formatArea, formatDistance } from './geo.js';
 import { figureOf, templateOf } from './figures.js';
 import { fonts } from './templates.js';
 import { paths, reviewSections } from './workflows.js';
+import { leftOut } from './layers.js';
 import { groupTable, screeningTable } from './evidence.js';
 
 export const kinds = {
@@ -184,7 +185,7 @@ export function compile(p, result, hits, near = []) {
     ? `Site lines were simplified by up to ${formatDistance(result.slackMeters, p.units)} to draw the outline, and the buffer was checked against the original lines. `
     : '';
   const method = result
-    ? `${p.mode === 'convex' ? 'Convex' : 'Tight'} fit · ${buffer} effective buffer. ${groups}${hollows}${thinned}All reference layers screened, including hidden layers. A map match does not establish an impact. No match cannot establish absence.`
+    ? `${p.mode === 'convex' ? 'Convex' : 'Tight'} fit · ${buffer} effective buffer. ${groups}${hollows}${thinned}All reference layers screened, including hidden layers${p.layers.some(leftOut) ? ', except the features that the results name as left out' : ''}. A map match does not establish an impact. No match cannot establish absence.`
     : 'No verified boundary. Screening unavailable.';
   const auto = {
     results: result && !p.layers.length ? method + '\nNo reference layers loaded.' : method,

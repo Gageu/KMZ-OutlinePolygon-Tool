@@ -162,7 +162,7 @@ export function layoutEditor(app) {
           })
           .join('') +
         guides
-          .map(([axis, at]) => `<i class="guide" style="${axis ? `top:${pct(at, H)};left:0;right:0` : `left:${pct(at, W)};top:0;bottom:0`}"></i>`)
+          .map(([axis, at]) => `<i class="snapLine" style="${axis ? `top:${pct(at, H)};left:0;right:0` : `left:${pct(at, W)};top:0;bottom:0`}"></i>`)
           .join('');
     });
     placeWriter();

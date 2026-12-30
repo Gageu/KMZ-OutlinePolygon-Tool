@@ -3,15 +3,19 @@ import assert from 'node:assert/strict';
 import {
   autoGroup,
   countPieces,
+  featureAt,
   gapGroups,
   groupSets,
   leavePicked,
   GroupedSession,
   moveToGroup,
+  movePoint,
   pickInside,
+  pointAt,
   ringsAt,
   siteGaps,
   splitAtGaps,
+  whyUnverified,
 } from '../src/groups.js';
 import { assess, geoFeatures, point, readLayer } from '../src/layers.js';
 import { screeningLog, summary } from '../src/evidence.js';
@@ -196,4 +200,47 @@ test('the last group hands its style to the single outline', () => {
   const next = moveToGroup(project, new Set(['1:0']), 'g1');
   assert.deepEqual(next.groups, []);
   assert.deepEqual(next.areaStyle, { line: 'dashed', color: '#347ccb' });
+});
+
+test('a site point is found under the mouse and moves without touching the rest', () => {
+  const project = (x, y) => ({ x, y });
+  const spread = { ...point([50, 50], 'Wells'), points: [[50, 50], [80, 50, 312]] };
+  const line = { ...point([20, 20], 'Trail'), type: 'line', points: [], polylines: [[[20, 20], [30, 20]]] };
+  const features = [point([10, 10], 'Under'), line, spread, point([10, 10], 'Over'), point([16, 10], 'Off')];
+  const included = (f) => f.name !== 'Off';
+  const at = (x, y, reach = 8) => pointAt(features, included, project, { x, y }, reach);
+  // Of two at one place, the one drawn on top. Points left out are not found.
+  assert.equal(at(10, 10), '3:0');
+  assert.equal(at(17, 10), '3:0');
+  assert.equal(at(19, 10), '');
+  assert.equal(at(20, 20), '');
+  assert.equal(at(77, 52), '2:1');
+
+  const next = movePoint(features, '2:1', [81, 51]);
+  // The elevation and the other points of the feature stay.
+  assert.deepEqual(next[2].points, [[50, 50], [81, 51, 312]]);
+  assert.deepEqual(features[2].points[1], [80, 50, 312]);
+  assert.ok([0, 1, 3, 4].every((i) => next[i] === features[i]));
+});
+
+test('a failed containment check names the outlines and says why', () => {
+  const good = { valid: true, isSimple: true, isCCW: true, allPointsInside: true, allSegmentsInside: true };
+  const why = (...changes) =>
+    whyUnverified([{ id: 'a', verification: good }, ...changes.map((c, i) => ({ id: 'b' + i, verification: { ...good, valid: false, ...c } }))]);
+  assert.deepEqual(why({}), { ids: ['b0'], why: 'comes closer to the site than the buffer allows' });
+  assert.equal(why({ isSimple: false }).why, 'crosses itself');
+  // Land left outside matters most, whichever outline it is.
+  const both = why({ isSimple: false }, { allSegmentsInside: false });
+  assert.deepEqual(both, { ids: ['b0', 'b1'], why: 'leaves part of the site outside' });
+});
+
+test('a layer feature is found inside its area but not in its hole, and near a line or point', () => {
+  const ring = (a, b) => [[a, a], [b, a], [b, b], [a, b], [a, a]];
+  const lake = { type: 'polygon', points: [], polylines: [ring(0, 10), ring(20, 30)], holes: [[ring(4, 6)], []] };
+  const trail = { type: 'line', points: [], polylines: [[[0, 0], [10, 0], [10, 10]]] };
+  // Ten pixels for a degree, and a reach of five pixels.
+  const at = (f, x, y) => featureAt(f, [x, y], [10, 10], 5);
+  assert.deepEqual([at(lake, 2, 2), at(lake, 5, 5), at(lake, 25, 25), at(lake, 15, 15)], [true, false, true, false]);
+  assert.deepEqual([at(trail, 5, 0.4), at(trail, 5, 0.6), at(trail, 5, 5)], [true, false, false]);
+  assert.deepEqual([at(point([3, 3], 'Well'), 3.3, 3.3), at(point([3, 3], 'Well'), 3.5, 3.5)], [true, false]);
 });
