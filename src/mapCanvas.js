@@ -60,11 +60,20 @@ function niceRound(val) {
 export class MapCanvas {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {object} callbacks onHoverCoords, onHit (which outline is at a spot, or
+   * @param {object} callbacks onMove (the view changed), onHoverCoords, onHit (which outline is at a spot, or
    *   -1), onSelect (the id of a clicked outline), onPlace, onLoop and onRender
    */
-  constructor(canvas, callbacks = {}) {
+  constructor(canvas, callbacks = {}, still = false) {
     this.canvas = canvas;
+    // Drawn on request only, for exports and thumbnails.
+    this.still = still;
+    // Canvas pixels for each unit, when the map is not moving.
+    this.sharp = 2;
+    // A figure whose framing is held still.
+    this.locked = false;
+    this.showScale = this.showNorth = true;
+    // Boxes the automatic names stay out of.
+    this.avoid = [];
     this.ctx = canvas.getContext('2d', steady);
     this.callbacks = callbacks;
 
@@ -118,7 +127,7 @@ export class MapCanvas {
     this._fills = new Map();
     this._rafScheduled = false;
 
-    this._bindEvents();
+    if (!still) this._bindEvents();
     this.resize(1056, 680);
   }
 
@@ -146,7 +155,7 @@ export class MapCanvas {
   resize(width, height) {
     this.cssWidth = width;
     this.cssHeight = height;
-    this._sharpen(2);
+    this._sharpen(this.sharp);
     this.scheduleRender();
   }
   _sharpen(dpr) {
@@ -325,8 +334,18 @@ export class MapCanvas {
     return [mercXToLon(mx), mercYToLat(my)];
   }
 
+  // Set the view without counting it as a move by the user.
+  setView({ centerX, centerY, worldPx }) {
+    this.stop();
+    Object.assign(this, { centerX, centerY, worldPx });
+    this.seen = this._viewKey();
+    this.scheduleRender();
+  }
+  _viewKey() {
+    return [this.centerX, this.centerY, this.worldPx].join();
+  }
   scheduleRender() {
-    if (this._rafScheduled) return;
+    if (this.still || this._rafScheduled) return;
     this._rafScheduled = true;
     requestAnimationFrame(() => {
       this._rafScheduled = false;
@@ -339,7 +358,12 @@ export class MapCanvas {
     const w = this.cssWidth;
     const h = this.cssHeight;
     if (!w || !h) return;
-    const dpr = this.moving && !this.exporting ? 1 : 2;
+    const key = this._viewKey();
+    if (key !== this.seen) {
+      this.seen = key;
+      this.callbacks.onMove?.(this);
+    }
+    const dpr = this.moving && !this.exporting ? 1 : this.sharp;
     if (dpr !== this.dpr) this._sharpen(dpr);
 
     ctx.save();
@@ -411,7 +435,7 @@ export class MapCanvas {
     if (this.sites)
       this._drawFeatures(ctx, this.includedFeatures, { ...this._styleOf(this.siteLook), edge: 3 });
     if (!this.outline) this.nameBoxes = [];
-    const taken = this.outline ? this._drawRingNames(ctx) : [];
+    const taken = this.outline ? this._drawRingNames(ctx) : [...this.avoid];
     if (this.sites && this.showNames) this._drawNames(ctx, this.includedFeatures, taken);
     if (!this.exporting) this._drawPicked(ctx);
     if (this.box && !this.exporting) this._drawBox(ctx);
@@ -461,7 +485,7 @@ export class MapCanvas {
   }
   // Name each site group above its outline.
   _drawRingNames(ctx) {
-    const taken = [];
+    const taken = [...this.avoid];
     this.nameBoxes = [];
     ctx.save();
     ctx.font = '700 15px Arial';
@@ -1000,16 +1024,20 @@ export class MapCanvas {
     }
 
     ctx.save();
-    ctx.font = '600 14px Arial';
-    ctx.fillStyle = '#ffffffed';
-    ctx.fillRect(17, h - 65, barPx + 26, 48);
-    ctx.fillStyle = ctx.strokeStyle = '#222e34';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(30, h - 34, barPx, 6);
-    ctx.fillRect(30, h - 34, barPx / 2, 6);
-    ctx.fillText('0', 27, h - 41);
-    ctx.textAlign = 'right';
-    ctx.fillText(barLabel, 32 + barPx, h - 41);
+    if (this.showScale) {
+      ctx.font = '600 14px Arial';
+      ctx.fillStyle = '#ffffffed';
+      ctx.fillRect(17, h - 65, barPx + 26, 48);
+      ctx.fillStyle = ctx.strokeStyle = '#222e34';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(30, h - 34, barPx, 6);
+      ctx.fillRect(30, h - 34, barPx / 2, 6);
+      ctx.fillText('0', 27, h - 41);
+      ctx.textAlign = 'right';
+      ctx.fillText(barLabel, 32 + barPx, h - 41);
+    }
+    if (!this.showNorth) return ctx.restore();
+    ctx.fillStyle = '#222e34';
     ctx.translate(w - 47, 54);
     ctx.textAlign = 'center';
     ctx.font = 'bold 19px Arial';
@@ -1049,6 +1077,7 @@ export class MapCanvas {
     // A press becomes a click, a drag of the map, a loop or a zoom box. Nothing is
     // placed or opened until the button is released without having moved.
     canvas.addEventListener('pointerdown', (e) => {
+      if (this.locked) return;
       const grab = e.button === 1 || (e.button === 0 && this.spaceHeld);
       if ((e.button !== 0 && !grab) || this.pointers.size > 1) return;
       this.stop();
@@ -1171,7 +1200,7 @@ export class MapCanvas {
       this._cursor();
     };
     document.addEventListener('keydown', (e) => {
-      if (e.key !== ' ' || !this.over || ![canvas, document.body].includes(e.target)) return;
+      if (e.key !== ' ' || !this.over || this.locked || ![canvas, document.body].includes(e.target)) return;
       e.preventDefault();
       hold(true);
     });
@@ -1181,6 +1210,7 @@ export class MapCanvas {
     canvas.addEventListener(
       'wheel',
       (e) => {
+        if (this.locked) return;
         e.preventDefault();
         // One mouse notch is about 100 px. Trackpads send many small steps, and
         // a trackpad pinch arrives as smaller steps with the Ctrl flag.
@@ -1195,7 +1225,7 @@ export class MapCanvas {
     );
 
     this.canvas.addEventListener('keydown', (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || this.locked) return;
       const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
       const placing = this.tool && this.tool !== 'pan';
       if (arrows[e.key]) {
@@ -1217,7 +1247,7 @@ export class MapCanvas {
     this.canvas.addEventListener('blur', () => this.scheduleRender());
 
     this.canvas.addEventListener('dblclick', (e) => {
-      if (!placing() && !this.spaceHeld) this.glideZoom(2, getPos(e));
+      if (!placing() && !this.spaceHeld && !this.locked) this.glideZoom(2, getPos(e));
     });
   }
 
@@ -1275,8 +1305,9 @@ export class MapCanvas {
   _cursor() {
     const { press } = this;
     const placing = this.tool && this.tool !== 'pan';
-    const next =
-      press && (press.kind === 'pan' || (press.kind === 'tap' && (press.moved || (!placing && press.hit < 0))))
+    const next = this.locked
+      ? 'default'
+      : press && (press.kind === 'pan' || (press.kind === 'tap' && (press.moved || (!placing && press.hit < 0))))
         ? 'grabbing'
         : this.spaceHeld
           ? 'grab'

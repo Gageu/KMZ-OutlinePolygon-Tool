@@ -28,13 +28,13 @@
   display: block;
   appearance: none;
   margin: 10px 0 22px;
-  background: #e1ebe8;
+  background: var(--pale);
   border: 0;
   border-radius: 3px;
   overflow: hidden;
 }
 .outlineNav progress::-webkit-progress-bar {
-  background: #e1ebe8;
+  background: var(--pale);
 }
 .outlineNav progress::-webkit-progress-value {
   background: var(--green);
@@ -63,7 +63,7 @@
 .guide {
   font-size: 13px;
   margin-bottom: 24px;
-  color: #4e6162;
+  color: var(--prose);
   line-height: 1.55;
 }
 .guide a {
@@ -80,13 +80,13 @@
   font-size: 13px;
 }
 .prompt select:has([value='ready']:checked) {
-  background: #e8f4eb;
-  color: #15603f;
+  background: var(--ready-wash);
+  color: var(--ready-ink);
 }
 .prompt select:has([value='pending']:checked),
 .warning {
-  background: #fff5d9;
-  color: #835512;
+  background: var(--caution-wash);
+  color: var(--caution-ink);
 }
 .prompt p {
   margin: 8px 0 15px;
@@ -99,9 +99,9 @@
   margin-top: 6px;
 }
 .related {
-  background: #f0f5f3;
+  background: var(--band);
   border-radius: 5px;
-  color: #275a4d;
+  color: var(--related-ink);
   font-size: 13px;
   padding: 10px 12px;
 }
@@ -145,10 +145,10 @@
   color: var(--muted);
 }
 .draftChecks {
-  background: #fff5d9;
-  color: #78410a;
+  background: var(--caution-wash);
+  color: var(--notice-ink);
   padding: 12px 16px;
-  border-left: 3px solid #ac610c;
+  border-left: 3px solid var(--notice-edge);
   margin: 0 0 16px;
 }
 .draftChecks summary {
@@ -222,9 +222,9 @@ dialog .end {
 }
 .searchFeedback.pending,
 .fieldError:not(:empty) {
-  background: #fff3dc;
-  color: #78410a;
-  border-left: 3px solid #ac610c;
+  background: var(--caution-wash);
+  color: var(--notice-ink);
+  border-left: 3px solid var(--notice-edge);
   padding: 9px 12px;
   font-size: 13px;
   line-height: 1.45;
@@ -239,7 +239,7 @@ dialog .end {
   text-decoration: underline;
 }
 input[aria-invalid=true] {
-  border-color: #a34b1c;
+  border-color: var(--invalid);
 }
 .findings {
   max-height: 300px;
@@ -252,7 +252,7 @@ input[aria-invalid=true] {
 .findings dl {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  background: #f7f9f9;
+  background: var(--paper);
   gap: 8px;
   padding: 12px;
   font-size: 13px;
@@ -263,7 +263,7 @@ input[aria-invalid=true] {
   margin: 0;
 }
 .findings dt {
-  color: #536469;
+  color: var(--prose);
 }
 .mobileOutline,
 .mobileAttach {
@@ -376,10 +376,10 @@ input[aria-invalid=true] {
   vertical-align: top;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  border: 1px solid #cbd6d2;
+  border: 1px solid var(--field-edge);
 }
 .comparison th {
-  background: #edf3f1;
+  background: var(--band);
 }
 @media screen and (max-width: 700px) {
   .tableScroll {
@@ -391,9 +391,9 @@ input[aria-invalid=true] {
 }
 .stale {
   align-items: center;
-  background: #fff5d9;
+  background: var(--caution-wash);
   border-radius: 5px;
-  color: #835512;
+  color: var(--caution-ink);
   display: flex;
   font-size: 13px;
   gap: 12px;

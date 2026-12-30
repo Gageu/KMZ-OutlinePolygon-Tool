@@ -1,164 +1,128 @@
 {
+  "format": "review-figure-template",
   "version": 1,
-  "figure": {
-    "title": "Vicinity Map",
-    "number": "1",
-    "date": "",
-    "credit": "",
-    "format": "letter",
-    "frame": {
-      "name": "Vicinity with locator",
-      "font": "Arial",
-      "accent": "#1b3742",
-      "elements": [
-        {
-          "type": "text",
-          "rect": [
-            4,
-            2,
-            92,
-            4
-          ],
-          "size": 22,
-          "bold": true,
-          "align": "center",
-          "text": "{{project}}"
-        },
-        {
-          "type": "box",
-          "rect": [
-            3.8,
-            7.8,
-            92.4,
-            75.4
-          ]
-        },
-        {
-          "type": "map",
-          "rect": [
-            4,
-            8,
-            68,
-            75
-          ]
-        },
-        {
-          "type": "text",
-          "rect": [
-            74,
-            10,
-            20,
-            4
-          ],
-          "text": "Legend",
-          "bold": true
-        },
-        {
-          "type": "legend",
-          "rect": [
-            74,
-            15,
-            21,
-            31
-          ]
-        },
-        {
-          "type": "inset",
-          "rect": [
-            74,
-            49,
-            20,
-            27
-          ]
-        },
-        {
-          "type": "text",
-          "rect": [
-            74,
-            78,
-            20,
-            3
-          ],
-          "text": "{{location}}",
-          "size": 14,
-          "align": "center"
-        },
-        {
-          "type": "logo",
-          "rect": [
-            4,
-            85,
-            18,
-            9
-          ]
-        },
-        {
-          "type": "text",
-          "rect": [
-            25,
-            87,
-            44,
-            4
-          ],
-          "text": "{{credit}}",
-          "size": 16
-        },
-        {
-          "type": "text",
-          "rect": [
-            70,
-            85,
-            26,
-            4
-          ],
-          "text": "Figure {{figure}}",
-          "align": "right",
-          "size": 22,
-          "bold": true
-        },
-        {
-          "type": "text",
-          "rect": [
-            70,
-            90,
-            26,
-            4
-          ],
-          "text": "{{title}}",
-          "align": "right",
-          "size": 20
-        }
-      ]
-    }
+  "name": "Vicinity",
+  "sheet": {
+    "width": 8.5,
+    "height": 11
   },
-  "doc": {
-    "title": "Environmental review memo",
-    "sections": [
-      {
-        "heading": "Project overview",
-        "kind": "text",
-        "text": "{{project}} · {{location}}\nReview area {{area}}"
-      },
-      {
-        "heading": "Project setting",
-        "kind": "map",
-        "text": ""
-      },
-      {
-        "heading": "Screening observations",
-        "kind": "results",
-        "text": ""
-      },
-      {
-        "heading": "Data sources",
-        "kind": "sources",
-        "text": ""
-      },
-      {
-        "heading": "Next steps",
-        "kind": "text",
-        "text": ""
-      }
-    ]
-  }
+  "font": "Arial",
+  "color": "#1b3742",
+  "fields": [
+    {
+      "key": "directions",
+      "label": "Location notes",
+      "type": "paragraph",
+      "scope": "figure",
+      "help": "Such as the section, township and range, or the nearest road."
+    },
+    {
+      "key": "credit",
+      "label": "Prepared by",
+      "type": "line",
+      "scope": "project"
+    }
+  ],
+  "elements": [
+    {
+      "id": "e1",
+      "type": "text",
+      "x": 0.5,
+      "y": 0.4,
+      "w": 7.5,
+      "h": 0.42,
+      "text": "{{project}}",
+      "size": 20,
+      "bold": true,
+      "align": "center"
+    },
+    {
+      "id": "e2",
+      "type": "text",
+      "x": 0.5,
+      "y": 0.86,
+      "w": 7.5,
+      "h": 0.28,
+      "text": "{{location}}",
+      "size": 12,
+      "align": "center",
+      "color": "#526062"
+    },
+    {
+      "id": "e3",
+      "type": "map",
+      "x": 0.5,
+      "y": 1.3,
+      "w": 7.5,
+      "h": 7.5,
+      "basemap": "overview",
+      "startMiles": 260
+    },
+    {
+      "id": "e4",
+      "type": "box",
+      "x": 0.5,
+      "y": 1.3,
+      "w": 7.5,
+      "h": 7.5,
+      "weight": 1.25
+    },
+    {
+      "id": "e5",
+      "type": "text",
+      "x": 0.5,
+      "y": 9,
+      "w": 4.6,
+      "h": 0.9,
+      "text": "{{directions}}",
+      "size": 11,
+      "valign": "top"
+    },
+    {
+      "id": "e6",
+      "type": "text",
+      "x": 5.3,
+      "y": 9,
+      "w": 2.7,
+      "h": 0.36,
+      "text": "Figure {{figure}}",
+      "size": 17,
+      "bold": true,
+      "align": "right"
+    },
+    {
+      "id": "e7",
+      "type": "text",
+      "x": 5.3,
+      "y": 9.4,
+      "w": 2.7,
+      "h": 0.54,
+      "text": "{{title}}",
+      "size": 13,
+      "align": "right",
+      "valign": "top"
+    },
+    {
+      "id": "e8",
+      "type": "sources",
+      "x": 0.5,
+      "y": 10.28,
+      "w": 5.2,
+      "h": 0.26,
+      "size": 7.5,
+      "color": "#526062"
+    },
+    {
+      "id": "e9",
+      "type": "text",
+      "x": 5.8,
+      "y": 10.28,
+      "w": 2.2,
+      "h": 0.26,
+      "text": "{{credit}}",
+      "size": 7.5,
+      "align": "right",
+      "color": "#526062"
+    }
+  ]
 }

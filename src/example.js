@@ -1,4 +1,5 @@
 import { point, geoFeatures } from './layers.js';
+import { starters } from './templates.js';
 
 // Pixel offsets relative to the NW corner of the 15/5296/11454 XYZ tile.
 // These are fictional site and resource features, never agency records.
@@ -18,6 +19,27 @@ function layer(name, kind, notes, shapes, visible = true) {
   );
   return { name, kind, visible, features, notes, source: 'Illustrative geometry only' };
 }
+// Starter templates as a project keeps them, and figures that use them. The view is
+// the center and size of the ground shown, in pixels of the tiles above.
+const templates = (...ids) =>
+  ids.map((id, i) => {
+    const { note: _, ...t } = structuredClone(starters.find((s) => s.id === id));
+    return { ...t, id: 't' + (i + 1), starter: id };
+  });
+const world = 2 ** 23;
+const ground = (x, y, w, h) => [(5296 * 256 + x) / world, (11454 * 256 + y) / world, w / world, h / world];
+const figure = (n, title, view, show = {}, values = {}) => ({
+  id: 'f' + n,
+  template: 't' + n,
+  number: String(n),
+  title,
+  values: { ...values },
+  show: { base: 'sample', sites: true, outline: true, labels: false, names: false, groupNames: false, ghost: false, excluded: false, layers: [], ...show },
+  view,
+  notes: [],
+});
+const month = () => new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+const numbered = (layers) => layers.map((l, i) => ({ id: 'l' + (i + 1), ...l }));
 // Example worksheet responses. Roles, findings and dates are invented. Target
 // dates stay a few weeks ahead so the examples never open with overdue items.
 const due = (days) => new Date(Date.now() + days * 864e5).toLocaleDateString('sv-SE');
@@ -92,7 +114,7 @@ const doc = () => ({
       kind: 'text',
       text: '{{project}} · {{location}}\nReview area: {{area}} · {{perimeter}} perimeter\n\nThis fictional example shows how a review comes together. The proposal would reconnect a former side channel and replant the floodplain. All findings, roles and dates are illustrative.',
     },
-    { heading: 'Project map', kind: 'map', text: '' },
+    { heading: 'Project map', kind: 'map', text: '', figure: 'f1' },
     {
       heading: 'Screening observations',
       kind: 'results',
@@ -118,6 +140,12 @@ export function example() {
     vertices: 12,
     review: review(),
     doc: doc(),
+    ids: 20,
+    templates: templates('titleBlock', 'vicinity'),
+    figures: [
+      figure(1, 'Environmental constraints', ground(92, -26, 1000, 480), { layers: ['l1', 'l2'] }, { date: month() }),
+      figure(2, 'Vicinity map', ground(92, -26, 130000, 130000), { base: 'overview' }),
+    ],
     features: [
       [-126, -16],
       [-76, -101],
@@ -128,7 +156,7 @@ export function example() {
       [228, 89],
       [34, 53],
     ].map((p, i) => point(coord(p), `Site ${i + 1}`)),
-    layers: [
+    layers: numbered([
       layer('Wetlands', 'wetland', 'Example note: one polygon overlaps the boundary around Site 2. The mapped edges are illustrative, so a field delineation is needed.', [
         [
           [-149, -90],
@@ -215,7 +243,7 @@ export function example() {
       layer(
         'Flood zones',
         'flood',
-        'Example note: hidden on the figure but still screened. Confirm against the effective flood map for the area.',
+        'Example note: hidden on Map and the figure but still screened. Confirm against the effective flood map for the area.',
         [
           [
             [-278, -180],
@@ -234,7 +262,7 @@ export function example() {
         ],
         false,
       ),
-    ],
+    ]),
   };
 }
 
@@ -256,6 +284,9 @@ export function trailExample() {
     searchMeters: 150,
     // Open on the corridor so the figure stays inside the bundled tiles.
     view: [(5296 * 256 + 26) / 2 ** 23, (11454 * 256 + 463) / 2 ** 23, 0.62 * 2 ** 23],
+    ids: 20,
+    templates: templates('reportExhibit'),
+    figures: [figure(1, 'Trail corridor and mapped resources', ground(26, 463, 1120, 700), { layers: ['l1', 'l2', 'l3'], names: true })],
     review: {
       path: 'ce',
       nonproject: false,
@@ -297,7 +328,7 @@ export function trailExample() {
           kind: 'text',
           text: '{{project}} · {{location}}\nReview corridor: {{area}} · {{perimeter}} perimeter\n\nThis fictional example shows a linear project reviewed as a NEPA categorical exclusion. All findings, roles and dates are illustrative.',
         },
-        { heading: 'Corridor map', kind: 'map', text: '' },
+        { heading: 'Corridor map', kind: 'map', text: '', figure: 'f1' },
         { heading: 'Screening observations', kind: 'results', text: 'Nearby search is set to 150 m to show features just outside the corridor.' },
         { heading: 'Categorical exclusion worksheet', kind: 'ce', text: '' },
         { heading: 'Data sources', kind: 'sources', text: '' },
@@ -322,7 +353,7 @@ export function trailExample() {
       point(coord([-204, 168]), 'North trailhead'),
       point(coord([256, 758]), 'South trailhead'),
     ],
-    layers: [
+    layers: numbered([
       layer('Wetlands', 'wetland', 'Example note: one polygon lies just east of the south end. Mapped edges are illustrative, so a field delineation is needed.', [
         [
           [206, 668],
@@ -364,6 +395,6 @@ export function trailExample() {
           [-224, 618],
         ],
       ]),
-    ],
+    ]),
   };
 }

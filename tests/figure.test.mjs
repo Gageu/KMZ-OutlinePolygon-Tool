@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { colors, layerColor, layerLook, originalColor, symbolOf, point, serviceLayer } from '../src/layers.js';
 import { areaLook, choices, colorGroups, dashes, lookOf, palette, sample, siteLook } from '../src/symbols.js';
-import { outlineEntries } from '../src/figure.js';
+import { outlineEntries } from '../src/sheet.js';
 import { History } from '../src/history.js';
 import { createProject, readProject } from '../src/project.js';
 import { mergeLayers } from '../src/cells.js';
@@ -43,15 +43,13 @@ test('layer colors follow the category unless chosen, and survive saving and mer
   assert.equal(layerColor(mergeLayers({ ...proposed, cells: [proposed.bounds] }, [more])), '#111111');
 });
 
-test('styles win over the category, the template and the whole site, in that order', () => {
+test('styles win over the category and the whole site, in that order', () => {
   const p = createProject({ ...example() });
   const [layer] = p.layers;
   assert.equal(layerLook(layer).fill, 'diagonal');
   layer.style = { fill: 'dots', line: 'dashed' };
   assert.deepEqual([layerLook(layer).color, layerLook(layer).fill], [colors.wetland, 'dots']);
   assert.equal(siteLook(p).color, '#143f71');
-  p.figure.frame = { siteColor: '#ffff00' };
-  assert.equal(siteLook(p).color, '#ffff00');
   p.siteStyle = { color: '#ba2f3a', marker: 'star' };
   assert.deepEqual([siteLook(p).color, siteLook(p).marker], ['#ba2f3a', 'star']);
   p.areaStyle = { line: 'dotted', color: '#111111' };
@@ -103,7 +101,7 @@ test('styles survive saving, undo and merging, and bad ones are refused', () => 
   history.reset(p);
   p.layers[0].style = { fill: 'none' };
   p.groups[0].style = { color: '#000000' };
-  history.record(p, {}, 'change map style');
+  history.record(p, 'map', 'change map style');
   const { project } = history.undo();
   assert.deepEqual([project.layers[0].style, project.groups[0].style], [{ fill: 'cross' }, { color: '#347ccb' }]);
 

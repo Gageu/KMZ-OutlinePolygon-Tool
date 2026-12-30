@@ -1,5 +1,8 @@
-import { fixedCell, products, validateOffline } from './cells.js';
-import { draft, validateTemplate } from './documents.js';
+import { fixedCell, validateOffline } from './cells.js';
+import { draft, validateDoc } from './documents.js';
+import { baseReady, identify, validateFigures } from './figures.js';
+import { validateImages } from './images.js';
+import { validateTemplates } from './templates.js';
 import { colors, validateFeature } from './layers.js';
 import { validateGroups } from './groups.js';
 import { SQ_METERS_PER_ACRE } from './geo.js';
@@ -10,8 +13,8 @@ const texts = (list) => Array.isArray(list) && list.every((v) => typeof v === 's
 import { newReview, validateReview } from './workflows.js';
 
 export function createProject(data = {}) {
-  return {
-    version: 1,
+  return identify({
+    version: 2,
     review: newReview(),
     searchMeters: 0,
     name: 'Untitled project',
@@ -45,23 +48,37 @@ export function createProject(data = {}) {
     tracking: true,
     ghost: false,
     excluded: false,
-    figure: {
-      title: 'Environmental Constraints',
-      number: '1',
-      date: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-      credit: '',
-      format: 'tabloid',
-    },
+    // Figures are views of this project. Their layouts, pictures and any values
+    // they share are kept here too, so a project file is complete on its own.
+    figures: [],
+    templates: [],
+    images: {},
+    values: {},
+    // The number behind the last id given to a layer, figure, template or note.
+    ids: 0,
     doc: draft(),
     ...data,
-  };
+  });
 }
 // A map dragged past the edge of the world would open blank, and one fitted to
 // a tiny image can pass the closest zoom.
 const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
 export const onWorld = ([x, y, size]) => [clamp(x, 0, 1), clamp(y, 0, 1), clamp(size, 256, 256 * 2 ** 23)];
 export function readProject(data) {
-  validateTemplate(data);
+  if (data?.version === 1)
+    throw Error(
+      'This project was saved by an earlier version of the app, which kept one figure per project. This version cannot open it. Start a new project and add your site and layer files again.',
+    );
+  if (data?.version !== 2)
+    throw Error(
+      data?.version > 2 ? 'This project was saved by a newer version of the app. Reload the page to update.' : 'This is not a project file.',
+    );
+  validateDoc(data.doc);
+  validateImages(data.images);
+  validateTemplates(data.templates);
+  if (!data.values || typeof data.values !== 'object' || !Object.values(data.values).every((v) => typeof v === 'string'))
+    throw Error('Invalid field values.');
+  if (!Number.isInteger(data.ids) || data.ids < 0) throw Error('Invalid project file.');
   validateOffline(data);
   if (data.review !== undefined) validateReview(data.review);
   if (
@@ -87,7 +104,6 @@ export function readProject(data) {
       throw Error('Invalid local map extent.');
   }
   if (
-    data.version !== 1 ||
     !Array.isArray(data.features) ||
     !Array.isArray(data.layers) ||
     !Array.isArray(data.foldersOff) ||
@@ -117,7 +133,10 @@ export function readProject(data) {
   if (data.groups !== undefined) validateGroups(data.groups);
   checkStyle(data.siteStyle);
   checkStyle(data.areaStyle);
+  const known = new Set();
   for (const l of data.layers) {
+    if (typeof l.id !== 'string' || !/^\w+$/.test(l.id) || known.has(l.id)) throw Error('Invalid reference layer.');
+    known.add(l.id);
     if (l.cells !== undefined && (!Array.isArray(l.cells) || !l.cells.length || !l.cells.every(fixedCell)))
       throw Error('Invalid layer cells.');
     if (l.bounds && (!Array.isArray(l.bounds) || l.bounds.length !== 4 || !l.bounds.every(Number.isFinite)))
@@ -134,16 +153,27 @@ export function readProject(data) {
       l.omitted.forEach(validateFeature);
     }
   }
+  validateFigures(data);
+  const base = (name) => (baseReady(data, name) ? name : 'grid');
   return createProject({
     ...data,
     ...(data.view && { view: onWorld(data.view) }),
-    base:
-      ['overview', 'sample'].includes(data.base) ||
-      (data.base === 'raster' && data.raster) ||
-      (Object.hasOwn(products, data.base) && data.offline?.[data.base])
-        ? data.base
-        : 'grid',
+    base: base(data.base),
+    figures: data.figures.map((f) => ({
+      ...f,
+      show: { ...f.show, base: base(f.show.base), layers: f.show.layers.filter((id) => known.has(id)) },
+    })),
   });
+}
+// Pictures that nothing uses any more are left out of the saved file.
+export function withoutSpareImages(p) {
+  const used = new Set([
+    p.doc.logo,
+    ...p.templates.flatMap((t) => t.elements.map((e) => e.image)),
+    ...p.figures.flatMap((f) => [f.image?.id, ...Object.values(f.values)]),
+    ...Object.values(p.values),
+  ]);
+  return { ...p, images: Object.fromEntries(Object.entries(p.images).filter(([id]) => used.has(id))) };
 }
 // Whether the type, folder and visibility filters let a feature through.
 export function matches(p, f) {

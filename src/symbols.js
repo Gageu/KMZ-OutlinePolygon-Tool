@@ -63,10 +63,7 @@ const defaults = {
 };
 // `kind` is what is drawn. Later styles win over earlier ones.
 export const lookOf = (kind, ...styles) => Object.assign({ kind }, defaults[kind], ...styles);
-export const siteLook = (p) => {
-  const color = p.figure.frame?.siteColor;
-  return lookOf('site', color && { color }, p.siteStyle);
-};
+export const siteLook = (p) => lookOf('site', p.siteStyle);
 // A group can replace parts of the whole-site outline style with its own.
 export const areaLook = (p, id) => lookOf('area', p.areaStyle, p.groups?.find((g) => g.id === id)?.style);
 

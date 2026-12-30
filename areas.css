@@ -61,7 +61,7 @@
 }
 .areaTools {
   padding: 13px 16px;
-  background: #f7f9f8;
+  background: var(--paper);
 }
 .areaTools .placeSearch {
   flex: 1;
@@ -73,10 +73,10 @@
   top: calc(100% + 4px);
   left: 0;
   z-index: 2;
-  background: white;
+  background: var(--white);
   padding: 6px;
   border-radius: 6px;
-  box-shadow: 0 3px 18px #16342f30;
+  box-shadow: 0 3px 18px var(--shadow-strong);
   min-width: min(250px, 70vw);
   width: 100%;
   max-height: 35vh;
@@ -109,8 +109,8 @@
   top: 16px;
   left: 16px;
   display: grid;
-  background: white;
-  box-shadow: 0 1px 6px #24433d30;
+  background: var(--white);
+  box-shadow: 0 1px 6px var(--shadow-soft);
   border-radius: 6px;
 }
 .areaZoom button {
@@ -129,8 +129,8 @@
   max-width: 95%;
   width: max-content;
   text-align: center;
-  background: #173934ed;
-  color: white;
+  background: var(--coach);
+  color: var(--white);
   font-size: 13px;
   padding: 8px 14px;
   border-radius: 6px;
@@ -147,17 +147,17 @@
 .mapKey i {
   height: 13px;
   width: 13px;
-  border: 2px solid #006149;
-  background: #03836755;
+  border: 2px solid var(--cell-selected-edge);
+  background: var(--cell-selected);
   border-radius: 2px;
 }
 .mapKey span:nth-child(2) i {
-  border-color: #2a6593;
-  background: #2a73b83d;
+  border-color: var(--cell-saved-edge);
+  background: var(--cell-saved);
 }
 .mapKey span:nth-child(3) i {
-  border-color: #ad4219;
-  background: #db5e29a0;
+  border-color: var(--cell-site-edge);
+  background: var(--cell-site);
 }
 .coords {
   margin-left: auto;
@@ -178,7 +178,7 @@
 .areaSide p,
 .areaInfo {
   font-size: 13px;
-  color: #52666a;
+  color: var(--prose);
   line-height: 1.45;
   margin: 0;
 }
@@ -247,7 +247,7 @@
   color: var(--green);
 }
 .stored svg {
-  color: #2a6593;
+  color: var(--cell-saved-edge);
 }
 .areaBottom {
   margin-top: auto;
@@ -333,8 +333,8 @@
 .thumb.overview {
   display: grid;
   place-items: center;
-  background: #e7f1f3;
-  color: #366f76;
+  background: var(--overview-wash);
+  color: var(--overview-ink);
 }
 .thumb.overview svg {
   width: 24px;
@@ -357,7 +357,7 @@
   .areaHead {
     position: sticky;
     top: 0;
-    background: white;
+    background: var(--white);
     z-index: 3;
     height: 44px;
   }
@@ -368,7 +368,7 @@
     position: sticky;
     bottom: -12px;
     z-index: 1;
-    background: white;
+    background: var(--white);
     padding-block: 7px;
   }
   .areaBottom p {

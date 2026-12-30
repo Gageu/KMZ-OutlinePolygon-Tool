@@ -12,30 +12,38 @@ export function copyProject(value, key) {
 }
 
 const pause = 1500;
+// Each step remembers the place it was made in, such as a figure or a template, so
+// undo can show what it changed.
 export class History {
   constructor(limit = 100) {
     this.limit = limit;
     this.entries = [];
     this.at = -1;
   }
-  #entry(project, art, label, key, time) {
-    return { project: copyProject(project), art: { ...art }, label, key, time };
+  #entry(project, place, label, key, time) {
+    return { project: copyProject(project), place, label, key, time };
   }
-  reset(project, art = {}) {
-    this.entries = [this.#entry(project, art, '')];
+  reset(project, place) {
+    this.entries = [this.#entry(project, place, '')];
     this.at = 0;
     this.saved = this.entries[0];
   }
-  // Consecutive edits with the same key, such as typing in one field, become
-  // one step. A saved state always stays separate so it can be returned to.
-  record(project, art, label, key, now = Date.now()) {
+  // Consecutive edits with the same key, such as typing in one field, become one
+  // step. Moving a figure's view stays one step however long it takes. A saved
+  // state always stays separate so it can be returned to.
+  record(project, place, label, key, now = Date.now()) {
     const top = this.entries[this.at];
-    const next = this.#entry(project, art, label, key, now);
+    const next = this.#entry(project, place, label, key, now);
     this.entries.length = this.at + 1;
-    if (key && top.key === key && now - top.time < pause && top !== this.saved) this.entries[this.at] = next;
+    const same = key && top.key === key && (key.startsWith('view:') || now - top.time < pause);
+    if (same && top !== this.saved) this.entries[this.at] = next;
     else this.entries.push(next);
     if (this.entries.length > this.limit) this.entries.shift();
     this.at = this.entries.length - 1;
+  }
+  // The next edit starts a step of its own.
+  seal() {
+    this.entries[this.at].key = undefined;
   }
   get current() {
     return this.entries[this.at];
@@ -53,18 +61,20 @@ export class History {
   get redoLabel() {
     return this.entries[this.at + 1]?.label || '';
   }
-  #restore(label) {
-    const { project, art } = this.entries[this.at];
-    return { project: copyProject(project), art: { ...art }, label };
+  // The state now current, with the label and place of the step taken.
+  #restore({ label, place }) {
+    return { project: copyProject(this.current.project), label, place };
   }
   undo() {
     if (this.at < 1) return null;
-    const { label } = this.entries[this.at--];
-    return this.#restore(label);
+    const undone = this.current;
+    this.at--;
+    return this.#restore(undone);
   }
   redo() {
     if (this.at >= this.entries.length - 1) return null;
-    return this.#restore(this.entries[++this.at].label);
+    this.at++;
+    return this.#restore(this.current);
   }
 }
 

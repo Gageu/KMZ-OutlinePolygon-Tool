@@ -1,0 +1,224 @@
+{
+  "format": "review-figure-template",
+  "version": 1,
+  "name": "Photo sheet",
+  "sheet": {
+    "width": 8.5,
+    "height": 11
+  },
+  "font": "Arial",
+  "color": "#212e32",
+  "fields": [
+    {
+      "key": "photo1",
+      "label": "Photo 1",
+      "type": "image",
+      "scope": "figure",
+      "required": true
+    },
+    {
+      "key": "caption1",
+      "label": "Photo 1 caption",
+      "type": "line",
+      "scope": "figure",
+      "help": "What it shows, which way it faces and the date."
+    },
+    {
+      "key": "photo2",
+      "label": "Photo 2",
+      "type": "image",
+      "scope": "figure"
+    },
+    {
+      "key": "caption2",
+      "label": "Photo 2 caption",
+      "type": "line",
+      "scope": "figure"
+    },
+    {
+      "key": "photo3",
+      "label": "Photo 3",
+      "type": "image",
+      "scope": "figure"
+    },
+    {
+      "key": "caption3",
+      "label": "Photo 3 caption",
+      "type": "line",
+      "scope": "figure"
+    },
+    {
+      "key": "photo4",
+      "label": "Photo 4",
+      "type": "image",
+      "scope": "figure"
+    },
+    {
+      "key": "caption4",
+      "label": "Photo 4 caption",
+      "type": "line",
+      "scope": "figure"
+    },
+    {
+      "key": "date",
+      "label": "Photo date",
+      "type": "line",
+      "scope": "figure",
+      "default": "{{today}}"
+    },
+    {
+      "key": "credit",
+      "label": "Prepared by",
+      "type": "line",
+      "scope": "project"
+    }
+  ],
+  "elements": [
+    {
+      "id": "e1",
+      "type": "text",
+      "x": 0.6,
+      "y": 0.45,
+      "w": 5.4,
+      "h": 0.4,
+      "text": "{{title}}",
+      "size": 18,
+      "bold": true
+    },
+    {
+      "id": "e2",
+      "type": "text",
+      "x": 0.6,
+      "y": 0.88,
+      "w": 5.4,
+      "h": 0.28,
+      "text": "{{project}} · {{location}}",
+      "size": 10.5,
+      "color": "#526062"
+    },
+    {
+      "id": "e3",
+      "type": "text",
+      "x": 6.1,
+      "y": 0.45,
+      "w": 1.8,
+      "h": 0.4,
+      "text": "Figure {{figure}}",
+      "size": 15,
+      "bold": true,
+      "align": "right"
+    },
+    {
+      "id": "e4",
+      "type": "text",
+      "x": 6.1,
+      "y": 0.88,
+      "w": 1.8,
+      "h": 0.28,
+      "text": "{{date}}",
+      "size": 10.5,
+      "align": "right",
+      "color": "#526062"
+    },
+    {
+      "id": "e5",
+      "type": "line",
+      "x": 0.6,
+      "y": 1.24,
+      "w": 7.3,
+      "h": 0,
+      "weight": 1
+    },
+    {
+      "id": "e6",
+      "type": "image",
+      "x": 0.6,
+      "y": 1.45,
+      "w": 3.55,
+      "h": 3.55,
+      "field": "photo1"
+    },
+    {
+      "id": "e7",
+      "type": "text",
+      "x": 0.6,
+      "y": 5.07,
+      "w": 3.55,
+      "h": 0.6,
+      "text": "{{caption1}}",
+      "size": 10,
+      "valign": "top"
+    },
+    {
+      "id": "e8",
+      "type": "image",
+      "x": 4.35,
+      "y": 1.45,
+      "w": 3.55,
+      "h": 3.55,
+      "field": "photo2"
+    },
+    {
+      "id": "e9",
+      "type": "text",
+      "x": 4.35,
+      "y": 5.07,
+      "w": 3.55,
+      "h": 0.6,
+      "text": "{{caption2}}",
+      "size": 10,
+      "valign": "top"
+    },
+    {
+      "id": "e10",
+      "type": "image",
+      "x": 0.6,
+      "y": 5.8,
+      "w": 3.55,
+      "h": 3.55,
+      "field": "photo3"
+    },
+    {
+      "id": "e11",
+      "type": "text",
+      "x": 0.6,
+      "y": 9.42,
+      "w": 3.55,
+      "h": 0.6,
+      "text": "{{caption3}}",
+      "size": 10,
+      "valign": "top"
+    },
+    {
+      "id": "e12",
+      "type": "image",
+      "x": 4.35,
+      "y": 5.8,
+      "w": 3.55,
+      "h": 3.55,
+      "field": "photo4"
+    },
+    {
+      "id": "e13",
+      "type": "text",
+      "x": 4.35,
+      "y": 9.42,
+      "w": 3.55,
+      "h": 0.6,
+      "text": "{{caption4}}",
+      "size": 10,
+      "valign": "top"
+    },
+    {
+      "id": "e14",
+      "type": "text",
+      "x": 0.6,
+      "y": 10.3,
+      "w": 7.3,
+      "h": 0.25,
+      "text": "{{credit}}",
+      "size": 8,
+      "color": "#526062"
+    }
+  ]
+}

@@ -1,70 +1,129 @@
 {
+  "format": "review-figure-template",
   "version": 1,
-  "figure": {
-    "title": "Site Plan",
-    "number": "1",
-    "date": "",
-    "credit": "",
-    "format": "letter",
-    "frame": {
-      "name": "Full sheet",
-      "font": "Georgia",
-      "accent": "#283e39",
-      "elements": [
-        {
-          "type": "text",
-          "text": "Figure {{figure}} · {{title}}",
-          "rect": [
-            3,
-            1,
-            94,
-            6
-          ],
-          "align": "right",
-          "size": 24,
-          "bold": true
-        },
-        {
-          "type": "map",
-          "rect": [
-            3,
-            8,
-            94,
-            88
-          ]
-        }
-      ]
-    },
-    "legend": false
+  "name": "Site plan",
+  "sheet": {
+    "width": 11,
+    "height": 8.5
   },
-  "doc": {
-    "title": "Environmental review memo",
-    "sections": [
-      {
-        "heading": "Project overview",
-        "kind": "text",
-        "text": "{{project}} · {{location}}\nReview area {{area}}"
-      },
-      {
-        "heading": "Project setting",
-        "kind": "map",
-        "text": ""
-      },
-      {
-        "heading": "Screening observations",
-        "kind": "results",
-        "text": ""
-      },
-      {
-        "heading": "Data sources",
-        "kind": "sources",
-        "text": ""
-      },
-      {
-        "heading": "Next steps",
-        "kind": "text",
-        "text": ""
-      }
-    ]
-  }
+  "font": "Segoe UI",
+  "color": "#1f3330",
+  "fields": [
+    {
+      "key": "date",
+      "label": "Date",
+      "type": "line",
+      "scope": "figure",
+      "default": "{{today}}"
+    },
+    {
+      "key": "credit",
+      "label": "Prepared by",
+      "type": "line",
+      "scope": "project"
+    }
+  ],
+  "elements": [
+    {
+      "id": "e1",
+      "type": "map",
+      "x": 0.3,
+      "y": 0.3,
+      "w": 10.4,
+      "h": 7.7
+    },
+    {
+      "id": "e2",
+      "type": "box",
+      "x": 0.3,
+      "y": 0.3,
+      "w": 10.4,
+      "h": 7.7,
+      "weight": 1
+    },
+    {
+      "id": "e3",
+      "type": "box",
+      "x": 0.5,
+      "y": 0.5,
+      "w": 4.1,
+      "h": 1.12,
+      "fill": "#ffffff",
+      "weight": 0.75
+    },
+    {
+      "id": "e4",
+      "type": "text",
+      "x": 0.66,
+      "y": 0.58,
+      "w": 3.78,
+      "h": 0.36,
+      "text": "Figure {{figure}}. {{title}}",
+      "size": 15,
+      "bold": true
+    },
+    {
+      "id": "e5",
+      "type": "text",
+      "x": 0.66,
+      "y": 0.96,
+      "w": 3.78,
+      "h": 0.27,
+      "text": "{{project}}",
+      "size": 11
+    },
+    {
+      "id": "e6",
+      "type": "text",
+      "x": 0.66,
+      "y": 1.25,
+      "w": 3.78,
+      "h": 0.25,
+      "text": "{{date}}",
+      "size": 9,
+      "color": "#526062"
+    },
+    {
+      "id": "e7",
+      "type": "box",
+      "x": 7.7,
+      "y": 6.05,
+      "w": 2.8,
+      "h": 1.75,
+      "fill": "#ffffff",
+      "weight": 0.75
+    },
+    {
+      "id": "e8",
+      "type": "legend",
+      "x": 7.86,
+      "y": 6.15,
+      "w": 2.5,
+      "h": 1.55,
+      "columns": 1,
+      "size": 9.5
+    },
+    {
+      "id": "e9",
+      "type": "sources",
+      "x": 0.3,
+      "y": 8.1,
+      "w": 7.6,
+      "h": 0.22,
+      "size": 7,
+      "color": "#526062"
+    },
+    {
+      "id": "e10",
+      "type": "text",
+      "x": 8,
+      "y": 8.1,
+      "w": 2.7,
+      "h": 0.22,
+      "text": "{{credit}}",
+      "size": 7,
+      "align": "right",
+      "color": "#526062"
+    }
+  ]
 }

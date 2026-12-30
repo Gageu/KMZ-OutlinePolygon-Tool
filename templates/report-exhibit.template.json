@@ -1,135 +1,140 @@
 {
+  "format": "review-figure-template",
   "version": 1,
-  "figure": {
-    "title": "Existing Land Uses",
-    "number": "1",
-    "date": "",
-    "credit": "",
-    "format": "letter",
-    "frame": {
-      "name": "Report exhibit",
-      "font": "Arial",
-      "accent": "#163b57",
-      "elements": [
-        {
-          "type": "text",
-          "rect": [
-            5,
-            1.6,
-            90,
-            3.5
-          ],
-          "text": "{{project}}",
-          "align": "center",
-          "size": 22,
-          "bold": true
-        },
-        {
-          "type": "text",
-          "rect": [
-            5,
-            5,
-            90,
-            2.8
-          ],
-          "text": "Environmental review",
-          "align": "center",
-          "size": 17
-        },
-        {
-          "type": "box",
-          "rect": [
-            3,
-            8.8,
-            94,
-            76.8
-          ]
-        },
-        {
-          "type": "map",
-          "rect": [
-            3.2,
-            9.1,
-            93.6,
-            76.2
-          ]
-        },
-        {
-          "type": "logo",
-          "rect": [
-            3,
-            86.6,
-            15,
-            8.6
-          ]
-        },
-        {
-          "type": "legend",
-          "rect": [
-            20,
-            86.6,
-            46,
-            8.6
-          ],
-          "columns": 2,
-          "size": 15
-        },
-        {
-          "type": "text",
-          "rect": [
-            68,
-            86,
-            29,
-            4
-          ],
-          "text": "Figure {{figure}}",
-          "align": "right",
-          "bold": true,
-          "size": 22
-        },
-        {
-          "type": "text",
-          "rect": [
-            68,
-            90.2,
-            29,
-            5
-          ],
-          "text": "{{title}}",
-          "align": "right",
-          "size": 19
-        }
-      ]
-    }
+  "name": "Report exhibit",
+  "sheet": {
+    "width": 11,
+    "height": 8.5
   },
-  "doc": {
-    "title": "Environmental review memo",
-    "sections": [
-      {
-        "heading": "Project overview",
-        "kind": "text",
-        "text": "{{project}} · {{location}}\nReview area {{area}}"
-      },
-      {
-        "heading": "Project setting",
-        "kind": "map",
-        "text": ""
-      },
-      {
-        "heading": "Screening observations",
-        "kind": "results",
-        "text": ""
-      },
-      {
-        "heading": "Data sources",
-        "kind": "sources",
-        "text": ""
-      },
-      {
-        "heading": "Next steps",
-        "kind": "text",
-        "text": ""
-      }
-    ]
-  }
+  "font": "Arial",
+  "color": "#163b57",
+  "fields": [
+    {
+      "key": "subtitle",
+      "label": "Subtitle",
+      "type": "line",
+      "scope": "project",
+      "default": "Environmental review"
+    },
+    {
+      "key": "logo",
+      "label": "Logo",
+      "type": "image",
+      "scope": "project"
+    },
+    {
+      "key": "credit",
+      "label": "Prepared by",
+      "type": "line",
+      "scope": "project"
+    }
+  ],
+  "elements": [
+    {
+      "id": "e1",
+      "type": "text",
+      "x": 0.55,
+      "y": 0.16,
+      "w": 9.9,
+      "h": 0.3,
+      "text": "{{project}}",
+      "size": 16,
+      "bold": true,
+      "align": "center"
+    },
+    {
+      "id": "e2",
+      "type": "text",
+      "x": 0.55,
+      "y": 0.47,
+      "w": 9.9,
+      "h": 0.25,
+      "text": "{{subtitle}}",
+      "size": 12,
+      "align": "center"
+    },
+    {
+      "id": "e3",
+      "type": "map",
+      "x": 0.35,
+      "y": 0.8,
+      "w": 10.3,
+      "h": 6.42
+    },
+    {
+      "id": "e4",
+      "type": "box",
+      "x": 0.35,
+      "y": 0.8,
+      "w": 10.3,
+      "h": 6.42,
+      "weight": 1.5
+    },
+    {
+      "id": "e5",
+      "type": "image",
+      "x": 0.35,
+      "y": 7.34,
+      "w": 1.6,
+      "h": 0.74,
+      "field": "logo"
+    },
+    {
+      "id": "e6",
+      "type": "legend",
+      "x": 2.15,
+      "y": 7.32,
+      "w": 5.2,
+      "h": 0.78,
+      "columns": 2,
+      "size": 11,
+      "grow": true
+    },
+    {
+      "id": "e7",
+      "type": "text",
+      "x": 7.5,
+      "y": 7.32,
+      "w": 3.15,
+      "h": 0.34,
+      "text": "Figure {{figure}}",
+      "size": 16,
+      "bold": true,
+      "align": "right"
+    },
+    {
+      "id": "e8",
+      "type": "text",
+      "x": 7.5,
+      "y": 7.68,
+      "w": 3.15,
+      "h": 0.44,
+      "text": "{{title}}",
+      "size": 13,
+      "align": "right",
+      "valign": "top"
+    },
+    {
+      "id": "e9",
+      "type": "sources",
+      "x": 0.35,
+      "y": 8.16,
+      "w": 7.4,
+      "h": 0.22,
+      "size": 7,
+      "color": "#526062"
+    },
+    {
+      "id": "e10",
+      "type": "text",
+      "x": 7.85,
+      "y": 8.16,
+      "w": 2.8,
+      "h": 0.22,
+      "text": "{{credit}}",
+      "size": 7,
+      "align": "right",
+      "color": "#526062"
+    }
+  ]
 }

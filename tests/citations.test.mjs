@@ -148,7 +148,7 @@ test('a clean copy leaves out tracking but still marks unanswered prompts', asyn
     status: 'pending',
   });
   const text = async () =>
-    (await readZipEntry(wordFile(compile(p, null, []), null, 1), 'word/document.xml')).text;
+    (await readZipEntry(wordFile(compile(p, null, []), {}), 'word/document.xml')).text;
   assert.match(await text(), /Follow-up · Assigned to Project manager · Target 2027-01-07/);
   p.tracking = false;
   const clean = await text();

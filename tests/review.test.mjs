@@ -4,7 +4,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { geoFeatures, screen, requestLayer } from '../src/layers.js';
 import { parseKmlText } from '../src/kmlParser.js';
 import { createProject, readProject } from '../src/project.js';
-import { compile, wordFile, validateTemplate } from '../src/documents.js';
+import { compile, readDocumentTemplate, wordFile } from '../src/documents.js';
+import { checkTemplate } from '../src/templates.js';
 import { example } from '../src/example.js';
 import { OptimizerSession } from '../src/polygonOptimizer.js';
 import {
@@ -72,20 +73,20 @@ test('KML holes survive parsing and JSON project reload', () => {
   assert.deepEqual(readProject({ ...p, view: [-2.45, 0.386, 256] }).view, [0, 0.386, 256]);
   assert.equal(readProject({ ...p, view: [0.1, 0.3, 256 * 2 ** 24] }).view[2], 256 * 2 ** 23);
 });
-test('templates validate offline assets, map slots and dynamic fields', () => {
+test('the sample templates import cleanly', () => {
   const dir = new URL('../templates/', import.meta.url);
-  for (const name of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+  const names = readdirSync(dir).filter((n) => n.endsWith('.json'));
+  assert.ok(names.length);
+  for (const name of names) {
     const data = JSON.parse(readFileSync(new URL(name, dir)));
-    validateTemplate(data);
-    assert.throws(() =>
-      validateTemplate({ ...data, figure: { ...data.figure, logo: 'https://example.org/logo.png' } }),
-    );
-    data.figure.frame.elements.push({ type: 'map', rect: [0, 0, 100, 90] });
-    assert.throws(() => validateTemplate(data));
+    if (data.format === 'review-document-template') {
+      readDocumentTemplate(data);
+      continue;
+    }
+    const { must, check, template } = checkTemplate(data);
+    assert.deepEqual([must, check], [[], []], name);
+    assert.equal(template.name, data.name);
   }
-  assert.throws(() =>
-    validateTemplate({ doc: { title: '', sections: [{ kind: 'script' }] }, figure: createProject().figure }),
-  );
 });
 test('sample has two matched layers and produces an editable Word package with multiple figures', () => {
   const p = createProject({ ...example(), mode: 'convex', vertices: 9 });
@@ -100,20 +101,16 @@ test('sample has two matched layers and produces an editable Word package with m
     hits.map((a) => a.length),
     [1, 1, 0],
   );
-  p.doc.sections.push({
-    kind: 'map',
-    heading: 'Second map',
-    text: '',
-    ratio: 1,
-    frozen: 'data:image/png;base64,YQ==',
-  });
+  p.doc.sections.push({ kind: 'map', heading: 'Second map', text: 'See Figure {{figure:f1}}.', figure: 'f2' });
   const doc = compile(p, result, hits);
   assert.match(doc.sections[0].text, /A&B <project>/);
-  const zip = wordFile(doc, new Uint8Array([97]), 1.3);
+  const picture = { bytes: new Uint8Array([97]), ratio: 1.3 };
+  const zip = wordFile(doc, { f1: picture, f2: { ...picture, ratio: 0.8 } });
   const contents = new TextDecoder().decode(zip);
   assert.match(contents, /word\/media\/image2.png/);
   assert.match(contents, /A&amp;B &lt;project&gt;/);
   assert.match(contents, /r:embed="rId2"/);
+  assert.match(contents, /See Figure 1\./);
 });
 test('clearance and polygon sweep agree with brute force', () => {
   let seed = 97;

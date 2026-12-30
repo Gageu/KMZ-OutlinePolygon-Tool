@@ -46,14 +46,15 @@ function wellFormed(name, source) {
 test('Word drafts carry real headings, page numbers and figure descriptions', () => {
   const p = createProject({ ...example() });
   p.name = 'North & "South" <reach>';
-  const parts = unzip(wordFile(compile(p, ...screened(p)), new Uint8Array([97]), 1.3));
+  const parts = unzip(wordFile(compile(p, ...screened(p)), { f1: { bytes: new Uint8Array([0xff, 0xd8]), ratio: 1.6 } }));
   for (const name of Object.keys(parts)) if (/\.(xml|rels)$/.test(name)) wellFormed(name, parts[name]);
 
+  assert.ok(Object.hasOwn(parts, 'word/media/image1.jpg'));
   const body = parts['word/document.xml'];
   assert.match(body, /<w:pStyle w:val="Title"\/>/);
   assert.match(body, /<w:pStyle w:val="Heading1"\/><\/w:pPr><w:r><w:t[^>]*>Project overview</);
   assert.match(body, /<w:pStyle w:val="Heading2"\/><\/w:pPr><w:r><w:t[^>]*>Applicability and lead agency</);
-  assert.match(body, /descr="Map figure 1, [^"]*North &amp; &quot;South&quot; &lt;reach&gt;/);
+  assert.match(body, /descr="Figure 1, [^"]*North &amp; &quot;South&quot; &lt;reach&gt;/);
   assert.match(body, /<w:tblHeader\/>/);
   for (const level of [1, 2])
     assert.match(

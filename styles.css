@@ -1,16 +1,84 @@
 * {
   box-sizing: border-box;
 }
+/* Set on the backdrop itself, which older browsers cut off from :root. */
+::backdrop {
+  --scrim: #0c1d224d;
+}
 :root {
   font:
     14px 'Segoe UI',
     Arial,
     sans-serif;
-  color: #202e32;
-  --line: #dce2e2;
-  --green: #116350;
+  color: var(--ink);
+  /* Text */
+  --ink: #202e32;
+  --prose: #536469;
   --muted: #5b6a6f;
+  --tool-ink: #39474b;
+  --row-muted-ink: #687479;
+  --origin-ink: #46575c;
+  --sample-heading-ink: #213435;
+  --overview-ink: #366f76;
+  --chevron: #768887;
+  /* Accent */
+  --green: #116350;
+  --green-deep: #0a513f;
+  --green-edge: #0d5846;
   --pale: #e4f1eb;
+  --focus: #5dafa1;
+  --map-selection: #0a7d62;
+  /* Surfaces */
+  --white: #fff;
+  --paper: #f5f7f7;
+  --desk: #e9eded;
+  --desk-dot: #c8d1cf;
+  --hover: #f0f4f3;
+  --band: #eff6f3;
+  --task-hover: #eaf2ef;
+  --overview-wash: #e7f1f3;
+  --mark-wash: #dcf2e5;
+  --grid-line: #eee;
+  --drop-wash: #f3f9f7e6;
+  /* Rules and borders */
+  --line: #dce2e2;
+  --field-edge: #cfd8d7;
+  --band-edge: #cfe0d9;
+  --pick-edge: #c3cccd;
+  --pick-edge-hover: #7d8b8f;
+  --thumb-edge: #9baa9d69;
+  --sheet-edge: #24393718;
+  /* Status */
+  --caution-wash: #fff5d9;
+  --caution-ink: #835512;
+  --flag-ink: #93570c;
+  --unsaved: #c8720c;
+  --notice-ink: #78410a;
+  --notice-edge: #ac610c;
+  --alert-ink: #7d4c00;
+  --draft-wash: #fff8eb;
+  --draft-edge: #e5c58a;
+  --ready-wash: #e8f4eb;
+  --ready-ink: #15603f;
+  --related-ink: #275a4d;
+  --redline: #a53407;
+  --invalid: #a34b1c;
+  /* Overlays on the map */
+  --toast: #223735;
+  --toast-action: #a9e6d3;
+  --toast-hover: #ffffff1f;
+  --coach: #173934ed;
+  /* Map area picker key */
+  --cell-selected: #03836755;
+  --cell-selected-edge: #006149;
+  --cell-saved: #2a73b83d;
+  --cell-saved-edge: #2a6593;
+  --cell-site: #db5e29a0;
+  --cell-site-edge: #ad4219;
+  /* Shadows */
+  --shadow-faint: #182e3710;
+  --shadow-soft: #1b303328;
+  --shadow-strong: #17221f33;
   --side: 294px;
 }
 body {
@@ -18,7 +86,7 @@ body {
   height: 100dvh;
   display: flex;
   flex-direction: column;
-  background: #fff;
+  background: var(--white);
 }
 [hidden],
 #print {
@@ -35,7 +103,6 @@ button,
 .actions,
 .line,
 .tools,
-.figureControls,
 .brand,
 nav,
 footer,
@@ -62,7 +129,7 @@ button {
   min-height: 35px;
 }
 button:hover {
-  background: #f0f4f3;
+  background: var(--hover);
   color: var(--green);
 }
 button:disabled {
@@ -71,25 +138,25 @@ button:disabled {
 }
 button:focus-visible,
 a:focus-visible {
-  outline: 3px solid #5dafa1;
+  outline: 3px solid var(--focus);
 }
 button svg {
   flex-shrink: 0;
 }
 .outline {
-  border-color: #cdd6d5;
-  background: #fff;
-  box-shadow: 0 1px 2px #182e3710;
+  border-color: var(--field-edge);
+  background: var(--white);
+  box-shadow: 0 1px 2px var(--shadow-faint);
 }
 .primary {
   background: var(--green);
-  color: white;
+  color: var(--white);
   padding-inline: 16px;
-  border: 1px solid #0d5846;
+  border: 1px solid var(--green-edge);
 }
 .primary:hover {
-  background: #0a513f;
-  color: white;
+  background: var(--green-deep);
+  color: var(--white);
 }
 header {
   height: 68px;
@@ -126,14 +193,14 @@ nav a {
   text-decoration: none;
 }
 nav a:hover {
-  background: #f0f4f3;
+  background: var(--hover);
   color: var(--green);
 }
 nav :is(button, a) {
   position: relative;
   height: 100%;
   border-radius: 0;
-  color: #536168;
+  color: var(--prose);
   font-weight: 550;
   padding-inline: 15px;
 }
@@ -157,8 +224,8 @@ nav [aria-pressed='true']:after {
   font-weight: 600;
   border-radius: 5px;
   padding: 2px 7px;
-  background: #fff0d5;
-  color: #93570c;
+  background: var(--caution-wash);
+  color: var(--flag-ink);
 }
 #flags {
   border-radius: 12px;
@@ -167,8 +234,8 @@ nav [aria-pressed='true']:after {
   display: none;
 }
 #sample {
-  background: #eef2f3;
-  color: #59686b;
+  background: var(--paper);
+  color: var(--muted);
 }
 header .actions {
   margin-left: auto;
@@ -180,7 +247,7 @@ header .actions {
 }
 :is(#undo, #redo) {
   padding: 7px;
-  color: #39474b;
+  color: var(--tool-ink);
 }
 #undo {
   margin-right: -7px;
@@ -196,8 +263,8 @@ header .actions {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  border: 2px solid #fff;
-  background: #c8720c;
+  border: 2px solid var(--white);
+  background: var(--unsaved);
 }
 main {
   display: flex;
@@ -233,12 +300,12 @@ hr {
   height: 42px;
   border-radius: 5px;
   background: url('maps/14-2647-5726.jpg') center/125%;
-  border: 1px solid #9baa9d69;
+  border: 1px solid var(--thumb-edge);
 }
 .thumb.grid {
   background:
-    repeating-linear-gradient(#eee 0 1px, transparent 1px 9px),
-    repeating-linear-gradient(90deg, #eee 0 1px, #fafafa 1px 9px);
+    repeating-linear-gradient(var(--grid-line) 0 1px, transparent 1px 9px),
+    repeating-linear-gradient(90deg, var(--grid-line) 0 1px, var(--paper) 1px 9px);
 }
 article {
   min-width: 0;
@@ -259,7 +326,7 @@ article {
 }
 .tools button {
   padding: 7px 8px;
-  color: #39474b;
+  color: var(--tool-ink);
 }
 .tools [aria-pressed='true'] {
   background: var(--pale);
@@ -275,9 +342,6 @@ footer span + span {
   padding: 0;
   margin: 0 8px;
 }
-.figureControls button {
-  font-size: 13px;
-}
 #mapGuide {
   display: flex;
   align-items: center;
@@ -285,8 +349,8 @@ footer span + span {
   flex-wrap: wrap;
   gap: 6px 16px;
   padding: 9px 21px;
-  border-bottom: 1px solid #cfe0d9;
-  background: #eff6f3;
+  border-bottom: 1px solid var(--band-edge);
+  background: var(--band);
 }
 #mapGuide p {
   flex: 1 1 280px;
@@ -294,7 +358,7 @@ footer span + span {
   white-space: normal;
 }
 #mapGuide strong {
-  color: #202e32;
+  color: var(--ink);
   font-weight: 600;
   margin-right: 4px;
 }
@@ -304,8 +368,8 @@ footer span + span {
 }
 #loading {
   animation: appear 0s 3s forwards;
-  background: #fff5d9;
-  color: #835512;
+  background: var(--caution-wash);
+  color: var(--caution-ink);
   border-radius: 5px;
   inset: 84px 16px auto;
   margin: 0 auto;
@@ -336,7 +400,7 @@ footer span + span {
   }
 }
 #viewport:focus-visible {
-  outline: 3px solid #5dafa1;
+  outline: 3px solid var(--focus);
 }
 .dropping::after {
   content: 'Drop files to add them';
@@ -347,7 +411,7 @@ footer span + span {
   place-items: center;
   border: 3px dashed var(--green);
   border-radius: 12px;
-  background: #f3f9f7e6;
+  background: var(--drop-wash);
   color: var(--green);
   font-size: 20px;
   font-weight: 600;
@@ -361,8 +425,8 @@ footer span + span {
   flex: 1;
   min-height: 0;
   padding: clamp(16px, 2.3vw, 42px);
-  background-color: #e9eded;
-  background-image: radial-gradient(#c8d1cf 0.72px, transparent 0.85px);
+  background-color: var(--desk);
+  background-image: radial-gradient(var(--desk-dot) 0.72px, transparent 0.85px);
   background-size: 16px 16px;
   display: grid;
   place-items: center;
@@ -372,10 +436,10 @@ footer span + span {
 #paper {
   position: relative;
   box-shadow:
-    0 2px 5px #1b303328,
-    0 10px 30px #2439370f;
-  outline: 1px solid #24393718;
-  background: white;
+    0 2px 5px var(--shadow-soft),
+    0 10px 30px var(--shadow-faint);
+  outline: 1px solid var(--sheet-edge);
+  background: var(--white);
 }
 #sheet,
 #viewport {
@@ -391,7 +455,7 @@ footer span + span {
 }
 footer {
   font-size: 12px;
-  color: #58676c;
+  color: var(--muted);
   height: 34px;
   border-top: 1px solid var(--line);
   padding-inline: 24px;
@@ -408,9 +472,9 @@ footer {
   bottom: 6px;
   left: 50%;
   transform: translateX(-50%);
-  background: #223735;
-  color: white;
-  box-shadow: 0 2px 9px #0002;
+  background: var(--toast);
+  color: var(--white);
+  box-shadow: 0 2px 9px var(--shadow-soft);
   padding: 8px 15px;
   border-radius: 6px;
   font-size: 13px;
@@ -430,17 +494,17 @@ footer {
   min-height: 0;
   margin: -4px -8px -4px 12px;
   padding: 4px 9px;
-  color: #a9e6d3;
+  color: var(--toast-action);
   font-weight: 600;
 }
 #toast button:hover {
-  background: #ffffff1f;
-  color: #fff;
+  background: var(--toast-hover);
+  color: var(--white);
 }
 dialog {
   border: 1px solid var(--line);
   border-radius: 12px;
-  box-shadow: 0 15px 70px #17221f33;
+  box-shadow: 0 15px 70px var(--shadow-strong);
   padding: 22px 26px;
   color: inherit;
   width: 448px;
@@ -448,7 +512,7 @@ dialog {
   max-height: 90dvh;
 }
 dialog::backdrop {
-  background: #0c1d224d;
+  background: var(--scrim);
 }
 dialog .line {
   margin: 0 0 14px;
@@ -489,7 +553,7 @@ h1 {
 }
 p {
   font-weight: 400;
-  color: #536469;
+  color: var(--prose);
   line-height: 1.55;
   margin: 10px 0;
   white-space: pre-wrap;
@@ -497,11 +561,11 @@ p {
 input,
 select,
 textarea {
-  border: 1px solid #cfd8d7;
+  border: 1px solid var(--field-edge);
   padding: 9px 11px;
   border-radius: 5px;
   min-width: 0;
-  background: #fff;
+  background: var(--white);
   width: 100%;
   outline-color: var(--green);
   font-size: 14px;
@@ -542,7 +606,7 @@ label :is(input, textarea, select) {
 }
 #workspace {
   overflow: auto;
-  background: #f5f7f7;
+  background: var(--paper);
 }
 .inner {
   max-width: 960px;
@@ -573,7 +637,7 @@ a {
 }
 .block,
 .draft {
-  background: white;
+  background: var(--white);
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 22px;
@@ -600,13 +664,6 @@ a {
 }
 .block button {
   padding: 8px;
-}
-[data-map] canvas {
-  width: 100%;
-  height: auto;
-  display: block;
-  margin: 12px 0;
-  border: 1px solid var(--line);
 }
 .draft h2 {
   margin: 25px 0 8px;
@@ -659,8 +716,7 @@ a {
     gap: 4px;
   }
   nav svg,
-  #privacy,
-  #layout span {
+  #privacy {
     display: none;
   }
   .toolbar {
@@ -711,13 +767,8 @@ a {
     padding: 10px;
     min-height: min(88vw, 65dvh);
   }
-  .tools button,
-  .figureControls button {
+  .tools button {
     padding: 5px;
-  }
-  #edit {
-    font-size: 0;
-    gap: 0;
   }
   footer {
     padding: 0 9px;
@@ -768,17 +819,6 @@ a {
   width: 100%;
   height: auto;
 }
-#plateLabel {
-  font-size: 13px;
-  color: var(--muted);
-}
-[data-frozen] {
-  break-inside: avoid;
-}
-[data-frozen] img {
-  width: 100%;
-  height: auto;
-}
 .docLogo {
   max-width: 160px;
   max-height: 70px;
@@ -805,26 +845,14 @@ a {
   #paper {
     width: min(100cqw, calc(var(--ratio) * (min(88vw, 65dvh) - 20px))) !important;
   }
-  #edit {
-    font-size: 13px;
-    gap: 5px;
-  }
-  #layout span {
-    display: block;
-  }
 }
 @media (max-width: 560px) {
-  #export svg:first-child,
-  #layout span {
+  #export svg:first-child {
     display: none;
   }
   #mapGuide button {
     font-size: 13px;
     padding: 6px 9px;
-  }
-  #edit {
-    font-size: 0;
-    gap: 0;
   }
   #stage {
     height: calc(100vw * 0.83);
@@ -846,8 +874,8 @@ input[type='color'] {
   flex-wrap: wrap;
   gap: 6px 16px;
   padding: 9px 21px;
-  border-bottom: 1px solid #cfe0d9;
-  background: #eff6f3;
+  border-bottom: 1px solid var(--band-edge);
+  background: var(--band);
 }
 #groupBar p {
   flex: 1 1 260px;
@@ -857,7 +885,7 @@ input[type='color'] {
 #groupBar strong {
   display: inline-block;
   min-width: 68px;
-  color: #202e32;
+  color: var(--ink);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -869,17 +897,17 @@ input[type='color'] {
 .origin {
   padding: 11px 13px;
   border-radius: 6px;
-  background: #f3f6f5;
+  background: var(--paper);
 }
 .origin p {
   margin: 0 0 4px;
-  color: #46575c;
+  color: var(--origin-ink);
   font-size: 13px;
   line-height: 1.45;
   white-space: normal;
 }
 .origin b {
-  color: #202e32;
+  color: var(--ink);
   font-weight: 600;
 }
 .origin .host {
@@ -909,7 +937,7 @@ section.source {
   padding: 14px 18px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
+  background: var(--white);
 }
 .sources summary {
   font-weight: 600;
